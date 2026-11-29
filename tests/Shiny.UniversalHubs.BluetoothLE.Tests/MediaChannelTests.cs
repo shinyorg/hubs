@@ -32,7 +32,7 @@ public class MediaChannelTests : IAsyncLifetime
     public async ValueTask DisposeAsync() => await this.services.DisposeAsync();
 
 
-    async Task Start(bool media = true, bool secure = false)
+    async Task Start(bool media = true, bool secure = false, string? filesDirectory = null)
     {
         this.services = new ServiceCollection()
             .AddSingleton<HubLog>()
@@ -43,6 +43,8 @@ public class MediaChannelTests : IAsyncLifetime
                     o.LocalName = "Host";
                     if (media)
                         o.EnableMediaChannels(MaxPacket);
+                    if (filesDirectory != null)
+                        o.EnableFileTransfers(filesDirectory);
                 })
                 .Protocol(o => o.RequestTimeout = this.options.RequestTimeout)
                 .BluetoothLE(o =>
@@ -97,6 +99,40 @@ public class MediaChannelTests : IAsyncLifetime
             }
         );
         return client;
+    }
+
+
+    // found by the device tests: each transfer opened its own L2CAP channel, and CoreBluetooth hadn't closed the last one
+    // when the next opened the same PSM ("L2CAP PSM already connected"). One channel per connection now carries them all.
+    [Fact]
+    public async Task FileTransfersShareOneChannel()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "uh-ble-files", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            await this.Start(media: false, filesDirectory: dir);
+            var client = await this.Connect("central-files");
+
+            var source = Path.Combine(dir, "source.bin");
+            await File.WriteAllBytesAsync(source, new byte[5000], TestContext.Current.CancellationToken);
+            await client.UploadFile(source, "one.bin", cancellationToken: TestContext.Current.CancellationToken);
+            await client.UploadFile(source, "two.bin", cancellationToken: TestContext.Current.CancellationToken);
+            await client.DownloadFile("one.bin", Path.Combine(dir, "back.bin"), cancellationToken: TestContext.Current.CancellationToken);
+
+            Assert.Equal(5000, new FileInfo(Path.Combine(dir, "back.bin")).Length);
+            lock (this.links)
+                Assert.Single(this.links["central-files"]);
+
+            // closing the connection closes the channel
+            await client.Disconnect();
+            lock (this.links)
+                Assert.True(this.links["central-files"].Single().IsClosed);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
     }
 
 

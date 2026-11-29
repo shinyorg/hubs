@@ -1,0 +1,77 @@
+using System.Text.Json.Serialization;
+
+namespace Shiny.UniversalHubs.Scenarios;
+
+/// <summary>
+/// The hub every scenario runs against. Besides plain calls it lets a client ask the host what the host saw (a file's
+/// size and hash, whether its FileTransferred fired, how a client left) - so a scenario checks both sides over the hub
+/// itself, the same way in-process and between two devices.
+/// </summary>
+[UniversalHubContract]
+public interface IScenarioHub
+{
+    Task<string> Echo(string value);
+    Task<string?> WhoAmI();
+    Task<string> HostId();
+    Task Fail(string message);
+
+    Task PushSequence(int count);
+    IAsyncEnumerable<int> Count(int to, CancellationToken cancellationToken);
+
+    /// <summary>Writes a file of random bytes into the host's files, for a client to download</summary>
+    Task<HostFileReport> CreateFile(string fileName, long size);
+
+    /// <summary>What the host holds under that name</summary>
+    Task<HostFileReport> DescribeFile(string fileName);
+
+    /// <summary>Waits (up to timeoutMs) for the host's FileTransferred for that file and direction</summary>
+    Task<bool> WaitForTransfer(string fileName, HubTransferDirection direction, int timeoutMs);
+
+    /// <summary>How the last client by that name left, or null while it hasn't</summary>
+    Task<string?> LastDisconnect(string clientName);
+
+    Task Kick(string reason);
+
+    event Action<int> Numbered;
+}
+
+
+public sealed record HostFileReport(bool Exists, long Length, string? Sha256);
+
+
+[JsonSerializable(typeof(string))]
+[JsonSerializable(typeof(int))]
+[JsonSerializable(typeof(long))]
+[JsonSerializable(typeof(bool))]
+[JsonSerializable(typeof(HubTransferDirection))]
+[JsonSerializable(typeof(HostFileReport))]
+public partial class ScenarioJsonContext : JsonSerializerContext;
+
+
+/// <summary>
+/// The names and ids every side of the scenarios agrees on
+/// </summary>
+public static class ScenarioConstants
+{
+    public const string HubName = "scenarios";
+    public const string ServiceUuid = "8f1c0001-6a3b-4c2d-9e10-0b5d2a7c4e01";
+    public const string CharacteristicUuid = "8f1c0002-6a3b-4c2d-9e10-0b5d2a7c4e01";
+    public const string MdnsServiceType = "_uhtest._tcp";
+    public const string MultipeerServiceType = "uhtest-mc";
+    public const string NearbyServiceId = "org.shiny.universalhubs.devicetests";
+
+    // files up to the largest scenario (5 MB) plus headroom
+    public const long MaxUploadSize = 16 * 1024 * 1024;
+    public const int MaxMediaPacketSize = 64 * 1024;
+
+    static int registered;
+
+    /// <summary>
+    /// Registers the scenario records with Shiny's JSON serializer - once per process
+    /// </summary>
+    public static void RegisterJson()
+    {
+        if (Interlocked.Exchange(ref registered, 1) == 0)
+            Json.AddContext(ScenarioJsonContext.Default);
+    }
+}

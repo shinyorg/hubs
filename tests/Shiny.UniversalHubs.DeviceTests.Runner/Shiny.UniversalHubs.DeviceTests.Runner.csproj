@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <!--
+        Builds, installs and launches the device-test app on every device in the matrix, checks they are all there, runs
+        every cell (pair x transport x direction) through each app's DevFlow agent and writes JUnit. See
+        ../Shiny.UniversalHubs.DeviceTests/readme.md. Not in Build.slnf.
+    -->
+    <PropertyGroup>
+        <TargetFramework>net11.0</TargetFramework>
+        <OutputType>Exe</OutputType>
+        <IsPackable>false</IsPackable>
+        <RootNamespace>Shiny.UniversalHubs.DeviceTests.Runner</RootNamespace>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <Compile Include="..\Shiny.UniversalHubs.DeviceTests.Shared\*.cs" Link="Shared\%(Filename)%(Extension)" />
+    </ItemGroup>
+
+
+</Project>

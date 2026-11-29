@@ -132,4 +132,25 @@ public class BlePerHubTests : IAsyncLifetime
         // a service shared by two hubs is in it once; one that isn't advertised not at all
         Assert.Equal(21, BleAdvertisement.Length([new BleHubSettings(ServiceA, TestChar), new BleHubSettings(ServiceA, SecondChar), new BleHubSettings(ServiceB, "1234", false)]));
     }
+
+
+    // found by the device tests: macOS puts the local name in the advertisement itself, so a Mac's own (long) name pushed
+    // the 128-bit service UUID out and nothing scanning for the hub saw the Mac
+    [Fact]
+    public void TheNameIsShortenedToTheRoomTheServiceUuidsLeave()
+    {
+        // 31 - 3 flags - 18 for one 128-bit UUID - 2 for the name's header = 8 bytes of name
+        Assert.Equal("ACRMBP5", BleAdvertisement.FitName("ACRMBP5", [ServiceA]));
+        Assert.Equal("Allan's ", BleAdvertisement.FitName("Allan's MacBook Pro", [ServiceA]));
+        Assert.Equal("Allan's MacBook Pro", BleAdvertisement.FitName("Allan's MacBook Pro", [Short]));   // 16-bit leaves 22
+
+        // never half a character: "Café Zo" is 8 bytes (é takes 2), and the 2-byte ë after it doesn't fit
+        Assert.Equal("Café Zo", BleAdvertisement.FitName("Café Zoë's Mac", [ServiceA]));
+        Assert.Equal("Caf", BleAdvertisement.FitName("Café", [ServiceA, Short]));   // 4 bytes left, and é would split
+        Assert.Equal("éééé", BleAdvertisement.FitName("ééééé", [ServiceA]));   // 8 bytes of room, 2 per é
+
+        // no room at all
+        Assert.Null(BleAdvertisement.FitName("Mac", [ServiceA, ServiceB]));
+        Assert.Null(BleAdvertisement.FitName(null, [ServiceA]));
+    }
 }

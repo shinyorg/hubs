@@ -17,6 +17,7 @@
         <ProjectReference Include="..\..\src\Shiny.UniversalHubs.Http\Shiny.UniversalHubs.Http.csproj" />
         <ProjectReference Include="..\..\src\Shiny.UniversalHubs.Multipeer\Shiny.UniversalHubs.Multipeer.csproj" />
         <ProjectReference Include="..\..\src\Shiny.UniversalHubs.Nearby\Shiny.UniversalHubs.Nearby.csproj" />
+        <ProjectReference Include="..\Shiny.UniversalHubs.Scenarios\Shiny.UniversalHubs.Scenarios.csproj" />
         <!-- the hub proxies and dispatchers: a project reference doesn't carry the generator the way the package does -->
         <ProjectReference Include="..\..\src\Shiny.UniversalHubs.SourceGenerators\Shiny.UniversalHubs.SourceGenerators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     </ItemGroup>

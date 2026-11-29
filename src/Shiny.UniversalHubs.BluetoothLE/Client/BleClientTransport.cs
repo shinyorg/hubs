@@ -115,7 +115,7 @@ public sealed class BleClientTransport : IHubClientTransport
     public IObservable<HubHostSighting> Discover(HubClientContext client) => Observable
         .FromAsync(() => this.Ble.RequestAccessAsync())
         .SelectMany(access => access == AccessState.Available
-            ? this.Ble.Scan(new ScanConfig(this.scanUuid))
+            ? this.SharedScan()
             : Observable.Throw<ScanResult>(new HubException($"Bluetooth is not available ({access})"))
         )
         // a scan on the device that is hosting can report the device's own advertisement - checked per result, since
@@ -128,12 +128,38 @@ public sealed class BleClientTransport : IHubClientTransport
         });
 
 
+    // Shiny runs one scan at a time and throws on a second. Discoveries running at once - DiscoverAll twice, or two hub
+    // clients on the same service (a chat and a game) - share one scan per manager and service, which starts with the
+    // first and stops with the last.
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IBleManager, System.Collections.Concurrent.ConcurrentDictionary<string, SharedBleScan>> scans = new();
+
+    IObservable<ScanResult> SharedScan()
+    {
+        var ble = this.Ble;
+        return scans
+            .GetValue(ble, _ => new())
+            .GetOrAdd(this.scanUuid, uuid => new SharedBleScan(ble, uuid))
+            .Observe();
+    }
+
+    // a connect stops the scan - the next discovery starts a new one rather than waiting on the stopped one
+    static void ForgetScans(IBleManager ble)
+    {
+        if (scans.TryGetValue(ble, out var byService))
+        {
+            foreach (var scan in byService.Values)
+                scan.Abandon();
+        }
+    }
+
+
     public Task Connect(HubClientContext client, HubHostInfo host, CancellationToken cancellationToken)
     {
         var found = host.Endpoint<BleHubEndpoint>() ?? throw new HubException($"{host.Name} was not seen over Bluetooth LE");
         var ble = this.Ble;
         if (ble.IsScanning)
             ble.StopScan();
+        ForgetScans(ble);
 
         // A scan started since this host was discovered drops it from the manager's cache (Shiny does that on Apple), and
         // the connection's events then go to the manager's new instance - connecting the old one waits forever. Connect
@@ -183,5 +209,89 @@ internal sealed class BleConnectionTracker
             this.counts[peripheralId] = c - 1;
             return false;
         }
+    }
+}
+
+
+/// <summary>
+/// One Shiny scan shared by every discovery running at once. Unlike Publish().RefCount() it keeps no terminal state: a
+/// scan that errors or completes ends for the discoveries on it, and the next discovery starts a new one - a shared Rx
+/// subject that saw one error would hand every later discovery nothing, for good.
+/// </summary>
+sealed class SharedBleScan(IBleManager ble, string serviceUuid)
+{
+    readonly object gate = new();
+    readonly List<IObserver<ScanResult>> observers = new();
+    IDisposable? scan;
+
+
+    public IObservable<ScanResult> Observe() => Observable.Create<ScanResult>(observer =>
+    {
+        lock (this.gate)
+        {
+            this.observers.Add(observer);
+            if (this.scan == null)
+            {
+                try
+                {
+                    this.scan = ble.Scan(new ScanConfig(serviceUuid)).Subscribe(this.OnNext, this.OnError, this.OnCompleted);
+                }
+                catch
+                {
+                    this.observers.Remove(observer);
+                    throw;
+                }
+            }
+        }
+
+        return () =>
+        {
+            IDisposable? stop = null;
+            lock (this.gate)
+            {
+                this.observers.Remove(observer);
+                if (this.observers.Count == 0)
+                {
+                    stop = this.scan;
+                    this.scan = null;
+                }
+            }
+            stop?.Dispose();
+        };
+    });
+
+
+    /// <summary>The manager's scan was stopped from outside (a connect) - its discoveries end, the next starts afresh</summary>
+    public void Abandon() => this.End(o => o.OnCompleted());
+
+
+    void OnNext(ScanResult result)
+    {
+        IObserver<ScanResult>[] current;
+        lock (this.gate)
+            current = this.observers.ToArray();
+
+        foreach (var observer in current)
+            observer.OnNext(result);
+    }
+
+    void OnError(Exception error) => this.End(o => o.OnError(error));
+    void OnCompleted() => this.End(o => o.OnCompleted());
+
+
+    void End(Action<IObserver<ScanResult>> how)
+    {
+        IObserver<ScanResult>[] ended;
+        IDisposable? stop;
+        lock (this.gate)
+        {
+            ended = this.observers.ToArray();
+            this.observers.Clear();
+            stop = this.scan;
+            this.scan = null;
+        }
+        stop?.Dispose();
+        foreach (var observer in ended)
+            how(observer);
     }
 }

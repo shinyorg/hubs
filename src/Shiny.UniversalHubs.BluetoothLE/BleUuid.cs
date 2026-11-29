@@ -66,6 +66,38 @@ internal static class BleAdvertisement
 
 
     /// <summary>
+    /// The local name, shortened (on a UTF-8 boundary) to the room <paramref name="serviceUuids"/> leave in the
+    /// advertisement - null when there is none. For macOS, which puts the name in the advertisement itself rather than
+    /// the scan response: a name that doesn't fit there pushes the service UUIDs out, and nothing scanning for them sees
+    /// the host.
+    /// </summary>
+    public static string? FitName(string? name, IReadOnlyCollection<string> serviceUuids)
+    {
+        if (String.IsNullOrEmpty(name))
+            return name;
+
+        var used = FlagsLength + serviceUuids
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .GroupBy(BleUuid.AdvertisedSize)
+            .Sum(g => FieldHeaderLength + g.Key * g.Count());
+        var room = MaxLength - used - FieldHeaderLength;
+        if (room <= 0)
+            return null;
+
+        var bytes = System.Text.Encoding.UTF8.GetBytes(name);
+        if (bytes.Length <= room)
+            return name;
+
+        // back off to the start of a character - never half of one
+        var cut = room;
+        while (cut > 0 && (bytes[cut] & 0xC0) == 0x80)
+            cut--;
+
+        return cut == 0 ? null : System.Text.Encoding.UTF8.GetString(bytes, 0, cut);
+    }
+
+
+    /// <summary>
     /// Throws when every advertised hub's service, running or not, wouldn't fit in one advertisement
     /// </summary>
     public static void Check(IEnumerable<BleHubSettings> hubs)

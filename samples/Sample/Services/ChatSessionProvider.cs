@@ -6,7 +6,7 @@ namespace Sample.Services;
 /// <summary>
 /// Feeds ChatView from ChatService - a session is one conversation
 /// </summary>
-[Singleton]
+[Singleton(AsSelf = true)]   // ChatViewModel takes the class, not IChatSessionProvider
 public class ChatSessionProvider(ChatService chat) : IChatSessionProvider
 {
     public Task<IChatSession> CreateSessionAsync(string[] userIds, CancellationToken cancellationToken = default)

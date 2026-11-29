@@ -272,3 +272,6 @@ secrets.json
 
 # local Claude Code settings
 .claude/settings.local.json
+
+# device-test identities (iPhone UDID / agent, Android serial) - see tests/Shiny.UniversalHubs.DeviceTests/readme.md
+tests/devices.local.json

@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>LSRequiresIPhoneOS</key>
+	<true/>
+	<key>UIDeviceFamily</key>
+	<array>
+		<integer>1</integer>
+		<integer>2</integer>
+	</array>
+	<key>UIRequiredDeviceCapabilities</key>
+	<array>
+		<string>arm64</string>
+	</array>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+	</array>
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+		<key>UISceneConfigurations</key>
+		<dict>
+			<key>UIWindowSceneSessionRoleApplication</key>
+			<array>
+				<dict>
+					<key>UISceneConfigurationName</key>
+					<string>__MAUI_DEFAULT_SCENE_CONFIGURATION__</string>
+					<key>UISceneDelegateClassName</key>
+					<string>SceneDelegate</string>
+				</dict>
+			</array>
+		</dict>
+	</dict>
+	<!-- the runner keeps the app in the foreground for the whole run: hubs are foreground only -->
+	<key>UIApplicationExitsOnSuspend</key>
+	<false/>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>The device tests host and join the scenario hub over Bluetooth</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>The device tests host and join the scenario hub over Wi-Fi, Multipeer and Nearby, and the test runner reaches this app</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<!-- ScenarioConstants: the HTTP hub's mDNS type, Multipeer's service type, and Nearby's (SHA-256 of the service id, 6 bytes) -->
+		<string>_uhtest._tcp</string>
+		<string>_uhtest-mc._tcp</string>
+		<string>_uhtest-mc._udp</string>
+		<string>_394D5CD72F74._tcp</string>
+	</array>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+</dict>
+</plist>

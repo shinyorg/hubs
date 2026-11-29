@@ -20,4 +20,8 @@
   <Project Path="src/Shiny.UniversalHubs.Nearby/Shiny.UniversalHubs.Nearby.csproj" />
   <Project Path="tests/Shiny.UniversalHubs.BluetoothLE.Tests/Shiny.UniversalHubs.BluetoothLE.Tests.csproj" />
   <Project Path="tests/Shiny.UniversalHubs.Tests/Shiny.UniversalHubs.Tests.csproj" />
+  <Project Path="tests/Shiny.UniversalHubs.Scenarios/Shiny.UniversalHubs.Scenarios.csproj" />
+  <Project Path="tests/Shiny.UniversalHubs.DeviceTests/Shiny.UniversalHubs.DeviceTests.csproj" />
+  <Project Path="tests/Shiny.UniversalHubs.DeviceTests.MacOS/Shiny.UniversalHubs.DeviceTests.MacOS.csproj" />
+  <Project Path="tests/Shiny.UniversalHubs.DeviceTests.Runner/Shiny.UniversalHubs.DeviceTests.Runner.csproj" />
 </Solution>

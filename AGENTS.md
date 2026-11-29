@@ -44,7 +44,12 @@ exists on its own: its hubs, generator, files and media channels are the core he
   services and advertising, codecs and generator diagnostics.
 - `tests/Shiny.UniversalHubs.Tests`: the real host and client over `Shiny.Net.HttpServer.Testing`'s in-memory transport
   (HTTP / WebSocket), over `FakeMultipeerNetwork` and `FakeNearbyNetwork`, custom transports, priority, serializers,
-  dynamic hubs.
+  dynamic hubs, and `ScenarioTests` (every shared scenario against each transport's fake).
+- `tests/Shiny.UniversalHubs.Scenarios`: the transport-agnostic scenarios - `ScenarioHub` and the client checks in
+  `ScenarioCatalog` - run in CI against the fakes and on devices by the device tests.
+- `tests/Shiny.UniversalHubs.DeviceTests` (iOS, Android), `.MacOS` (AppKit), `.Runner`, `.Shared`: the device-test app
+  and its runner, driven through MAUI DevFlow - the scenario matrix over real radios
+  (`tests/Shiny.UniversalHubs.DeviceTests/readme.md`). Not in `Build.slnf`.
 - `skills/shiny-universal-hubs`: the published Claude Code skill. `skills/shiny-ble-hubs` is a short migration pointer
   for people with old Shiny.BluetoothLE.Hubs code.
 - `samples/Sample`: MAUI, iOS and Android - a game, a chat, calls (`samples/Sample/Calls`, app code over media
@@ -149,12 +154,23 @@ xunit v3 4.x runs on Microsoft.Testing.Platform: `global.json` opts `dotnet test
 Run timing-sensitive tests a few times before calling them done (`--no-build` loop). Use `WaitFor` polling, never
 fixed sleeps.
 
+A check every transport should pass goes in `ScenarioCatalog` (`tests/Shiny.UniversalHubs.Scenarios`): it then runs
+against every fake in CI and on every cell of the device matrix.
+
 ## Verifying on hardware
 
 Unit tests prove nothing about radios or real networks. BLE needs **two physical devices**: the iOS simulator has no
-Bluetooth and Android emulators are unreliable. Run the sample on both and use its Transports page to Solo each transport
-in turn, in both directions (iOS ↔ Android, phone ↔ Mac). When BLE misbehaves, compare against a generic tool (nRF
-Connect) to separate "the OS can't" from "the library doesn't".
+Bluetooth and Android emulators are unreliable.
+
+- **The device matrix** (`tests/device-tests.sh`, see `tests/Shiny.UniversalHubs.DeviceTests/readme.md`): every shared
+  scenario over every transport, iPhone ↔ Android ↔ Mac, both directions. It fails when a device it needs isn't
+  attached; narrow it on purpose with `--devices` / `--pairs` / `--transports` / `--filter`. **A release needs a
+  full-matrix run.**
+- **By hand:** run the sample on two devices and use its Transports page to Solo each transport in turn, in both
+  directions.
+
+When BLE misbehaves, compare against a generic tool (nRF Connect) to separate "the OS can't" from "the library
+doesn't".
 
 ## Build & release
 

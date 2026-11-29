@@ -38,6 +38,26 @@ public class MtuTests
     }
 
 
+    // found by the device tests: a Mac connecting to an iPhone read the 23 byte minimum and used 20 byte frames all along
+    [Fact]
+    public void AnMtuApplePlatformsSettleOnAfterConnectingIsUsed()
+    {
+        var p = new SettlingPeripheral();
+        var atConnect = BleConstants.DefaultAttMtu;
+
+        Assert.Equal(atConnect, BleFrameLink.Settled(atConnect, p, null));   // not settled yet
+        p.Settle(182);
+        Assert.Equal(185, BleFrameLink.Settled(atConnect, p, null));
+        Assert.Equal(517, BleFrameLink.Settled(517, p, null));   // never smaller than what was negotiated
+    }
+
+
+    sealed class SettlingPeripheral() : FakeScanPeripheral("p", null)
+    {
+        public void Settle(int payload) => this.Mtu = payload;
+    }
+
+
     [Fact]
     public async Task AFailedRequestKeepsTheCurrentMtu()
     {

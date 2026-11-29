@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using Shiny.Actors;
 using Shiny.UniversalHubs;
 using Shiny.Infrastructure;
+using Shiny.Maui.Controls.Toast;
 using Shiny.Net.HttpServer.Ssh;
 using Shiny.Notifications;
 using Sample.Hub;
@@ -18,7 +19,7 @@ namespace Sample.Services;
 /// tunnel address its owner shared.
 /// </summary>
 [Singleton]
-public class ChatService
+public partial class ChatService
 {
     const string InstallIdProperty = "installId";
 
@@ -33,6 +34,7 @@ public class ChatService
     readonly QuickTunnel tunnel;
     readonly IPlatform platform;
     readonly ILogger<ChatService> logger;
+    readonly IToaster toaster;
     Conversation? remote;
     int nextNotificationId = 1000;
 
@@ -48,6 +50,7 @@ public class ChatService
         PlayerSettings settings,
         QuickTunnel tunnel,
         IPlatform platform,
+        IToaster toaster,
         ILogger<ChatService> logger
     )
     {
@@ -61,7 +64,10 @@ public class ChatService
         this.settings = settings;
         this.tunnel = tunnel;
         this.platform = platform;
+        this.toaster = toaster;
         this.logger = logger;
+
+        this.WatchHostTransfers();
 
         // the owner's answers arrive as pushes on the proxy - a photo or file is fetched before the line is shown
         client.Hub.MessageReceived += line =>
@@ -320,7 +326,8 @@ public class ChatService
             if (!ReferenceEquals(this.remote, conversation) || this.client.Status != HubClientStatus.Connected)
                 throw new InvalidOperationException($"Not connected to {conversation.Name}");
 
-            await this.client.UploadFile(localPath, fileName);
+            await using (var progress = new TransferSnackbar(this.toaster, this.platform, isImage ? "Sending photo" : "Sending " + DisplayName(fileName)))
+                await this.client.UploadFile(localPath, fileName, progress);
             line = await this.client.Hub.SendFile(fileName, isImage, size, clientMessageId);
 
             Directory.CreateDirectory(DownloadsDirectory);
@@ -362,7 +369,9 @@ public class ChatService
             try
             {
                 Directory.CreateDirectory(DownloadsDirectory);
-                await this.client.DownloadFile(file, local);
+                var label = line.IsImage ? $"Receiving a photo from {line.SenderName}" : $"Receiving {DisplayName(file)}";
+                await using var progress = new TransferSnackbar(this.toaster, this.platform, label);
+                await this.client.DownloadFile(file, local, progress);
             }
             catch (Exception ex)
             {

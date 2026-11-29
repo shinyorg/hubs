@@ -33,11 +33,37 @@ public class FakeBleManager : IBleManager
     public void StopScan() => this.IsScanning = false;
     public IEnumerable<IPeripheral> GetConnectedPeripherals() => [];
 
-    public IObservable<ScanResult> Scan(ScanConfig? scanConfig = null)
+    /// <summary>How many scans have started - one shared scan serves every discovery running at once</summary>
+    public int ScansStarted { get; private set; }
+
+    // like Shiny: one scan at a time - a second, while one runs, throws
+    public IObservable<ScanResult> Scan(ScanConfig? scanConfig = null) => Observable.Create<ScanResult>(ob =>
     {
+        if (this.IsScanning)
+            throw new InvalidOperationException("There is already an existing scan");
+
         this.LastScan = scanConfig;
         this.IsScanning = true;
-        return this.scan;
+        this.ScansStarted++;
+        this.current = ob;
+        var sub = this.scan.Subscribe(ob);
+        return () =>
+        {
+            sub.Dispose();
+            this.current = null;
+            this.IsScanning = false;
+        };
+    });
+
+    IObserver<ScanResult>? current;
+
+    /// <summary>Ends the running scan with an error, the way a radio that drops out does - the manager can scan again</summary>
+    public void FailScan(Exception error)
+    {
+        var failing = this.current;
+        this.current = null;
+        this.IsScanning = false;
+        failing?.OnError(error);
     }
 }
 

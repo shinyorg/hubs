@@ -22,7 +22,7 @@ public sealed record SampleTransport(string Key, string Label, string Icon, Type
 public class TransportDriver(IUniversalHubHost host, IUniversalHubClient<IGameHub> game, IUniversalHubClient<IChatHub> chat)
 {
     /// <summary>
-    /// Every transport the sample knows - Multipeer is Apple only, Nearby is Android, iOS and macOS
+    /// Every transport the sample knows - Multipeer is Apple only, Nearby is Android only (see MauiProgram.NearbyServiceId)
     /// </summary>
     public static IReadOnlyList<SampleTransport> Known { get; } =
     [
@@ -30,7 +30,7 @@ public class TransportDriver(IUniversalHubHost host, IUniversalHubClient<IGameHu
         new("multipeer", "Multipeer", "📡", typeof(MultipeerHostTransport), typeof(MultipeerClientTransport),
             OperatingSystem.IsIOS() || OperatingSystem.IsMacCatalyst() || OperatingSystem.IsMacOS()),
         new("nearby", "Nearby", "🛰️", typeof(NearbyHostTransport), typeof(NearbyClientTransport),
-            OperatingSystem.IsAndroid() || OperatingSystem.IsIOS() || OperatingSystem.IsMacOS()),
+            OperatingSystem.IsAndroid()),
         // the macOS app registers Shiny's macOS BLE stacks itself
         new("ble", "Bluetooth", "🔵", typeof(BleHostTransport), typeof(BleClientTransport),
             OperatingSystem.IsAndroid() || OperatingSystem.IsIOS() || OperatingSystem.IsMacCatalyst() || OperatingSystem.IsMacOS())

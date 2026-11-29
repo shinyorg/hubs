@@ -182,15 +182,14 @@ public sealed class HttpClientTransport : IHubClientTransport
 
         try
         {
-            var fresh = await wifi.FindFirstAsync(
+            // wait for an answer that differs from the one that failed - the first answer is often that same one again
+            // (a Mac's mDNS record can resolve to the USB link to a plugged-in iPhone before its Wi-Fi address shows up)
+            return await wifi.FindFirstAsync(
                 this.options.ServiceType,
                 this.options.RediscoverTimeout,
-                x => x.InstanceName.Equals(stale.InstanceName, StringComparison.OrdinalIgnoreCase) && this.Serves(hubName, x),
+                x => x.InstanceName.Equals(stale.InstanceName, StringComparison.OrdinalIgnoreCase) && this.Serves(hubName, x) && IsNewAnswer(stale, x),
                 cancellationToken
             ).ConfigureAwait(false);
-
-            // the same address again would only fail the same way
-            return fresh == null || (fresh.BaseAddress == stale.BaseAddress && fresh.Addresses.SequenceEqual(stale.Addresses)) ? null : fresh;
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
@@ -292,16 +291,51 @@ public sealed class HttpClientTransport : IHubClientTransport
     /// <summary>
     /// The advertised base address first, then every other resolved address with IPv4 ahead of IPv6
     /// </summary>
-    static IEnumerable<IPAddress?> Addresses(DiscoveredHttpServer server)
+    /// <summary>
+    /// The addresses to try, in order - null is the advertised base address. Link-local ones (169.254.x.x, fe80::) go last:
+    /// a host often has one on a link the client can't use (a Mac's USB link to a plugged-in iPhone), and mDNS can
+    /// advertise it first.
+    /// </summary>
+    internal static IEnumerable<IPAddress?> Addresses(DiscoveredHttpServer server)
     {
-        yield return null;
+        var baseHost = server.BaseAddress.Host.Trim('[', ']');
+        var baseIsLinkLocal = IPAddress.TryParse(baseHost, out var baseIp) && IsLinkLocal(baseIp);
+
         var others = server.Addresses
             .Where(x => !x.Equals(IPAddress.Loopback) && !x.Equals(IPAddress.IPv6Loopback))
-            .Where(x => !server.BaseAddress.Host.Trim('[', ']').Equals(x.ToString(), StringComparison.OrdinalIgnoreCase))
-            .OrderBy(x => x.AddressFamily == AddressFamily.InterNetwork ? 0 : 1);
+            .Where(x => !baseHost.Equals(x.ToString(), StringComparison.OrdinalIgnoreCase))
+            .OrderBy(x => IsLinkLocal(x) ? 1 : 0)
+            .ThenBy(x => x.AddressFamily == AddressFamily.InterNetwork ? 0 : 1)
+            .ToList();
 
-        foreach (var address in others)
+        if (!baseIsLinkLocal)
+            yield return null;
+
+        foreach (var address in others.Where(x => !IsLinkLocal(x)))
             yield return address;
+
+        if (baseIsLinkLocal)
+            yield return null;
+
+        foreach (var address in others.Where(IsLinkLocal))
+            yield return address;
+    }
+
+
+    /// <summary>
+    /// Whether a fresh mDNS answer could get somewhere the stale one didn't - the same addresses again would only fail
+    /// the same way
+    /// </summary>
+    internal static bool IsNewAnswer(DiscoveredHttpServer stale, DiscoveredHttpServer fresh)
+        => fresh.BaseAddress != stale.BaseAddress || !fresh.Addresses.SequenceEqual(stale.Addresses);
+
+
+    static bool IsLinkLocal(IPAddress address)
+    {
+        var mapped = address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
+        return mapped.AddressFamily == AddressFamily.InterNetwork
+            ? mapped.GetAddressBytes() is [169, 254, ..]
+            : mapped.IsIPv6LinkLocal;
     }
 
 

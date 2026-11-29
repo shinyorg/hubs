@@ -2,7 +2,7 @@
     <PropertyGroup>
         <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
         <HttpServerVersion>3.2.0</HttpServerVersion>
-        <ShinyVersion>7.2.0</ShinyVersion>
+        <ShinyVersion>7.2.2</ShinyVersion>
         <!-- pinned rather than taken from the installed MAUI workload, so the AppKit backend (Microsoft.Maui.Platforms.MacOS) matches it -->
         <MauiVersion>11.0.10</MauiVersion>
         <MauiLabsVersion>0.1.0-preview.16.26575.3</MauiLabsVersion>
@@ -20,9 +20,9 @@
         <PackageVersion Include="Xamarin.AndroidX.Fragment.Ktx" Version="1.9.1"/>
         <PackageVersion Include="Shiny.Hosting.Maui" Version="$(ShinyVersion)"/>
         <PackageVersion Include="Shiny.Maui.Shell" Version="8.0.1"/>
-        <PackageVersion Include="Shiny.Maui.Controls" Version="3.0.0"/>
+        <PackageVersion Include="Shiny.Maui.Controls" Version="3.0.1"/>
         <!-- the sample's calls: IAudioDuplex (Shiny.Audio) and VideoEncoder / RemoteVideoView (camera) -->
-        <PackageVersion Include="Shiny.Maui.Controls.Camera" Version="3.0.0"/>
+        <PackageVersion Include="Shiny.Maui.Controls.Camera" Version="3.0.1"/>
         <PackageVersion Include="Shiny.Audio" Version="3.0.0"/>
         <PackageVersion Include="Shiny.Actors" Version="$(ActorsVersion)"/>
         <PackageVersion Include="Shiny.Notifications" Version="$(ShinyVersion)"/>
@@ -36,6 +36,8 @@
         <PackageVersion Include="Microsoft.CodeAnalysis.Analyzers" Version="3.11.0"/>
         <PackageVersion Include="Microsoft.Maui.Platforms.MacOS" Version="$(MauiLabsVersion)"/>
         <PackageVersion Include="Microsoft.Maui.Platforms.MacOS.Essentials" Version="$(MauiLabsVersion)"/>
+        <!-- the device tests' control channel (tests/Shiny.UniversalHubs.DeviceTests) - maui-labs ships it with the macOS backend -->
+        <PackageVersion Include="Microsoft.Maui.DevFlow.Agent" Version="$(MauiLabsVersion)"/>
         <PackageVersion Include="CommunityToolkit.Mvvm" Version="8.4.2"/>
         <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="$(MsftExtensionVersion)"/>
         <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="$(MsftExtensionVersion)"/>

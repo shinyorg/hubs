@@ -238,7 +238,8 @@ client.Hub.StateChanged += state => ...;
 
 - **Discovery:** a host seen several ways is one `HubHostInfo`. `host.Transports` lists the client transport types it is
   seen on, in priority order; `host.Endpoint<BleHubEndpoint>()?.Rssi` and friends have each transport's details. A host
-  with no transports left has gone.
+  with no transports left has gone. An app that also hosts doesn't list its own server: sightings carrying its
+  `UniversalServerOptions.HostId` are left out (by id, never by name).
 - **Connecting** tries the transports the host is seen on, in priority order, falling back to the next when one fails.
   A refusal (full, `ValidateClient`, serializer mismatch) is not retried. Per connect:
   `new HubConnectOptions("Allan").Prefer<BleClientTransport>()`, `.Allow<HttpClientTransport>()`, `.Only<NearbyClientTransport>()`.

@@ -44,6 +44,54 @@ public class DiscoveryTests
     }
 
 
+    // found by the device tests: Shiny allows one scan at a time, so a second discovery running at once got no Bluetooth
+    // hosts - two DiscoverAll subscriptions, or two hub clients on one service
+    [Fact]
+    public async Task DiscoveriesRunningAtOnceShareOneScan()
+    {
+        await using var sp = this.Build(withServer: false);
+        var client = sp.GetRequiredService<IUniversalHubClient<ITestHub>>();
+        var first = new List<string?>();
+        var second = new List<string?>();
+
+        using (client.DiscoverAll().Subscribe(x => first.Add(x.Name)))
+        using (client.DiscoverAll().Subscribe(x => second.Add(x.Name)))
+        {
+            this.ble.Advertise("other", "Someone");
+            Assert.Equal(1, this.ble.ScansStarted);
+        }
+
+        Assert.Equal(["Someone"], first);
+        Assert.Equal(["Someone"], second);
+        Assert.False(this.ble.IsScanning);   // the last one out stopped it
+
+        using (client.DiscoverAll().Subscribe(_ => { }))
+            Assert.Equal(2, this.ble.ScansStarted);   // and the next discovery starts a new one
+        await Task.CompletedTask;
+    }
+
+
+    // found by the device tests: the first shared scan was a Publish().RefCount(), whose subject stays finished once the
+    // scan errors - every later discovery then got nothing. A scan that fails must not take later ones with it.
+    [Fact]
+    public async Task AFailedScanDoesNotSpoilTheNextDiscovery()
+    {
+        await using var sp = this.Build(withServer: false);
+        var client = sp.GetRequiredService<IUniversalHubClient<ITestHub>>();
+
+        using (client.DiscoverAll().Subscribe(_ => { }, _ => { }))
+            this.ble.FailScan(new InvalidOperationException("radio dropped"));
+
+        var seen = new List<string?>();
+        using (client.DiscoverAll().Subscribe(x => seen.Add(x.Name)))
+        {
+            this.ble.Advertise("other", "Someone");
+            Assert.Equal(2, this.ble.ScansStarted);
+        }
+        Assert.Equal(["Someone"], seen);
+    }
+
+
     [Fact]
     public async Task TheHostsOwnAdvertisementIsLeftOut()
     {

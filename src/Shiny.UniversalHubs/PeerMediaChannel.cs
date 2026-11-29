@@ -61,8 +61,16 @@ internal sealed class PeerMediaChannel(
         if (Interlocked.Exchange(ref this.receiving, 1) == 1)
             throw new InvalidOperationException("A media channel has one reader");
 
-        await foreach (var packet in this.inbox.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
-            yield return packet;
+        try
+        {
+            await foreach (var packet in this.inbox.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+                yield return packet;
+        }
+        finally
+        {
+            // one reader at a time, not one reader ever: a reader that stops (or is disposed) hands the channel on
+            Volatile.Write(ref this.receiving, 0);
+        }
     }
 
 

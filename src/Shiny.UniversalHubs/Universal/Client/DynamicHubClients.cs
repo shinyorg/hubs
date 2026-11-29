@@ -95,7 +95,8 @@ internal sealed class DynamicHubClients(IServiceProvider services, Action<Univer
             proxy,
             options,
             () => options.CreateTransports(services),
-            services.GetService<ILoggerFactory>()
+            services.GetService<ILoggerFactory>(),
+            () => services.GetService<UniversalServerOptions>()?.HostId
         );
     }
 }

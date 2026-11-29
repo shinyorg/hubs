@@ -241,6 +241,56 @@ public class ClientTransportPriorityTests : IDisposable
         beta.Sightings.OnNext(new HubHostSighting("Other", null, new FakeEndpoint("beta")));
         Assert.Equal([typeof(Beta)], Assert.Single(betaSeen).Transports);
     }
+
+
+    [Fact]
+    public void DiscoveryLeavesOutThisAppsOwnServer()
+    {
+        var alpha = new Alpha(this.attempts);
+        var beta = new Beta(this.attempts);
+        var sp = new ServiceCollection()
+            .AddLogging()
+            .AddSingleton(new UniversalServerOptions { HostId = "me" })   // what AddUniversalServer registers
+            .AddUniversalHubClient<ITestHub>("test", o => o
+                .UseTransport(_ => alpha)
+                .UseTransport(_ => beta))
+            .BuildServiceProvider();
+        this.containers.Add(sp);
+        var client = sp.GetRequiredService<IUniversalHubClient<ITestHub>>();
+
+        var seen = new List<HubHostInfo>();
+        using var watch = client.DiscoverAll().Subscribe(x =>
+        {
+            lock (seen)
+                seen.Add(x);
+        });
+
+        // this device, heard over its own transports, and then going away
+        alpha.Sightings.OnNext(new HubHostSighting("Allan", "me", new FakeEndpoint("alpha")));
+        beta.Sightings.OnNext(new HubHostSighting("Allan", "me", new FakeEndpoint("beta")));
+        alpha.Sightings.OnNext(new HubHostSighting("Allan", null, null));
+        Assert.Empty(seen);
+
+        // another device by the same name is a different host - it's the HostId that's left out, not the name
+        beta.Sightings.OnNext(new HubHostSighting("Allan", "someone-else", new FakeEndpoint("beta")));
+        var other = Assert.Single(seen);
+        Assert.Equal("someone-else", other.HostId);
+        Assert.Equal([typeof(Beta)], other.Transports);
+    }
+
+
+    [Fact]
+    public void WithoutAServerEveryHostIsListed()
+    {
+        var alpha = new Alpha(this.attempts);
+        var client = this.Client(o => o.UseTransport(_ => alpha));
+
+        var seen = new List<HubHostInfo>();
+        using var watch = client.DiscoverAll().Subscribe(seen.Add);
+        alpha.Sightings.OnNext(new HubHostSighting("Allan", "me", new FakeEndpoint("alpha")));
+
+        Assert.Equal("me", Assert.Single(seen).HostId);
+    }
 }
 
 

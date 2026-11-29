@@ -1,0 +1,50 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <!--
+        The device-test app's iOS and Android heads (the macOS head is Shiny.UniversalHubs.DeviceTests.MacOS, which links
+        App/). Every copy hosts the scenario hub over every transport it has and runs scenarios against another copy, both
+        driven by Shiny.UniversalHubs.DeviceTests.Runner through the MAUI DevFlow agent - see readme.md. Not in Build.slnf.
+    -->
+    <PropertyGroup>
+        <TargetFrameworks>net11.0-android;net11.0-ios</TargetFrameworks>
+        <OutputType>Exe</OutputType>
+        <RootNamespace>Shiny.UniversalHubs.DeviceTests</RootNamespace>
+        <UseMaui>true</UseMaui>
+        <SingleProject>true</SingleProject>
+        <IsPackable>false</IsPackable>
+
+        <ApplicationTitle>UH Device Tests</ApplicationTitle>
+        <ApplicationId>org.shiny.universalhubs.devicetests</ApplicationId>
+        <ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>
+        <ApplicationVersion>1</ApplicationVersion>
+
+        <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'ios'">15.0</SupportedOSPlatformVersion>
+        <!-- L2CAP (BLE files and media channels) needs API 29 -->
+        <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'android'">29.0</SupportedOSPlatformVersion>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <Compile Include="..\Shiny.UniversalHubs.DeviceTests.Shared\*.cs" Link="Shared\%(Filename)%(Extension)" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Microsoft.Maui.Controls" />
+        <PackageReference Include="Microsoft.Extensions.Logging.Console" />
+        <!-- always on here, not Debug-only: the runner drives every run through it -->
+        <PackageReference Include="Microsoft.Maui.DevFlow.Agent" />
+        <PackageReference Include="Shiny.Hosting.Maui" />
+        <PackageReference Include="Shiny.BluetoothLE" />
+        <PackageReference Include="Shiny.BluetoothLE.Hosting" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\..\src\Shiny.UniversalHubs\Shiny.UniversalHubs.csproj" />
+        <ProjectReference Include="..\..\src\Shiny.UniversalHubs.BluetoothLE\Shiny.UniversalHubs.BluetoothLE.csproj" />
+        <ProjectReference Include="..\..\src\Shiny.UniversalHubs.Http\Shiny.UniversalHubs.Http.csproj" />
+        <ProjectReference Include="..\..\src\Shiny.UniversalHubs.Multipeer\Shiny.UniversalHubs.Multipeer.csproj" />
+        <ProjectReference Include="..\..\src\Shiny.UniversalHubs.Nearby\Shiny.UniversalHubs.Nearby.csproj" />
+        <ProjectReference Include="..\Shiny.UniversalHubs.Scenarios\Shiny.UniversalHubs.Scenarios.csproj" />
+        <ProjectReference Include="..\..\src\Shiny.UniversalHubs.SourceGenerators\Shiny.UniversalHubs.SourceGenerators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    </ItemGroup>
+
+</Project>

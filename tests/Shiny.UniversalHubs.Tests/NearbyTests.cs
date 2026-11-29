@@ -46,7 +46,7 @@ public class NearbyTests : IAsyncLifetime
     }
 
 
-    TestHttpServer BuildHost(INearbyRadio? radio, string serviceId = ServiceId, Action<IServiceCollection>? alsoOnThisDevice = null)
+    TestHttpServer BuildHost(INearbyRadio? radio, string serviceId = ServiceId, Action<IServiceCollection>? alsoOnThisDevice = null, string hostId = "host-1")
     {
         var builder = HttpServer.CreateBuilder();
         builder.Options.Port = 0;
@@ -70,7 +70,7 @@ public class NearbyTests : IAsyncLifetime
             })
             .Configure(o =>
             {
-                o.HostId = "host-1";
+                o.HostId = hostId;
                 o.AuthorizeFile = req => !req.FileName.StartsWith("secret", StringComparison.Ordinal);
             })
             .Nearby(serviceId)
@@ -424,7 +424,7 @@ public class NearbyTests : IAsyncLifetime
     {
         // the chat sample: both phones host, and each visits the other
         var otherRadio = this.network.CreateDevice();
-        await using var otherApp = this.BuildHost(otherRadio, alsoOnThisDevice: s => s.AddUniversalHubClient<ITestHub>(CharacteristicUuid, o => o.UseBluetoothLE(HubProtocolOptions.DefaultServiceUuid, CharacteristicUuid).UseHttp(MdnsServiceType).UseNearby(ServiceId)));
+        await using var otherApp = this.BuildHost(otherRadio, hostId: "host-2", alsoOnThisDevice: s => s.AddUniversalHubClient<ITestHub>(CharacteristicUuid, o => o.UseBluetoothLE(HubProtocolOptions.DefaultServiceUuid, CharacteristicUuid).UseHttp(MdnsServiceType).UseNearby(ServiceId)));
         await otherApp.Services.GetRequiredService<IUniversalHubHost>().Start(TestContext.Current.CancellationToken);
 
         // the other phone visits TestHost...

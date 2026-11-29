@@ -49,9 +49,9 @@ public static class MauiProgram
     public const string MultipeerServiceType = "unihub-mc";
 
     /// <summary>
-    /// The Nearby Connections service id: Android, iPhones and Macs reach each other through it with no shared network.
-    /// One per app, for the host and every hub client. NSBonjourServices lists _84102701D61D._tcp
-    /// (NearbyProtocol.BonjourServices).
+    /// The Nearby Connections service id - Android only: Android phones reach each other through it with no shared network,
+    /// at Wi-Fi Direct speeds. Not on Apple platforms: there Nearby offers nothing Multipeer, HTTP and Bluetooth don't, and
+    /// its advertisement (a 20-23 character encoded local name) leaves no room in the 31 bytes for the Bluetooth hubs'.
     /// </summary>
     public const string NearbyServiceId = "org.shiny.universalhubs.sample";
 
@@ -84,7 +84,7 @@ public static class MauiProgram
         // every chat conversation and every hosted game is an actor - conversations are kept on disk, games in memory
         builder.Services.AddShinyActors(actors => actors.UseFileStorage(Path.Combine(FileSystem.AppDataDirectory, "actors")));
 
-        // ---- host: a universal server - each hub served over BLE, HTTP, Multipeer and Nearby at once ----
+        // ---- host: a universal server - each hub served over BLE, HTTP, Multipeer (Apple) and Nearby (Android) at once ----
         builder.Services.AddUniversalServer(server => server
             .Configure(o =>
             {
@@ -95,7 +95,9 @@ public static class MauiProgram
                 o.EnableMediaChannels();   // calls ride a media channel beside each hub connection
             })
             .Multipeer(MultipeerServiceType)   // Apple to Apple with no network: Wi-Fi speed instead of BLE
-            .Nearby(NearbyServiceId)            // Android and Apple with no network, through Google's Nearby Connections
+#if ANDROID
+            .Nearby(NearbyServiceId)            // Android to Android with no network, through Google's Nearby Connections
+#endif
             // "Share on the internet" in the chat: a public HTTPS address with no account (pinggy). Started from a button.
             .HttpServer(http => http.AddQuickTunnel())
             .AddHub<GameHub>(GameHubName, hub => hub   // started when the player taps Host
@@ -103,14 +105,18 @@ public static class MauiProgram
                 .ValidateClient(info => String.IsNullOrWhiteSpace(info.Name) ? "A player name is required" : null)
                 .UseHttp(GameMdnsServiceType)
                 .UseMultipeer()
+#if ANDROID
                 .UseNearby()
+#endif
                 .UseBluetoothLE(ServiceUuid, GameHubCharacteristicUuid))
             .AddHub<ChatHub>(ChatHubName, hub => hub   // started with the app, and left running
                 .MaxClients(20)
                 .ValidateClient(info => String.IsNullOrWhiteSpace(info.Name) ? "A name is required" : null)
                 .UseHttp(ChatMdnsServiceType, allowTunnel: true)   // the only hub reachable through the tunnel
                 .UseMultipeer()
+#if ANDROID
                 .UseNearby()
+#endif
                 .UseBluetoothLE(ServiceUuid, ChatHubCharacteristicUuid))
         );
 
@@ -118,12 +124,16 @@ public static class MauiProgram
         builder.Services.AddUniversalHubClient<IGameHub>(GameHubName, o => o
             .UseHttp(GameMdnsServiceType)
             .UseMultipeer(MultipeerServiceType)
+#if ANDROID
             .UseNearby(NearbyServiceId)
+#endif
             .UseBluetoothLE(ServiceUuid, GameHubCharacteristicUuid));
         builder.Services.AddUniversalHubClient<IChatHub>(ChatHubName, o => o
             .UseHttp(ChatMdnsServiceType)
             .UseMultipeer(MultipeerServiceType)
+#if ANDROID
             .UseNearby(NearbyServiceId)
+#endif
             .UseBluetoothLE(ServiceUuid, ChatHubCharacteristicUuid));
 
         // turns each transport on and off, hosting and connecting - the Transports page

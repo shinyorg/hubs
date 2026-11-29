@@ -415,9 +415,15 @@ public sealed class BleHostTransport : IDynamicHubTransport, IDisposable
         if (wanted.Count == 0)
             return;
 
-        await this.hosting.StartAdvertising(new AdvertisementOptions(this.serverOptions.LocalName, wanted.ToArray())).ConfigureAwait(false);
+        // macOS advertises the name in the packet itself: a long one (a Mac's own name usually is) pushed the service UUIDs
+        // out and left the host undiscoverable, so it is shortened to the room they leave
+        var name = OperatingSystem.IsMacOS()
+            ? BleAdvertisement.FitName(this.serverOptions.LocalName, wanted)
+            : this.serverOptions.LocalName;
+
+        await this.hosting.StartAdvertising(new AdvertisementOptions(name, wanted.ToArray())).ConfigureAwait(false);
         this.advertised = wanted;
-        this.localAdvertisement?.Set(wanted, this.serverOptions.LocalName);
+        this.localAdvertisement?.Set(wanted, name);
     }
 
 

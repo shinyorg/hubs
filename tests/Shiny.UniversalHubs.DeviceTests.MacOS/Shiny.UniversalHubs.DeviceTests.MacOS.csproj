@@ -1,0 +1,51 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <!--
+        The device-test app's macOS head, on .NET MAUI's AppKit backend from dotnet/maui-labs (the Mac in the device matrix
+        - AppKit rather than Mac Catalyst because Nearby has no Catalyst build). It links the shared App/ code from
+        Shiny.UniversalHubs.DeviceTests; only startup is its own. Not in Build.slnf. Build with no-incremental after
+        editing the linked files.
+    -->
+    <PropertyGroup>
+        <TargetFramework>net11.0-macos</TargetFramework>
+        <OutputType>Exe</OutputType>
+        <UseMaui>true</UseMaui>
+        <SingleProject>true</SingleProject>
+        <IsPackable>false</IsPackable>
+        <RootNamespace>Shiny.UniversalHubs.DeviceTests</RootNamespace>
+        <SupportedOSPlatformVersion>14.0</SupportedOSPlatformVersion>
+
+        <ApplicationTitle>UH Device Tests</ApplicationTitle>
+        <ApplicationId>org.shiny.universalhubs.devicetests</ApplicationId>
+        <ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>
+        <ApplicationVersion>1</ApplicationVersion>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <Compile Include="..\Shiny.UniversalHubs.DeviceTests\App\*.cs" Link="App\%(Filename)%(Extension)" />
+        <Compile Include="..\Shiny.UniversalHubs.DeviceTests.Shared\*.cs" Link="Shared\%(Filename)%(Extension)" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Microsoft.Maui.Controls" />
+        <PackageReference Include="Microsoft.Maui.Platforms.MacOS" />
+        <PackageReference Include="Microsoft.Maui.Platforms.MacOS.Essentials" />
+        <PackageReference Include="Microsoft.Extensions.Logging.Console" />
+        <PackageReference Include="Microsoft.Maui.DevFlow.Agent" />
+        <!-- Shiny's macOS BLE stacks: Shiny.UniversalHubs.BluetoothLE only registers them on phones and Mac Catalyst -->
+        <PackageReference Include="Shiny.Hosting.Maui" />
+        <PackageReference Include="Shiny.BluetoothLE" />
+        <PackageReference Include="Shiny.BluetoothLE.Hosting" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\..\src\Shiny.UniversalHubs\Shiny.UniversalHubs.csproj" />
+        <ProjectReference Include="..\..\src\Shiny.UniversalHubs.BluetoothLE\Shiny.UniversalHubs.BluetoothLE.csproj" />
+        <ProjectReference Include="..\..\src\Shiny.UniversalHubs.Http\Shiny.UniversalHubs.Http.csproj" />
+        <ProjectReference Include="..\..\src\Shiny.UniversalHubs.Multipeer\Shiny.UniversalHubs.Multipeer.csproj" />
+        <ProjectReference Include="..\..\src\Shiny.UniversalHubs.Nearby\Shiny.UniversalHubs.Nearby.csproj" />
+        <ProjectReference Include="..\Shiny.UniversalHubs.Scenarios\Shiny.UniversalHubs.Scenarios.csproj" />
+        <ProjectReference Include="..\..\src\Shiny.UniversalHubs.SourceGenerators\Shiny.UniversalHubs.SourceGenerators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    </ItemGroup>
+
+</Project>

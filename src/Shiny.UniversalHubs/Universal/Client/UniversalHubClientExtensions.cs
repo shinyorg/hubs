@@ -52,7 +52,8 @@ public static class UniversalHubClientExtensions
             sp.GetRequiredService<IHubProxy<TContract>>(),
             options,
             () => options.CreateTransports(sp),
-            sp.GetService<ILoggerFactory>()
+            sp.GetService<ILoggerFactory>(),
+            () => sp.GetService<UniversalServerOptions>()?.HostId
         ));
         return services;
     }

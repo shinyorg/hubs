@@ -110,19 +110,23 @@ internal sealed class UniversalHubClient<TContract> : IUniversalHubClient<TContr
     readonly Lazy<IReadOnlyList<IHubClientTransport>> transports;
     readonly UniversalHubClientOptions options;
     readonly ILogger? logger;
+    readonly Func<string?> localHostId;
     readonly HashSet<Type> disabled = new();
     IHubClientTransport? connectedThrough;
 
 
     /// <param name="transports">Creates the client's transports, in priority order</param>
+    /// <param name="localHostId">The HostId of the server this app runs, if it runs one - discovery leaves it out</param>
     public UniversalHubClient(
         IHubProxy<TContract> inner,
         UniversalHubClientOptions options,
         Func<IReadOnlyList<IHubClientTransport>> transports,
-        ILoggerFactory? loggerFactory = null
+        ILoggerFactory? loggerFactory = null,
+        Func<string?>? localHostId = null
     )
     {
         this.inner = inner;
+        this.localHostId = localHostId ?? (() => null);
         this.client = (HubProxy)(object)inner;
         this.transports = new(transports);
         this.options = options;
@@ -196,6 +200,7 @@ internal sealed class UniversalHubClient<TContract> : IUniversalHubClient<TContr
         var gate = new object();
         var priority = this.Priority;
         var context = new HubClientContext(this.client, new HubHandshakeOptions());
+        var local = this.localHostId();
         var disposed = false;
 
         void Publish(string name, HubHostInfo updated)
@@ -213,6 +218,15 @@ internal sealed class UniversalHubClient<TContract> : IUniversalHubClient<TContr
             {
                 // a scan that was stopped may still report on its way out
                 if (!scans.ContainsKey(transport))
+                    return;
+
+                // this app's own server, heard over Wi-Fi, Multipeer or Nearby - known by its HostId, never by its name,
+                // which another device can share. BLE carries no HostId, but a device doesn't hear its own advertisement.
+                if (seen.HostId != null && seen.HostId == local)
+                    return;
+
+                // gone from a host that was never listed (this app's own, left out above): nothing to take away
+                if (seen.Endpoint == null && !hosts.ContainsKey(seen.Name))
                     return;
 
                 var current = hosts.TryGetValue(seen.Name, out var existing) ? existing : new HubHostInfo(seen.Name, seen.Name, null);

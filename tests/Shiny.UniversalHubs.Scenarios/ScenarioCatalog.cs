@@ -1,0 +1,366 @@
+using System.Diagnostics;
+
+namespace Shiny.UniversalHubs.Scenarios;
+
+/// <summary>
+/// One check, run as a client against the scenario host. <paramref name="Name"/> is "Area.Check" - filters match on
+/// either part.
+/// </summary>
+public sealed record Scenario(string Name, TimeSpan Timeout, Func<ScenarioContext, Task> Run)
+{
+    public string Area => this.Name[..this.Name.IndexOf('.')];
+}
+
+
+/// <summary>
+/// Every scenario, in the order a run takes them. Disconnects go last - each scenario connects if it isn't connected,
+/// so the order only matters for speed.
+/// </summary>
+public static class ScenarioCatalog
+{
+    static readonly TimeSpan Short = TimeSpan.FromSeconds(30);
+    static readonly TimeSpan Long = TimeSpan.FromMinutes(3);
+
+    public static IReadOnlyList<Scenario> All { get; } =
+    [
+        new("Discovery.FindsHost", Short, FindsHost),
+        new("Discovery.NotItself", Short, NotItself),
+
+        new("Calls.Connect", Short, Connect),
+        new("Calls.Echo", Short, Echo),
+        new("Calls.Errors", Short, Errors),
+        new("Calls.PushesInOrder", Short, PushesInOrder),
+        new("Calls.Stream", Short, Stream),
+        new("Calls.StreamCancel", Short, StreamCancel),
+        new("Calls.Rename", Short, Rename),
+
+        new("Files.Upload10KB", Short, c => Upload(c, 10 * 1024)),
+        new("Files.Upload1MB", Long, c => Upload(c, 1024 * 1024)),
+        new("Files.Upload5MB", Long, c => Upload(c, 5 * 1024 * 1024)),
+        new("Files.Download10KB", Short, c => Download(c, 10 * 1024)),
+        new("Files.Download1MB", Long, c => Download(c, 1024 * 1024)),
+        new("Files.Download5MB", Long, c => Download(c, 5 * 1024 * 1024)),
+
+        new("Media.Echo", Short, MediaEcho),
+        new("Media.AlongsideFileTransfer", Long, MediaAlongsideFile),
+
+        new("Disconnect.ClientLeaves", Short, ClientLeaves),
+        new("Disconnect.HostKicks", Short, HostKicks)
+    ];
+
+
+    /// <summary>
+    /// Comma-separated, case-insensitive prefixes of "Area" or "Area.Check" - null or empty is everything
+    /// </summary>
+    public static IReadOnlyList<Scenario> Filter(string? filter)
+    {
+        if (String.IsNullOrWhiteSpace(filter))
+            return All;
+
+        var prefixes = filter.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return All.Where(s => prefixes.Any(p => s.Name.StartsWith(p, StringComparison.OrdinalIgnoreCase))).ToList();
+    }
+
+
+    // ---- discovery ----
+
+    static async Task FindsHost(ScenarioContext c)
+    {
+        var host = await c.FindHost();
+        Check(host.Endpoints.ContainsKey(c.Transport), $"the host isn't listed over {c.Transport.Name}");
+    }
+
+
+    // the client's own app hosts too - it must not list itself, on any transport
+    static async Task NotItself(ScenarioContext c)
+    {
+        if (c.OwnHostId == null)
+        {
+            c.Write("this client's app runs no server - nothing to leave out");
+            return;
+        }
+
+        var seen = new List<HubHostInfo>();
+        using var scan = c.Client.DiscoverAll().Subscribe(x =>
+        {
+            lock (seen)
+                seen.Add(x);
+        });
+        await c.FindHost();
+        await Task.Delay(TimeSpan.FromSeconds(3), c.CancellationToken);   // give every transport time to report (a window, not a wait for a condition)
+
+        lock (seen)
+            Check(seen.All(x => x.HostId != c.OwnHostId), "discovery listed this app's own server");
+    }
+
+
+    // ---- calls ----
+
+    static async Task Connect(ScenarioContext c)
+    {
+        await c.Connected();
+        Check(await c.Hub.WhoAmI() == c.ClientName, "the host doesn't see the client's name");
+
+        var hostId = await c.Hub.HostId();
+        Check(c.Target.HostId == null || hostId == c.Target.HostId, $"connected to {hostId}, expected {c.Target.HostId}");
+    }
+
+
+    static async Task Echo(ScenarioContext c)
+    {
+        await c.Connected();
+        var text = new string('x', 2000) + Guid.NewGuid();   // longer than one BLE frame
+        var timer = Stopwatch.StartNew();
+        Check(await c.Hub.Echo(text) == text, "echo came back different");
+        c.Metric("echoMs", timer.Elapsed.TotalMilliseconds);
+    }
+
+
+    static async Task Errors(ScenarioContext c)
+    {
+        await c.Connected();
+        try
+        {
+            await c.Hub.Fail("on purpose");
+        }
+        catch (HubException ex)
+        {
+            Check(ex.Message.Contains("on purpose", StringComparison.Ordinal), $"the host's message didn't come through: {ex.Message}");
+            Check(await c.Hub.Echo("still here") == "still here", "the connection didn't survive a failed call");
+            return;
+        }
+        throw new ScenarioException("a failing call didn't throw");
+    }
+
+
+    static async Task PushesInOrder(ScenarioContext c)
+    {
+        await c.Connected();
+        const int count = 50;
+        var received = new List<int>();
+        void OnNumbered(int i)
+        {
+            lock (received)
+                received.Add(i);
+        }
+
+        c.Hub.Numbered += OnNumbered;
+        try
+        {
+            await c.Hub.PushSequence(count);
+            await c.WaitFor(() => { lock (received) return received.Count >= count; }, Short, $"{count} pushes");
+            lock (received)
+                Check(received.SequenceEqual(Enumerable.Range(0, count)), "pushes arrived out of order or repeated");
+        }
+        finally
+        {
+            c.Hub.Numbered -= OnNumbered;
+        }
+    }
+
+
+    static async Task Stream(ScenarioContext c)
+    {
+        await c.Connected();
+        var items = new List<int>();
+        await foreach (var i in c.Hub.Count(100, c.CancellationToken))
+            items.Add(i);
+
+        Check(items.SequenceEqual(Enumerable.Range(1, 100)), "the stream's items were wrong");
+    }
+
+
+    static async Task StreamCancel(ScenarioContext c)
+    {
+        await c.Connected();
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(c.CancellationToken);
+        var taken = 0;
+        try
+        {
+            await foreach (var _ in c.Hub.Count(1_000_000, cts.Token))
+            {
+                taken++;
+                if (taken == 5)
+                    cts.Cancel();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+
+        Check(taken >= 5, "the stream ended early");
+        Check(await c.Hub.Echo("after cancel") == "after cancel", "the connection didn't survive a cancelled stream");
+    }
+
+
+    static async Task Rename(ScenarioContext c)
+    {
+        await c.Connected();
+        var renamed = c.ClientName + "-renamed";
+        await c.Client.Rename(renamed, c.CancellationToken);
+        Check(await c.Hub.WhoAmI() == renamed, "the host didn't see the new name");
+        await c.Client.Rename(c.ClientName, c.CancellationToken);
+    }
+
+
+    // ---- files ----
+
+    static async Task Upload(ScenarioContext c, long size)
+    {
+        await c.Connected();
+        Check(c.Client.CanTransferFiles, "file transfers aren't available on this connection");
+
+        var name = $"up-{Guid.NewGuid():N}.bin";
+        var local = c.WorkFile(name);
+        await ScenarioFiles.WriteRandom(local, size);
+        var expected = await ScenarioFiles.Describe(local);
+
+        var progress = new ProgressLog();
+        var timer = Stopwatch.StartNew();
+        var result = await c.Client.UploadFile(local, name, progress, c.CancellationToken);
+        c.Metric("bytesPerSecond", size / Math.Max(timer.Elapsed.TotalSeconds, 0.001));
+
+        Check(result.BytesTransferred == size, $"uploaded {result.BytesTransferred} of {size} bytes");
+        Check(await c.Hub.WaitForTransfer(name, HubTransferDirection.Upload, (int)c.Timeout(Short).TotalMilliseconds), "the host never raised FileTransferred for the upload");
+
+        var held = await c.Hub.DescribeFile(name);
+        Check(held.Exists && held.Length == size, $"the host holds {held.Length} of {size} bytes");
+        Check(held.Sha256 == expected.Sha256, "the host's copy differs from what was sent");
+        Check(progress.Last is { } last && last >= 1.0, $"progress ended at {progress.Last:P0}");
+        File.Delete(local);
+    }
+
+
+    static async Task Download(ScenarioContext c, long size)
+    {
+        await c.Connected();
+        Check(c.Client.CanTransferFiles, "file transfers aren't available on this connection");
+
+        var name = $"down-{Guid.NewGuid():N}.bin";
+        var created = await c.Hub.CreateFile(name, size);
+        var local = c.WorkFile(name);
+
+        var progress = new ProgressLog();
+        var timer = Stopwatch.StartNew();
+        var result = await c.Client.DownloadFile(name, local, progress, c.CancellationToken);
+        c.Metric("bytesPerSecond", size / Math.Max(timer.Elapsed.TotalSeconds, 0.001));
+
+        Check(result.BytesTransferred == size, $"downloaded {result.BytesTransferred} of {size} bytes");
+        var got = await ScenarioFiles.Describe(local);
+        Check(got.Sha256 == created.Sha256, "the downloaded copy differs from the host's");
+        Check(await c.Hub.WaitForTransfer(name, HubTransferDirection.Download, (int)c.Timeout(Short).TotalMilliseconds), "the host never raised FileTransferred for the download");
+        Check(progress.Last is { } last && last >= 1.0, $"progress ended at {progress.Last:P0}");
+        File.Delete(local);
+    }
+
+
+    // ---- media ----
+
+    static async Task MediaEcho(ScenarioContext c)
+    {
+        await c.Connected();
+        await EchoPackets(c, 100, 1024);
+    }
+
+
+    // a media channel and a file transfer at once - on Apple hosts both are L2CAP servers on one peripheral manager
+    static async Task MediaAlongsideFile(ScenarioContext c)
+    {
+        await c.Connected();
+        var upload = Upload(c, 1024 * 1024);
+        var media = EchoPackets(c, 50, 512);
+        await Task.WhenAll(upload, media);
+    }
+
+
+    static async Task EchoPackets(ScenarioContext c, int count, int size)
+    {
+        Check(c.Client.CanOpenMediaChannel, "media channels aren't available on this connection");
+        var channel = await c.Client.OpenMediaChannel(c.CancellationToken);
+        Check(channel.MaxPacketSize >= size, $"the channel's max packet is {channel.MaxPacketSize}, below {size}");
+
+        // a late packet cancels the receive (re-armed per packet) rather than abandoning a pending read: disposing a reader
+        // mid-read throws NotSupportedException, which hid the timeout it came from
+        using var late = CancellationTokenSource.CreateLinkedTokenSource(c.CancellationToken);
+        await using var reader = channel.Receive(late.Token).GetAsyncEnumerator(late.Token);
+        var timer = Stopwatch.StartNew();
+        for (var i = 0; i < count; i++)
+        {
+            var packet = new byte[size];
+            Random.Shared.NextBytes(packet);
+            BitConverter.TryWriteBytes(packet, i);
+            await channel.Send(packet, c.CancellationToken);
+
+            late.CancelAfter(c.Timeout(TimeSpan.FromSeconds(10)));
+            bool arrived;
+            try
+            {
+                arrived = await reader.MoveNextAsync();
+            }
+            catch (OperationCanceledException) when (late.IsCancellationRequested && !c.CancellationToken.IsCancellationRequested)
+            {
+                throw new ScenarioException($"packet {i} didn't come back within {c.Timeout(TimeSpan.FromSeconds(10))}");
+            }
+            Check(arrived, $"the channel closed after {i} packets");
+            Check(reader.Current.Span.SequenceEqual(packet), $"packet {i} came back different (lost, reordered or cut)");
+        }
+        c.Metric("roundTripMs", timer.Elapsed.TotalMilliseconds / count);
+    }
+
+
+    // ---- disconnects ----
+
+    static async Task ClientLeaves(ScenarioContext c)
+    {
+        await c.Connected();
+        await c.Client.Disconnect();
+        Check(c.Client.Status == HubClientStatus.Disconnected, $"status is {c.Client.Status} after Disconnect");
+
+        // ask the host how we left, over a new connection
+        await c.Connected();
+        var deadline = DateTimeOffset.UtcNow + c.Timeout(Short);
+        var how = await c.Hub.LastDisconnect(c.ClientName);
+        while (how == null && DateTimeOffset.UtcNow < deadline)
+        {
+            await Task.Delay(100, c.CancellationToken);
+            how = await c.Hub.LastDisconnect(c.ClientName);
+        }
+        Check(how != null, "the host never saw the client leave");
+        Check(how!.StartsWith(nameof(HubDisconnectReason.ClientDisconnect), StringComparison.Ordinal), $"the host saw the client leave as {how}");
+    }
+
+
+    static async Task HostKicks(ScenarioContext c)
+    {
+        await c.Connected();
+        HubDisconnect? disconnect = null;
+        void OnDisconnected(object? _, HubDisconnect d) => disconnect = d;
+
+        c.Client.Disconnected += OnDisconnected;
+        try
+        {
+            await c.Hub.Kick("scenario kick");
+            await c.WaitFor(() => disconnect != null, Short, "the host's disconnect");
+            Check(disconnect!.Reason == HubDisconnectReason.ServerDisconnect, $"disconnected as {disconnect.Reason}");
+            Check(disconnect.Description == "scenario kick", $"the host's reason didn't come through: {disconnect.Description}");
+        }
+        finally
+        {
+            c.Client.Disconnected -= OnDisconnected;
+        }
+    }
+
+
+    static void Check(bool condition, string failure)
+    {
+        if (!condition)
+            throw new ScenarioException(failure);
+    }
+
+
+    sealed class ProgressLog : IProgress<HubTransferProgress>
+    {
+        public double? Last { get; private set; }
+        public void Report(HubTransferProgress value) => this.Last = value.Fraction;
+    }
+}

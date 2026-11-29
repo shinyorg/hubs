@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>The device tests host and join the scenario hub over Bluetooth</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>The device tests host and join the scenario hub over Wi-Fi, Multipeer and Nearby, and the test runner reaches this app</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_uhtest._tcp</string>
+		<string>_uhtest-mc._tcp</string>
+		<string>_uhtest-mc._udp</string>
+		<string>_394D5CD72F74._tcp</string>
+	</array>
+</dict>
+</plist>

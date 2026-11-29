@@ -24,7 +24,6 @@ public static class MauiProgram
     const string ChatHubCharacteristicUuid = "37625851-7287-4de0-92f8-0b8a25e755ec";
     const string ChatMdnsServiceType = "_unichat._tcp";
     const string MultipeerServiceType = "unihub-mc";
-    const string NearbyServiceId = "org.shiny.universalhubs.sample";
 
 
     public static MauiApp CreateMauiApp()
@@ -33,6 +32,7 @@ public static class MauiProgram
         builder
             .UseMauiAppMacOS<App>()
             .AddMacOSEssentials()
+            .UseStaticEssentials()   // the linked phone code uses MAUI's static Essentials - see StaticEssentials
             .UseShiny()
             .UseShinyShell(x => x.AddGeneratedMaps())
             .UseShinyControls()
@@ -46,7 +46,7 @@ public static class MauiProgram
 #if DEBUG
         builder.Logging.SetMinimumLevel(LogLevel.Debug);
         builder.Logging.AddDebug();
-        builder.Logging.AddConsole();
+        builder.Logging.AddSimpleConsole(o => o.TimestampFormat = "HH:mm:ss.fff ");   // timestamps, to line the Mac's log up with the phone's
 #endif
 
         Json.AddContext(GameJsonContext.Default);
@@ -68,21 +68,18 @@ public static class MauiProgram
                 o.EnableMediaChannels();   // calls ride a media channel beside each hub connection
             })
             .Multipeer(MultipeerServiceType)   // iPhones reach the Mac with no shared network
-            .Nearby(NearbyServiceId)            // and Android phones too
             .HttpServer(http => http.AddQuickTunnel())
             .AddHub<GameHub>(GameHubName, hub => hub
                 .MaxClients(6)
                 .ValidateClient(info => String.IsNullOrWhiteSpace(info.Name) ? "A player name is required" : null)
                 .UseHttp(GameMdnsServiceType)
                 .UseMultipeer()
-                .UseNearby()
                 .UseBluetoothLE(ServiceUuid, GameHubCharacteristicUuid))
             .AddHub<ChatHub>(ChatHubName, hub => hub
                 .MaxClients(20)
                 .ValidateClient(info => String.IsNullOrWhiteSpace(info.Name) ? "A name is required" : null)
                 .UseHttp(ChatMdnsServiceType, allowTunnel: true)
                 .UseMultipeer()
-                .UseNearby()
                 .UseBluetoothLE(ServiceUuid, ChatHubCharacteristicUuid))
         );
 
@@ -90,12 +87,10 @@ public static class MauiProgram
         builder.Services.AddUniversalHubClient<IGameHub>(GameHubName, o => o
             .UseHttp(GameMdnsServiceType)
             .UseMultipeer(MultipeerServiceType)
-            .UseNearby(NearbyServiceId)
             .UseBluetoothLE(ServiceUuid, GameHubCharacteristicUuid));
         builder.Services.AddUniversalHubClient<IChatHub>(ChatHubName, o => o
             .UseHttp(ChatMdnsServiceType)
             .UseMultipeer(MultipeerServiceType)
-            .UseNearby(NearbyServiceId)
             .UseBluetoothLE(ServiceUuid, ChatHubCharacteristicUuid));
 
         // calls, as on the phones
@@ -122,11 +117,40 @@ public static class MauiProgram
             });
         });
 
+        // ...and the Editor itself measures 0 high: maui-labs sizes an AppKit view from its intrinsic or fitting size, and
+        // an NSScrollView has neither, so without a HeightRequest (ChatView sets none) the box is laid out 0 points tall
+        // and there is nothing to click. Keep it at least a line high, growing with the text when AutoSize asks for it
+        // (MaximumHeightRequest still caps it). Text runs on every keystroke, so this follows the typing.
+        EditorHandler.Mapper.AppendToMapping(nameof(IEditor.Text), (handler, view) => FitEditorToText(handler, view));
+        EditorHandler.Mapper.AppendToMapping(nameof(IEditor.Font), (handler, view) => FitEditorToText(handler, view));
+
         return builder.Build();
     }
 
 
-    // only avatars move as files, on either transport
+    static void FitEditorToText(EditorHandler handler, IEditor view)
+    {
+        var textView = handler.PlatformView.TextView;
+        var layout = textView.LayoutManager;
+        var container = textView.TextContainer;
+        if (view is not Editor editor || layout == null || container == null)
+            return;
+
+        var font = textView.Font ?? NSFont.SystemFontOfSize(NSFont.SystemFontSize);
+        var lineHeight = (double)(font.Ascender - font.Descender + font.Leading);
+        var textHeight = lineHeight;
+        if (editor.AutoSize == EditorAutoSizeOption.TextChanges)
+        {
+            layout.EnsureLayoutForTextContainer(container);
+            textHeight = Math.Max(lineHeight, (double)layout.GetUsedRect(container).Height);
+        }
+
+        var height = Math.Ceiling(textHeight + textView.TextContainerInset.Height * 2);
+        if (editor.MinimumHeightRequest != height)
+            editor.MinimumHeightRequest = height;
+    }
+
+
     // avatars (the game) and chat photos and files - nothing else moves, on either transport
     static bool IsSharedFile(string fileName) => IsAvatar(fileName) || ChatService.IsChatFile(fileName);
 

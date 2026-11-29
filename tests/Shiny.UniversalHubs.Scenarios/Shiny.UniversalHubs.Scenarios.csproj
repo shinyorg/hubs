@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <!--
+        The transport-agnostic scenarios: one hub (ScenarioHub) and the client-side checks run against it. The same code
+        runs in CI against each transport's fake (tests/Shiny.UniversalHubs.Tests, tests/Shiny.UniversalHubs.BluetoothLE.Tests)
+        and on real devices (tests/Shiny.UniversalHubs.DeviceTests). Plain net11.0 and no transport package: a scenario
+        only sees IUniversalHubClient / IUniversalHubHost and the transport type it was told to use.
+    -->
+    <PropertyGroup>
+        <TargetFramework>net11.0</TargetFramework>
+        <IsPackable>false</IsPackable>
+        <RootNamespace>Shiny.UniversalHubs.Scenarios</RootNamespace>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\..\src\Shiny.UniversalHubs\Shiny.UniversalHubs.csproj" />
+        <!-- the hub proxy and dispatcher: a project reference doesn't carry the generator the way the package does -->
+        <ProjectReference Include="..\..\src\Shiny.UniversalHubs.SourceGenerators\Shiny.UniversalHubs.SourceGenerators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    </ItemGroup>
+
+</Project>

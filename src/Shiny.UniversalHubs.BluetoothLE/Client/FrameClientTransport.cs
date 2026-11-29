@@ -145,19 +145,65 @@ internal sealed class FrameClientTransport : IHubConnectionTransport
 
     public async Task<HubFileTransferResult> Upload(Stream source, long length, string remoteFileName, IProgress<HubTransferProgress>? progress, CancellationToken cancellationToken)
     {
-        var ack = this.AssertFiles();
-        using var channel = await this.link.OpenL2Cap(ack.FileTransferPsm, ack.FileTransferSecure, cancellationToken).ConfigureAwait(false);
-        var result = await channel.UploadFile(source, remoteFileName, length, ToAction(progress), null, cancellationToken).ConfigureAwait(false);
+        var result = await this.OnFileChannel(
+            (channel, ct) => channel.UploadFile(source, remoteFileName, length, ToAction(progress), null, ct),
+            cancellationToken
+        ).ConfigureAwait(false);
         return result.ToHub();
     }
 
 
     public async Task<HubFileTransferResult> Download(string remoteFileName, Stream destination, IProgress<HubTransferProgress>? progress, CancellationToken cancellationToken)
     {
-        var ack = this.AssertFiles();
-        using var channel = await this.link.OpenL2Cap(ack.FileTransferPsm, ack.FileTransferSecure, cancellationToken).ConfigureAwait(false);
-        var result = await channel.DownloadFile(remoteFileName, destination, ToAction(progress), null, cancellationToken).ConfigureAwait(false);
+        var result = await this.OnFileChannel(
+            (channel, ct) => channel.DownloadFile(remoteFileName, destination, ToAction(progress), null, ct),
+            cancellationToken
+        ).ConfigureAwait(false);
         return result.ToHub();
+    }
+
+
+    // One file channel per connection, kept open and reused: the host's file server takes request after request on a
+    // channel, and CoreBluetooth hasn't finished closing a channel when the next transfer opens the PSM again ("L2CAP PSM
+    // already connected"). Transfers take turns on it; one that fails drops it, since its reader may be mid-body.
+    readonly SemaphoreSlim fileLane = new(1);
+    L2CapChannel? fileChannel;
+
+    async Task<T> OnFileChannel<T>(Func<L2CapChannel, CancellationToken, Task<T>> transfer, CancellationToken cancellationToken)
+    {
+        var ack = this.AssertFiles();
+        await this.fileLane.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            this.fileChannel ??= await this.link.OpenL2Cap(ack.FileTransferPsm, ack.FileTransferSecure, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                return await transfer(this.fileChannel, cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                this.DropFileChannel();
+                throw;
+            }
+        }
+        finally
+        {
+            this.fileLane.Release();
+        }
+    }
+
+
+    void DropFileChannel()
+    {
+        var channel = Interlocked.Exchange(ref this.fileChannel, null);
+        try
+        {
+            channel?.Dispose();
+        }
+        catch (Exception ex)
+        {
+            this.logger?.LogDebug(ex, "File channel did not close cleanly");
+        }
     }
 
 
@@ -236,6 +282,7 @@ internal sealed class FrameClientTransport : IHubConnectionTransport
     {
         var ack = this.ack!;
         this.resuming = true;
+        this.DropFileChannel();   // the link it was on is gone
         this.events.Reconnecting(drop);
         this.protocol.FailAll(new HubDisconnectedException("The link to the host dropped - the call may not have completed", drop));
 
@@ -335,6 +382,7 @@ internal sealed class FrameClientTransport : IHubConnectionTransport
 
     async Task CloseLink(bool disconnect)
     {
+        this.DropFileChannel();
         try
         {
             await this.link.Close(disconnect).ConfigureAwait(false);
@@ -404,6 +452,10 @@ internal sealed class BleFrameLink(
             ));
         await subscribed.ConfigureAwait(false);
 
+        // Apple negotiates the MTU on its own, a moment after connecting - read straight away it is still the 23 byte
+        // minimum. By now discovery and the subscription have taken a few round trips, so the exchange is done.
+        attMtu = Settled(attMtu, peripheral, logger);
+
         this.AddSubscription(peripheral
             .WhenStatusChanged()
             .Where(x => x == ConnectionState.Disconnected)
@@ -458,6 +510,21 @@ internal sealed class BleFrameLink(
         var attMtu = payload + BleConstants.AttHeaderSize;
         logger?.LogInformation("ATT MTU {Mtu} (asked for {Requested}, {Payload} byte frames)", attMtu, FrameCodec.MaxAttMtu, FrameCodec.GetFrameSize(attMtu));
         return attMtu;
+    }
+
+
+    /// <summary>
+    /// The ATT MTU once the link is set up: what the platform reports now, when it settled on more than was read at
+    /// connect (Apple platforms negotiate on their own, after the connection is up)
+    /// </summary>
+    internal static int Settled(int attMtu, IPeripheral peripheral, ILogger? logger)
+    {
+        var now = peripheral.Mtu + BleConstants.AttHeaderSize;
+        if (now <= attMtu)
+            return attMtu;
+
+        logger?.LogInformation("ATT MTU settled at {Mtu} ({Payload} byte frames)", now, FrameCodec.GetFrameSize(now));
+        return now;
     }
 
 

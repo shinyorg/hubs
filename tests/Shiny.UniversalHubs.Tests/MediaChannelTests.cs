@@ -163,6 +163,32 @@ public class MediaChannelTests : IAsyncLifetime
     }
 
 
+    // found by the device tests: the peer-link channel kept its reader flag after the reader stopped, so a channel could
+    // be read once and never again
+    [Fact]
+    public async Task AReaderThatStopsHandsTheChannelOn()
+    {
+        var (client, _) = await this.Connect();
+        var channel = await client.OpenMediaChannel(TestContext.Current.CancellationToken);
+        await WaitFor(() => !this.opened.IsEmpty);
+        var host = this.opened.Single().Channel;
+
+        await using (var first = channel.Receive(TestContext.Current.CancellationToken).GetAsyncEnumerator(TestContext.Current.CancellationToken))
+        {
+            await host.Send(new byte[] { 1 }, TestContext.Current.CancellationToken);
+            Assert.Equal(new byte[] { 1 }, await Next(first));
+
+            // while it reads, a second reader is refused
+            await using var concurrent = channel.Receive(TestContext.Current.CancellationToken).GetAsyncEnumerator(TestContext.Current.CancellationToken);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => concurrent.MoveNextAsync().AsTask());
+        }
+
+        await using var second = channel.Receive(TestContext.Current.CancellationToken).GetAsyncEnumerator(TestContext.Current.CancellationToken);
+        await host.Send(new byte[] { 2 }, TestContext.Current.CancellationToken);
+        Assert.Equal(new byte[] { 2 }, await Next(second));
+    }
+
+
     [Fact]
     public async Task OpeningAgainReturnsTheOpenChannel()
     {
