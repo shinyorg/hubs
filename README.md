@@ -286,6 +286,11 @@ await foreach (var p in channel.Receive()) { ... }
 | iOS / macOS | `NSBluetoothAlwaysUsageDescription`, `NSLocalNetworkUsageDescription`, `NSBonjourServices` = your hubs' mDNS service types, `_{type}._tcp` / `_{type}._udp` for Multipeer, `NearbyProtocol.BonjourServices(serviceId)` for Nearby | the same, plus `NSAppTransportSecurity` / `NSAllowsLocalNetworking` (plain HTTP on the LAN) |
 | Android | BLE permissions, `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`, `CHANGE_WIFI_MULTICAST_STATE`; Nearby adds its own | the same, plus `android:usesCleartextTraffic="true"` |
 
+**Android 17's local network permission.** `ACCESS_LOCAL_NETWORK` is a runtime permission from Android 17: without it
+mDNS neither publishes nor browses and LAN connections are refused. `Shiny.UniversalHubs.Http` declares it and asks for
+it before hosting, discovering or connecting, through Shiny's `AndroidPlatform` - so call `UseShiny()`. If it is refused,
+or can't be asked, hosting and joining over HTTP fail with that reason instead of finding nothing.
+
 ## Things to know
 
 - **Plane, hotel and public Wi-Fi usually isolate clients from each other** - mDNS and device-to-device traffic are

@@ -324,6 +324,9 @@ await client.Hub.Invoke("Answer", [json]);
   Nearby; clients add `NSAllowsLocalNetworking`.
 - Android: BLE permissions, `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`, `CHANGE_WIFI_MULTICAST_STATE`,
   `usesCleartextTraffic`; Nearby adds its own and needs Google Play services.
+- Android 17+: `ACCESS_LOCAL_NETWORK` is a runtime permission. The HTTP transport declares it and requests it (via Shiny's
+  `AndroidPlatform` - the app needs `UseShiny()`) before hosting, discovering or connecting; refused, it fails with the
+  reason rather than silently finding nothing.
 
 ## Upgrading from Shiny.BluetoothLE.Hubs / older UniversalHubs
 

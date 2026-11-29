@@ -29,7 +29,8 @@ public static class HttpHubClientExtensions
                 http,
                 // resolved on first discovery, so connecting to a known host needs no mDNS stack
                 () => sp.GetService<IHttpServerLocator>(),
-                sp.GetService<ILoggerFactory>()
+                sp.GetService<ILoggerFactory>(),
+                sp
             ),
             services => services.AddHttpServerLocator()
         );
@@ -111,12 +112,14 @@ public sealed class HttpClientTransport : IHubClientTransport
 {
     readonly HttpClientTransportOptions options;
     readonly Lazy<IHttpServerLocator?> locator;
+    readonly IServiceProvider? services;
     readonly ILoggerFactory? loggerFactory;
     readonly ILogger? logger;
 
 
-    internal HttpClientTransport(HttpClientTransportOptions options, Func<IHttpServerLocator?> locator, ILoggerFactory? loggerFactory)
+    internal HttpClientTransport(HttpClientTransportOptions options, Func<IHttpServerLocator?> locator, ILoggerFactory? loggerFactory, IServiceProvider? services = null)
     {
+        this.services = services;
         this.options = options;
         this.locator = new(locator);
         this.loggerFactory = loggerFactory;
@@ -133,6 +136,7 @@ public sealed class HttpClientTransport : IHubClientTransport
         if (this.locator.Value is not { } wifi)
             return;
 
+        await LocalNetworkAccess.Ensure(this.services).ConfigureAwait(false);
         try
         {
             await foreach (var e in wifi.WatchAsync(this.options.ServiceType, ct).ConfigureAwait(false))
@@ -158,6 +162,7 @@ public sealed class HttpClientTransport : IHubClientTransport
     public async Task Connect(HubClientContext client, HubHostInfo host, CancellationToken cancellationToken)
     {
         var server = host.Endpoint<HttpHubEndpoint>()?.Server ?? throw new HubException($"{host.Name} was not seen over HTTP");
+        await LocalNetworkAccess.Ensure(this.services).ConfigureAwait(false);
         try
         {
             await this.ConnectHttp(client, server, cancellationToken).ConfigureAwait(false);

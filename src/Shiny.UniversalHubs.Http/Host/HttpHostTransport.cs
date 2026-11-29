@@ -303,6 +303,7 @@ public sealed class HttpHostTransport : IHubTransport, IDynamicHubTransport
 
     public async Task Start(IReadOnlyList<IHubBinding> hubs, CancellationToken cancellationToken)
     {
+        await LocalNetworkAccess.Ensure(this.services).ConfigureAwait(false);
         var server = this.Server;
         if (this.options.ManageHttpServer && !server.IsRunning)
         {
