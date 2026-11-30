@@ -9,6 +9,7 @@ public interface IAskHub
 {
     Task<string> AskMe(string question);
     Task PokeMe();
+    Task<string> NoteThenAsk(int notes);
 
     event Action<string> Note;
 
@@ -22,6 +23,14 @@ public class AskHub : UniversalHub<IAskHub>
 {
     public Task<string> AskMe(string question) => this.Clients.Caller.Question(question);
     public Task PokeMe() => this.Clients.Caller.Poke();
+
+    public async Task<string> NoteThenAsk(int notes)
+    {
+        for (var i = 0; i < notes; i++)
+            await this.Clients.Caller.Note(i.ToString());
+
+        return await this.Clients.Caller.Question("how many?");
+    }
 }
 
 
@@ -104,6 +113,23 @@ public class ClientCallTests : IAsyncLifetime
 
         Assert.Equal($"why? {new string('y', 300)}", await hub.AskMe("why"));
         Assert.Equal($"how? {new string('y', 300)}", await this.Clients.Client("peer-1").Question("how"));
+    }
+
+
+    [Fact]
+    public async Task TheHandlerRunsAfterThePushesSentBeforeIt()
+    {
+        var hub = await this.Connect("peer-1");
+        var seen = 0;
+        hub.Note += _ =>
+        {
+            // a slow push handler: the call right behind the pushes must still wait for them to be raised
+            Thread.Sleep(30);
+            Interlocked.Increment(ref seen);
+        };
+        hub.Question = _ => Task.FromResult(Volatile.Read(ref seen).ToString());
+
+        Assert.Equal("5", await hub.NoteThenAsk(5));
     }
 
 

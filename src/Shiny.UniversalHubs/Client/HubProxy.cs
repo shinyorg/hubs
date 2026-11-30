@@ -543,11 +543,17 @@ public abstract class HubProxy : IHubConnection, IDisposable
             this.logger?.LogDebug(ex, "Previous push pump failed");
         }
 
-        await foreach (var message in conn.Pushes.Reader.ReadAllAsync().ConfigureAwait(false))
+        await foreach (var item in conn.Pushes.Reader.ReadAllAsync().ConfigureAwait(false))
         {
+            var message = item.Message;
             try
             {
-                if (message.Kind == FrameKind.HostRenamed)
+                if (item.StartCall is { } start)
+                {
+                    // a client call starts once the pushes before it are raised - it runs on, beside later pushes
+                    start();
+                }
+                else if (message.Kind == FrameKind.HostRenamed)
                 {
                     conn.HostName = ProtocolSerializer.ReadRename(message.Payload).Name;
                     this.logger?.LogInformation("Host renamed to '{Host}'", conn.HostName);
@@ -654,18 +660,26 @@ public abstract class HubProxy : IHubConnection, IDisposable
     sealed class ExternalEvents(HubProxy client, Connection conn) : IHubConnectionTransportEvents
     {
         public void Pushed(string eventName, ReadOnlyMemory<byte> arguments)
-            => conn.Pushes.Writer.TryWrite(new HubMessage(FrameKind.Push, 0, eventName, arguments));
+            => conn.Pushes.Writer.TryWrite(new PumpItem(new HubMessage(FrameKind.Push, 0, eventName, arguments), null));
 
         public void HostRenamed(string? hostName)
-            => conn.Pushes.Writer.TryWrite(new HubMessage(FrameKind.HostRenamed, 0, null, ProtocolSerializer.Serialize(new RenameInfo(hostName))));
+            => conn.Pushes.Writer.TryWrite(new PumpItem(new HubMessage(FrameKind.HostRenamed, 0, null, ProtocolSerializer.Serialize(new RenameInfo(hostName))), null));
 
         public async Task<byte[]?> Call(string name, ReadOnlyMemory<byte> arguments, CancellationToken cancellationToken)
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, conn.Lifetime.Token);
+            var started = new TaskCompletionSource<Task<byte[]?>>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            // in line with the pushes: the host sent the call after them, so the handler sees what they did. It runs off the
+            // pump - a handler may take as long as the host lets it, and later pushes still go out
+            Action start = () => started.TrySetResult(Task.Run(() => client.OnClientCall(name, new HubArgumentReader(client.services.Serializer, arguments), cts.Token), cts.Token));
+            if (!conn.Pushes.Writer.TryWrite(new PumpItem(new HubMessage(FrameKind.ClientCall, 0, name, arguments), start)))
+                throw new HubDisconnectedException("The connection to the host was closed", conn.CloseReason);
+
             try
             {
-                // off the transport's receive path - a handler may take as long as the host lets it
-                return await Task.Run(() => client.OnClientCall(name, new HubArgumentReader(client.services.Serializer, arguments), cts.Token), cts.Token).ConfigureAwait(false);
+                var handler = await started.Task.WaitAsync(cts.Token).ConfigureAwait(false);
+                return await handler.ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -707,6 +721,13 @@ public abstract class HubProxy : IHubConnection, IDisposable
     }
 
 
+    /// <summary>
+    /// What the push pump raises in order: a push or host rename - or, with <paramref name="StartCall"/>, the start of a
+    /// client call
+    /// </summary>
+    sealed record PumpItem(HubMessage Message, Action? StartCall);
+
+
     sealed class Connection
     {
         public HandshakeAck? Ack { get; set; }
@@ -726,6 +747,6 @@ public abstract class HubProxy : IHubConnection, IDisposable
         public HubDisconnect? CloseReason { get; set; }
         public TaskCompletionSource TornDown { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public Channel<HubMessage> Pushes { get; } = Channel.CreateUnbounded<HubMessage>(new UnboundedChannelOptions { SingleReader = true });
+        public Channel<PumpItem> Pushes { get; } = Channel.CreateUnbounded<PumpItem>(new UnboundedChannelOptions { SingleReader = true });
     }
 }
