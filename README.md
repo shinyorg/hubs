@@ -120,8 +120,15 @@ server.BluetoothLE(o => { o.SecureFileTransfers = true; o.ClientSweepInterval = 
   shares it.
 - **A hub that isn't advertised** is found by scanning for another service the host does advertise (the client's
   `scanFor`), or over another transport. The host logs this once per hub.
-- Files and media channels go over L2CAP. On plain .NET (and the macOS AppKit head) register `IBleManager` /
-  `IBleHostingManager` yourself.
+- **The L2CAP link.** Discovery stays on the advertisement, but a client that can open L2CAP channels carries every hub
+  connection to a device over **one L2CAP channel**: calls, pushes, streams, files and media, multiplexed per hub
+  connection, at L2CAP speed rather than in GATT-sized frames. It is the same session HTTP, Multipeer and Nearby run. The
+  host serves it by default, and its PSM is read from a characteristic in each hub service. GATT frames are the fallback,
+  used when the host is older or has it off (`o.L2CapLink = false`), when the device can't open L2CAP channels, or when
+  the client opts out (`UseBluetoothLE(service, characteristic, o => o.L2CapLink = false)`). Over GATT frames, files and
+  media use their own L2CAP channels, as before. A host that handles files itself (`IBleFileHandler`) keeps its clients
+  on GATT frames.
+- On plain .NET (and the macOS AppKit head) register `IBleManager` / `IBleHostingManager` yourself.
 
 ### HTTP
 
@@ -237,7 +244,8 @@ client.Hub.StateChanged += state => ...;
 ```
 
 - **Discovery:** a host seen several ways is one `HubHostInfo`. `host.Transports` lists the client transport types it is
-  seen on, in priority order; `host.Endpoint<BleHubEndpoint>()?.Rssi` and friends have each transport's details. A host
+  seen on, in priority order; `host.Endpoint<BleHubEndpoint>()` and friends have each transport's details, and
+  `host.SignalStrength` the strongest signal seen (dBm, Bluetooth only). A host
   with no transports left has gone. An app that also hosts doesn't list its own server: sightings carrying its
   `UniversalServerOptions.HostId` are left out (by id, never by name).
 - **Connecting** tries the transports the host is seen on, in priority order, falling back to the next when one fails.
@@ -246,6 +254,11 @@ client.Hub.StateChanged += state => ...;
 - **While the app runs:** `client.Disable<BleClientTransport>()`, `Enable<T>()`, `Solo<T>()`, `IsEnabled<T>()` and
   `EnabledChanged`. A disabled transport leaves running discoveries and is never connected over; disabling the one a
   connection is on disconnects it. `client.Transport` is the transport carrying the connection.
+- **Link quality:** `await client.MeasureLatency()` pings the host and returns the round trip (also `Latency` and
+  `LatencyChanged`). Set `o.LatencyInterval = TimeSpan.FromSeconds(2)` at registration to measure continuously; it's
+  off by default. Pings travel with everything else on the link, so a busy link shows up in them, and older hosts that
+  don't answer pings report `CanMeasureLatency = false`. `await client.ReadSignalStrength()` reads the Bluetooth link's
+  RSSI in dBm, and is null on transports with no such number.
 - **Everything else** - the proxy, events, `Status`, `Disconnected`, `Rename`, `UploadFile` / `DownloadFile`,
   `OpenMediaChannel` - works the same on every transport.
 
@@ -267,8 +280,8 @@ sides. The host sees it in `OnDisconnectedAsync` and `IHubContext.ClientDisconne
 
 ## Media channels
 
-An ordered, two-way packet pipe beside a hub connection, for live audio and video - L2CAP over BLE, the hub session itself
-over HTTP, Multipeer and Nearby:
+An ordered, two-way packet pipe beside a hub connection, for live audio and video. It rides the hub session on every
+transport (over Bluetooth, the L2CAP link; on a GATT-frame connection, its own L2CAP channel):
 
 ```csharp
 server.Configure(o => o.EnableMediaChannels());                    // host, off by default

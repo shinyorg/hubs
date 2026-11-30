@@ -116,6 +116,11 @@ internal sealed class PeerHostSession(IPeerHostTransport transport, IPeerConnect
                 _ = this.Rename(message);
                 break;
 
+            // answered straight away, with no hub code - the round trip is the link's latency
+            case PeerMessageKind.Ping:
+                this.TrySendPong(message.Id);
+                break;
+
             case PeerMessageKind.Disconnect:
                 this.ending ??= new HubDisconnect(HubDisconnectReason.ClientDisconnect, this.ReadHangUp(message));
                 this.Close();
@@ -400,6 +405,19 @@ internal sealed class PeerHostSession(IPeerHostTransport transport, IPeerConnect
     }
 
 
+    void TrySendPong(uint id)
+    {
+        try
+        {
+            this.Send(PeerProtocol.Encode(PeerMessageKind.Pong, id, null, []));
+        }
+        catch (Exception ex)
+        {
+            this.Logger?.LogDebug(ex, "Could not answer {Peer}'s ping", connection.RemoteName);
+        }
+    }
+
+
     void Reply(uint id, string? rejection, string? resumeToken, IHubBinding? hub)
     {
         var host = transport.Host;
@@ -419,7 +437,10 @@ internal sealed class PeerHostSession(IPeerHostTransport transport, IPeerConnect
                     rejection == null ? host.MediaMaxPacketSize : null,
                     window > 0 ? resumeToken : null,
                     window > 0 ? window : null
-                ),
+                )
+                {
+                    Ping = rejection == null ? true : null
+                },
                 PeerJsonContext.Default.PeerHandshakeReply
             ));
         }
@@ -475,7 +496,11 @@ internal sealed class PeerHostSession(IPeerHostTransport transport, IPeerConnect
         {
             stream = endpoint.StartStream(this.ConnectionId, message.Name!, message.Payload, cts.Token);
             await foreach (var item in stream.Items.WithCancellation(cts.Token).ConfigureAwait(false))
+            {
+                // never far ahead of the link: a cancel then takes effect within a little of what was sent
+                await connection.WaitForRoom(cts.Token).ConfigureAwait(false);
                 this.Send(PeerMessageKind.StreamItem, message.Id, null, item);
+            }
 
             this.Send(PeerMessageKind.StreamEnd, message.Id, null, []);
         }

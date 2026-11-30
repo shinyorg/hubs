@@ -116,6 +116,35 @@ public interface IHubConnection
     /// host refuses it.
     /// </summary>
     Task<IHubMediaChannel> OpenMediaChannel(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Whether <see cref="MeasureLatency"/> works on this connection - the host and its transport answer pings
+    /// </summary>
+    bool CanMeasureLatency { get; }
+
+    /// <summary>
+    /// The latest measured round trip to the host, null until one is measured or while disconnected
+    /// </summary>
+    TimeSpan? Latency { get; }
+
+    /// <summary>
+    /// Raised with each new round trip - after <see cref="MeasureLatency"/>, or on the interval the client was registered
+    /// with
+    /// </summary>
+    event EventHandler<TimeSpan>? LatencyChanged;
+
+    /// <summary>
+    /// Pings the host once and returns the round trip. The ping travels with everything else on the link, so a busy link
+    /// (pushes, a transfer) shows up in it - the latency the app actually sees.
+    /// </summary>
+    /// <exception cref="NotSupportedException">The host or transport doesn't answer pings (<see cref="CanMeasureLatency"/>)</exception>
+    Task<TimeSpan> MeasureLatency(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Reads the signal strength of the link to the host in dBm - null on transports with no such number (only Bluetooth
+    /// reports one). It is a radio read, so poll it only while it is shown.
+    /// </summary>
+    Task<int?> ReadSignalStrength(CancellationToken cancellationToken = default);
 }
 
 

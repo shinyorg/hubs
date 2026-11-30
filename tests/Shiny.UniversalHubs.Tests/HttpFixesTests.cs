@@ -202,6 +202,48 @@ public class HttpFixesTests
     }
 
 
+    // found by the device tests: Send only queues, so a hub stream over the Bluetooth L2CAP link queued seconds of items
+    // and a call after cancelling it waited behind them all. WaitForRoom holds a producer back once a little is queued.
+    [Fact]
+    public async Task WaitForRoomHoldsAProducerBackUntilTheSocketDrains()
+    {
+        var (connection, frames, _) = Open();
+        frames.SendGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var message = new byte[1024];
+
+        // what fits under the limit goes straight in
+        await connection.WaitForRoom(TestContext.Current.CancellationToken).AsTask().WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        for (var i = 0; i <= WebSocketPeerConnection.SendHighWater / message.Length; i++)
+            connection.Send(message);
+        Assert.True(connection.QueuedBytes > WebSocketPeerConnection.SendHighWater);
+
+        var room = connection.WaitForRoom(TestContext.Current.CancellationToken).AsTask();
+        await Task.Delay(100, TestContext.Current.CancellationToken);
+        Assert.False(room.IsCompleted);
+
+        frames.SendGate.SetResult();
+        await room.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        await WaitFor(() => connection.QueuedBytes == 0);
+        connection.Dispose();
+    }
+
+
+    [Fact]
+    public async Task WaitForRoomLetsGoWhenTheConnectionCloses()
+    {
+        var (connection, frames, _) = Open();
+        frames.SendGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        for (var i = 0; i <= WebSocketPeerConnection.SendHighWater / 1024; i++)
+            connection.Send(new byte[1024]);
+
+        var room = connection.WaitForRoom(TestContext.Current.CancellationToken).AsTask();
+        connection.Dispose();
+        frames.SendGate.SetResult();
+
+        await room.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+    }
+
+
     [Fact]
     public async Task FileGivenUpWhileItsStartIsQueuedStillFails()
     {

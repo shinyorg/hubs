@@ -66,3 +66,60 @@ public class MtuTests
         Assert.Equal(517, p.Requested);
     }
 }
+
+
+/// <summary>
+/// The per-device file channels BleConnectionTracker hands every hub client on a device
+/// </summary>
+public class BleConnectionTrackerTests
+{
+    [Fact]
+    public async Task OneFileChannelPerDeviceAndPsmClosedByTheLastHubClientOut()
+    {
+        var tracker = new BleConnectionTracker();
+        var chat = tracker.Files("aa-bb", 192);
+        Assert.Same(chat, tracker.Files("AA-BB", 192));     // the same device, however its id is cased
+        Assert.NotSame(chat, tracker.Files("aa-bb", 193));  // another PSM
+        Assert.NotSame(chat, tracker.Files("cc-dd", 192));  // another device
+
+        var link = new FakeL2CapLink(192, "aa-bb", "host");
+        await chat.Use(_ => Task.FromResult(link.Central), (_, _) => Task.FromResult(0), CancellationToken.None);
+        Assert.True(chat.IsOpen);
+
+        tracker.Acquire("aa-bb");
+        tracker.Acquire("aa-bb");
+        Assert.False(tracker.Release("aa-bb"));   // another hub client is still on the device
+        Assert.True(chat.IsOpen);
+
+        Assert.True(tracker.Release("aa-bb"));    // the last one out
+        Assert.False(chat.IsOpen);
+        Assert.True(link.IsClosed);
+        Assert.NotSame(chat, tracker.Files("aa-bb", 192));   // a later connection starts afresh
+    }
+}
+
+
+public class SignalStrengthTests
+{
+    sealed record RadioEndpoint(int Dbm) : HubEndpoint
+    {
+        public override int? SignalStrength => this.Dbm;
+    }
+
+    sealed record WiredEndpoint : HubEndpoint;
+
+
+    // a host seen over several transports reports the strongest signal of those that have one, null when none do
+    [Fact]
+    public void HostInfoTakesTheStrongestSignal()
+    {
+        var host = new HubHostInfo("k", "Host", null);
+        Assert.Null(host.SignalStrength);
+
+        host = host.With(typeof(string), new WiredEndpoint(), []);
+        Assert.Null(host.SignalStrength);
+
+        host = host.With(typeof(int), new RadioEndpoint(-80), []).With(typeof(long), new RadioEndpoint(-55), []);
+        Assert.Equal(-55, host.SignalStrength);
+    }
+}

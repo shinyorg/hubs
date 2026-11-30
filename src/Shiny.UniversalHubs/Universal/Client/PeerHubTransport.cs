@@ -17,6 +17,7 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
     static readonly TimeSpan MaxResumeDelay = TimeSpan.FromSeconds(2);
 
     readonly Func<CancellationToken, Task<IPeerConnection>>? reopen;
+    readonly Func<CancellationToken, Task<int?>>? signalStrength;
     readonly CancellationTokenSource lifetime = new();
     readonly IHubConnectionTransportEvents events;
     readonly string characteristicUuid;
@@ -35,21 +36,25 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
     int nextId;
     int mediaMaxPacketSize;
     bool files;
+    bool ping;
     volatile bool leaving;
     volatile bool closed;
     volatile bool resuming;
 
 
     /// <param name="reopen">Opens a new session to the same host, for a resume - null when this transport can't</param>
+    /// <param name="signalStrength">Reads the link's signal strength in dBm - null when the link has no radio to read</param>
     public PeerHubTransport(
         string transport,
         IPeerConnection connection,
         IHubConnectionTransportEvents events,
         string characteristicUuid,
         ILogger? logger,
-        Func<CancellationToken, Task<IPeerConnection>>? reopen = null
+        Func<CancellationToken, Task<IPeerConnection>>? reopen = null,
+        Func<CancellationToken, Task<int?>>? signalStrength = null
     )
     {
+        this.signalStrength = signalStrength;
         this.Transport = transport;
         this.events = events;
         this.characteristicUuid = characteristicUuid;
@@ -97,6 +102,7 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
         ).ConfigureAwait(false)).Read(PeerJsonContext.Default.PeerHandshakeReply);
 
         this.files = reply.Files;
+        this.ping = reply.Ping == true;
         this.mediaMaxPacketSize = reply.MediaMaxPacketSize ?? 0;
         this.HostId = reply.HostId;
         this.resumeToken = reply.ResumeToken;
@@ -178,6 +184,29 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
             id => PeerProtocol.Encode(PeerMessageKind.Rename, id, null, new PeerRename(name), PeerJsonContext.Default.PeerRename),
             cancellationToken
         ).ConfigureAwait(false);
+
+
+    public bool CanPing => this.ping && !this.closed && !this.resuming;
+
+    public Task<int?> ReadSignalStrength(CancellationToken cancellationToken)
+        => this.signalStrength?.Invoke(cancellationToken) ?? Task.FromResult<int?>(null);
+
+
+    public async Task Ping(CancellationToken cancellationToken)
+    {
+        if (!this.ping)
+            throw new NotSupportedException("The host does not answer pings");
+
+        var reply = await this.Request(
+            PeerMessageKind.Ping,
+            null,
+            id => PeerProtocol.Encode(PeerMessageKind.Ping, id, null, []),
+            cancellationToken
+        ).ConfigureAwait(false);
+
+        if (reply.Kind != PeerMessageKind.Pong)
+            throw new HubProtocolException($"Unexpected {reply.Kind} reply to a ping", null);
+    }
 
 
     // ---- files ----
@@ -411,7 +440,7 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
                 break;
 
             default:
-                // HandshakeReply, Completion, FileReply, MediaOpened
+                // HandshakeReply, Completion, FileReply, MediaOpened, Pong
                 if (this.replies.TryRemove(message.Id, out var reply))
                     reply.TrySetResult(message);
                 break;
@@ -551,6 +580,7 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
                     accepted = true;
                     this.resumeToken = reply.ResumeToken ?? this.resumeToken;
                     this.files = reply.Files;
+                    this.ping = reply.Ping == true;
                     this.mediaMaxPacketSize = reply.MediaMaxPacketSize ?? 0;
                     this.resuming = false;
                     this.logger?.LogInformation("Resumed over {Transport}", this.Transport);

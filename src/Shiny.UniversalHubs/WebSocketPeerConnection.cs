@@ -6,7 +6,8 @@ using Microsoft.Extensions.Logging;
 namespace Shiny.UniversalHubs;
 
 /// <summary>
-/// One WebSocket, as either side sees it - the host's server socket or the client's ClientWebSocket
+/// A message pipe under <see cref="WebSocketPeerConnection"/> - one WebSocket as either side sees it (the host's server
+/// socket or the client's ClientWebSocket), or one channel of the Bluetooth L2CAP link
 /// </summary>
 internal interface IWebSocketFrames
 {
@@ -64,6 +65,12 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase
     internal const int FileChunkSize = 32 * 1024;
 
     /// <summary>
+    /// How much may be queued and not yet sent before <see cref="WaitForRoom"/> holds a producer back - enough to keep the
+    /// link busy, little enough that a call's reply never waits long behind a stream (under a second at Bluetooth speed)
+    /// </summary>
+    internal const int SendHighWater = 16 * 1024;
+
+    /// <summary>
     /// How long a closing connection gets to send what it has queued, and then its close frame
     /// </summary>
     internal static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(2);
@@ -85,6 +92,10 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase
     readonly TaskCompletionSource sendStopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
     readonly TaskCompletionSource shutDown = new(TaskCreationOptions.RunContinuationsAsynchronously);
     readonly Dictionary<string, IncomingFile> incoming = new(StringComparer.Ordinal);
+    readonly object roomGate = new();
+    TaskCompletionSource room = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    long queuedBytes;
+    bool sendDone;
     int disposed;
 
 
@@ -126,8 +137,53 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase
         var frame = new byte[message.Length + 1];
         frame[0] = KindMessage;
         message.CopyTo(frame, 1);
+        Interlocked.Add(ref this.queuedBytes, frame.Length);
         if (!this.outgoing.Writer.TryWrite((frame, null)))
+        {
+            Interlocked.Add(ref this.queuedBytes, -frame.Length);
             throw new HubDisconnectedException("The connection has closed");
+        }
+    }
+
+
+    /// <summary>
+    /// Bytes queued and not yet handed to the socket
+    /// </summary>
+    internal long QueuedBytes => Interlocked.Read(ref this.queuedBytes);
+
+
+    public override async ValueTask WaitForRoom(CancellationToken cancellationToken)
+    {
+        while (this.IsFull())
+        {
+            Task wait;
+            lock (this.roomGate)
+            {
+                if (this.room.Task.IsCompleted)
+                    this.room = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                wait = this.room.Task;
+            }
+
+            // checked again once armed: a drain between the first check and arming would otherwise be missed
+            if (this.IsFull())
+                await wait.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+
+    // a connection that stopped sending holds nobody back - its Send throws instead
+    bool IsFull() => !Volatile.Read(ref this.sendDone) && Interlocked.Read(ref this.queuedBytes) > SendHighWater;
+
+
+    void Drained(long bytes)
+    {
+        if (Interlocked.Add(ref this.queuedBytes, -bytes) > SendHighWater)
+            return;
+
+        TaskCompletionSource waiting;
+        lock (this.roomGate)
+            waiting = this.room;
+        waiting.TrySetResult();
     }
 
 
@@ -200,6 +256,8 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase
                 {
                     await this.socket.Send(frame, this.sending.Token).ConfigureAwait(false);
                     sent?.TrySetResult();
+                    if (sent == null)
+                        this.Drained(frame.Length);
                 }
                 catch
                 {
@@ -221,6 +279,10 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase
             this.outgoing.Writer.TryComplete();
             while (this.outgoing.Reader.TryRead(out var left))
                 left.Sent?.TrySetException(new HubDisconnectedException("The connection has closed"));
+
+            Volatile.Write(ref this.sendDone, true);
+            lock (this.roomGate)
+                this.room.TrySetResult();
 
             this.sendStopped.TrySetResult();
             this.Dispose();

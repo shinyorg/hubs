@@ -52,6 +52,19 @@ public sealed class BluetoothLETransportOptions
     /// The GATT service dynamic hubs are characteristics in - the compiled hubs' service unless set
     /// </summary>
     public string? DynamicServiceUuid { get; set; }
+
+    /// <summary>
+    /// Serve the L2CAP link (the default): clients that can open L2CAP channels carry every hub connection to this device
+    /// over one channel - calls, pushes, files and media multiplexed, at L2CAP speed - and use GATT frames only when they
+    /// can't. Off, every client uses GATT frames and the separate file and media channels. It is off by itself when the
+    /// app handles file requests (<see cref="IBleFileHandler"/>), which only the GATT path's file server calls.
+    /// </summary>
+    public bool L2CapLink { get; set; } = true;
+
+    /// <summary>
+    /// Listen for secure (encrypted) L2CAP channels for the link
+    /// </summary>
+    public bool SecureL2CapLink { get; set; }
 }
 
 
@@ -88,7 +101,7 @@ internal static class BleFileTypes
 /// Serves hubs over BLE: every hub set up with UseBluetoothLE is a write+notify characteristic in its GATT service, its
 /// frames run through a frame session, and files and media channels go over L2CAP. Added with <c>hub.UseBluetoothLE(...)</c>.
 /// </summary>
-public sealed class BleHostTransport : IDynamicHubTransport, IDisposable
+public sealed class BleHostTransport : IDynamicHubTransport, IPeerHostTransport, IDisposable
 {
     readonly IBleHostingManager hosting;
     readonly UniversalServerOptions serverOptions;
@@ -109,6 +122,11 @@ public sealed class BleHostTransport : IDynamicHubTransport, IDisposable
     IReadOnlyList<string> advertised = [];
     L2CapInstance? fileServer;
     L2CapInstance? mediaServer;
+    L2CapInstance? linkServer;
+    ushort linkPsm;
+    // the clients on the L2CAP link, and the links themselves - keyed by the session: one that resumes takes a held id
+    readonly ConcurrentDictionary<PeerHostSession, byte> linkSessions = new();
+    readonly ConcurrentDictionary<BleLink, byte> links = new();
     Timer? sweepTimer;
     bool infrastructureRunning;
     bool fileTransferSecure;
@@ -190,6 +208,7 @@ public sealed class BleHostTransport : IDynamicHubTransport, IDisposable
 
                     await this.StartFileServer().ConfigureAwait(false);
                     await this.StartMediaServer().ConfigureAwait(false);
+                    await this.StartLinkServer().ConfigureAwait(false);
                     this.sweepTimer = new Timer(_ => this.Sweep(), null, this.options.ClientSweepInterval, this.options.ClientSweepInterval);
                     this.infrastructureRunning = true;
                     startedInfrastructure = true;
@@ -268,6 +287,10 @@ public sealed class BleHostTransport : IDynamicHubTransport, IDisposable
         var ids = runtime.ConnectionIds(channel => channel is FrameHostLink.LinkChannel own && ReferenceEquals(own.Session, session));
         await Task.WhenAll(ids.Select(x => runtime.Disconnect(x, disconnect))).ConfigureAwait(false);
         await session.DisconnectPending(disconnect).ConfigureAwait(false);
+
+        // and the hub's clients on the L2CAP link
+        var onLink = this.linkSessions.Keys.Where(x => x.Binding == hub).ToList();
+        await Task.WhenAll(onLink.Select(x => hub.Endpoint.Disconnect(x.ConnectionId, disconnect))).ConfigureAwait(false);
     }
 
 
@@ -361,6 +384,11 @@ public sealed class BleHostTransport : IDynamicHubTransport, IDisposable
                     .SetNotification(sub => this.OnSubscription(h, sub), NotificationOptions.Notify)
                 );
             }
+
+            // where the L2CAP link is - read when a client connects, so it is always the PSM of the moment (0 = none)
+            sb.AddCharacteristic(BleLinkProtocol.CharacteristicUuid, cb => cb.SetRead(
+                _ => Task.FromResult(GattResult.Success(BleLinkProtocol.EncodeInfo(this.linkPsm, this.options.SecureL2CapLink)))
+            ));
         }).ConfigureAwait(false);
         this.gattServices[serviceUuid] = hubs.ToList();
     }
@@ -456,6 +484,12 @@ public sealed class BleHostTransport : IDynamicHubTransport, IDisposable
         this.mediaServer?.Dispose();
         this.mediaServer = null;
         this.SetMediaChannels(0, false, 0);
+
+        this.linkServer?.Dispose();
+        this.linkServer = null;
+        this.linkPsm = 0;
+        foreach (var link in this.links.Keys.ToList())
+            link.Dispose();
 
         if (this.hosting.IsAdvertising)
             this.hosting.StopAdvertising();
@@ -693,6 +727,101 @@ public sealed class BleHostTransport : IDynamicHubTransport, IDisposable
             this.logger?.LogInformation(ex, "Media channel from {Peer} did not open", peerIdentifier);
         }
         await channel.DisposeAsync().ConfigureAwait(false);
+    }
+
+
+    // ---- the L2CAP link ----
+
+    async Task StartLinkServer()
+    {
+        if (!this.options.L2CapLink)
+            return;
+
+        // an app's own file handler is called by the GATT path's file server only - its clients stay on that path
+        if (this.services.GetService<IBleFileHandler>() != null)
+        {
+            this.logger?.LogInformation("The L2CAP link is off: an IBleFileHandler handles file requests, which only GATT clients make");
+            return;
+        }
+
+        try
+        {
+            this.linkServer = await this.hosting.OpenL2Cap(this.options.SecureL2CapLink, this.OnLinkChannel).ConfigureAwait(false);
+            this.linkPsm = this.linkServer.Value.Psm;
+            this.logger?.LogInformation("L2CAP link served on PSM {Psm}", this.linkPsm);
+        }
+        catch (Exception ex)
+        {
+            // L2CAP needs iOS 11+/Android 10+ - clients use GATT frames without it
+            this.logger?.LogWarning(ex, "The L2CAP link is unavailable on this device - clients use GATT frames");
+            this.linkPsm = 0;
+        }
+    }
+
+
+    void OnLinkChannel(L2CapChannel l2cap)
+    {
+        BleLink? link = null;
+        link = new BleLink(
+            l2cap.Identifier,
+            l2cap,
+            BleLinkProtocol.MaxFrameSize(this.protocolOptions),
+            this.logger,
+            channel => this.AcceptLinkChannel(link!, channel)
+        );
+        this.links[link] = 0;
+        _ = link.Closed.ContinueWith(_ => this.links.TryRemove(link, out var __), TaskScheduler.Default);
+        this.logger?.LogDebug("L2CAP link from {Peer}", l2cap.Identifier);
+    }
+
+
+    void AcceptLinkChannel(BleLink link, BleLinkChannel channel)
+    {
+        PeerHostSession? session = null;
+        var connection = new WebSocketPeerConnection(link.RemoteName, channel, this.logger, this.CreateLinkFileLimits(() => session));
+        session = new PeerHostSession(this, connection);
+        this.linkSessions[session] = 0;
+        this.logger?.LogDebug("L2CAP link session {Id} from {Peer}", session.ConnectionId, link.RemoteName);
+        connection.Start(session);
+    }
+
+
+    // uploads arrive in-band: only to a hub's session, named as an upload it asked for, within the host's size limit
+    WebSocketFileLimits CreateLinkFileLimits(Func<PeerHostSession?> session)
+    {
+        var ft = this.serverOptions.FileTransfers;
+        return new WebSocketFileLimits(
+            ft?.MaxUploadSize,
+            WebSocketFileLimits.DefaultMaxOpenFiles,
+            (name, _) => ft is { AllowUploads: true }
+                && session()?.Binding != null
+                && PeerProtocol.ReadFileResourceId(name) != null
+        );
+    }
+
+
+    IHubTransport IPeerHostTransport.HubTransport => this;
+    string IPeerHostTransport.ConnectionPrefix => HubConnection.BleLinkPrefix;
+    UniversalHubHost IPeerHostTransport.Host => this.Host;
+    UniversalServerOptions IPeerHostTransport.ServerOptions => this.serverOptions;
+    ILogger? IPeerHostTransport.Logger => this.logger;
+
+    IHubBinding? IPeerHostTransport.FindRunning(string? key)
+        => this.running.Keys.FirstOrDefault(x => x.Key.Equals(key, StringComparison.OrdinalIgnoreCase));
+
+    // connection.Peripheral() - the central, as the GATT path gives it
+    object IPeerHostTransport.CreatePeer(IPeerConnection connection) => new LinkCentral(connection.RemoteName);
+
+    void IPeerHostTransport.Remove(PeerHostSession session) => this.linkSessions.TryRemove(session, out _);
+
+    IEnumerable<PeerHostSession> IPeerHostTransport.Sessions => this.linkSessions.Keys;
+
+
+    sealed class LinkCentral(string uuid) : HostedPeripheral
+    {
+        public string Uuid => uuid;
+        public int Mtu => 0;
+        public object? Context { get; set; }
     }
 
 

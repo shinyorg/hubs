@@ -166,7 +166,7 @@ public class HandlerHubTests : IAsyncLifetime
 
         this.Add(HandlerChar, "game");
         await this.host.Start();
-        Assert.Contains($"add-service:{ServiceUuid}:1", this.hosting.Log);
+        Assert.Contains($"add-service:{ServiceUuid}:2", this.hosting.Log);   // the hubs' characteristics and the L2CAP link record
     }
 
 
@@ -188,7 +188,7 @@ public class HandlerHubTests : IAsyncLifetime
         await WaitFor(() => asked != null);
         Assert.Equal(HubDisconnectReason.ServerShutdown, asked!.Reason);
         Assert.Contains($"remove-service:{ServiceUuid}", this.hosting.Log);
-        Assert.Contains($"add-service:{ServiceUuid}:2", this.hosting.Log);
+        Assert.Contains($"add-service:{ServiceUuid}:3", this.hosting.Log);   // both hubs and the L2CAP link record
 
         var dynamic = await this.Connect<ITestHub>(HandlerChar, "c2");
         Assert.Equal(new Payload("y", 2), await dynamic.Echo(new Payload("y", 2)));

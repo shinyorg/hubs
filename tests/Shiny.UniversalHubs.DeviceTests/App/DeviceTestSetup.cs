@@ -22,6 +22,10 @@ public static class DeviceTestSetup
 
         builder.Logging.SetMinimumLevel(LogLevel.Debug);
         builder.Logging.AddSimpleConsole(o => o.TimestampFormat = "HH:mm:ss.fff ");
+        // the runner fetches this one - it is the only log it gets from the iPhone
+        var logBuffer = new DeviceLogBuffer();
+        builder.Logging.AddProvider(logBuffer);
+        builder.Services.AddSingleton(logBuffer);
 
         builder.Services.AddScenarioHost();
         builder.Services.AddUniversalServer(server => server
@@ -43,6 +47,11 @@ public static class DeviceTestSetup
                 .UseMultipeer()
                 // .UseNearby()   // off - see the server above
                 .UseBluetoothLE(ScenarioConstants.ServiceUuid, ScenarioConstants.CharacteristicUuid))
+            // a second hub on the same Bluetooth service: two hub clients on one device share its connection and L2CAP channels
+            .AddHub<ScenarioSideHub>(ScenarioConstants.SideHubName, hub => hub
+                .UseHttp(ScenarioConstants.MdnsServiceType)
+                .UseMultipeer()
+                .UseBluetoothLE(ScenarioConstants.ServiceUuid, ScenarioConstants.SideCharacteristicUuid))
         );
 
         // each run allows exactly one of these (HubConnectOptions.Allow) - registering all of them is what lets it pick
@@ -53,6 +62,14 @@ public static class DeviceTestSetup
                 // .UseNearby(ScenarioConstants.NearbyServiceId)   // off - see the server above
                 .UseBluetoothLE(ScenarioConstants.ServiceUuid, ScenarioConstants.CharacteristicUuid);
             o.AutomaticReconnect = false;   // a scenario decides when to connect
+        });
+
+        builder.Services.AddUniversalHubClient<IScenarioSideHub>(ScenarioConstants.SideHubName, o =>
+        {
+            o.UseHttp(ScenarioConstants.MdnsServiceType)
+                .UseMultipeer(ScenarioConstants.MultipeerServiceType)
+                .UseBluetoothLE(ScenarioConstants.ServiceUuid, ScenarioConstants.SideCharacteristicUuid);
+            o.AutomaticReconnect = false;
         });
 
         builder.Services.AddSingleton<DeviceTestState>();

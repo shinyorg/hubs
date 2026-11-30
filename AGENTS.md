@@ -23,15 +23,18 @@ exists on its own: its hubs, generator, files and media channels are the core he
     `HubConnection`, dynamic hubs, `PeerHostSession` (the peer-link session HTTP, Multipeer and Nearby share).
   - `Universal/Client/`: `UniversalHubClient`, `IHubClientTransport`, priority / prefer / allow, runtime enable/disable,
     dynamic hub clients, `PeerHubTransport`.
-  - Root: `PeerProtocol`, `PeerLink` (`IPeerConnection`), `PeerMediaChannel`, `UniversalHubProtocol`.
+  - Root: `PeerProtocol`, `PeerLink` (`IPeerConnection`), `PeerMediaChannel`, `UniversalHubProtocol`,
+    `WebSocketPeerConnection` (the peer link over any message pipe: a WebSocket, or a channel of the Bluetooth L2CAP link;
+    files chunked in-band).
   - Packs the generator into `analyzers/dotnet/cs`.
 - `src/Shiny.UniversalHubs.SourceGenerators` (netstandard2.0, not packed on its own): proxies, dispatchers, pushes.
 - `src/Shiny.UniversalHubs.BluetoothLE` (`PlatformTargetFrameworks`): `BleHostTransport` (a GATT service per service
-  UUID, advertising, L2CAP files and media), `FrameHostSession`, `BleClientTransport` / `FrameClientTransport`
-  (scanning, GATT link), `BleUuid` / `BleAdvertisement` (short UUIDs, the 31-byte budget), the platform `#if`
-  registrations.
+  UUID, advertising, the L2CAP link, and L2CAP files and media for GATT-frame clients), `FrameHostSession`,
+  `BleClientTransport` / `FrameClientTransport` (scanning, GATT link), `Link/BleLink.cs` (the L2CAP link: one L2CAP channel
+  per device, a logical channel per hub connection, each a `WebSocketPeerConnection` carrying the peer-link session),
+  `BleUuid` / `BleAdvertisement` (short UUIDs, the 31-byte budget), the platform `#if` registrations.
 - `src/Shiny.UniversalHubs.Http` (`PlatformTargetFrameworks`): `HttpHostTransport` (WebSocket route, mDNS),
-  `HttpClientTransport`, `WebSocketPeerConnection` (the peer link over a WebSocket, files chunked in-band).
+  `HttpClientTransport` (both over the core's `WebSocketPeerConnection`).
 - `src/Shiny.UniversalHubs.Multipeer`: Multipeer, host and client. Everything but `Platforms/Apple/AppleMultipeerLink.cs`
   is plain .NET behind `IMultipeerLink`.
 - `src/Shiny.UniversalHubs.Nearby`: Nearby. `NearbyLink` (channels, framing, files) is plain .NET behind `INearbyRadio`;
@@ -44,7 +47,8 @@ exists on its own: its hubs, generator, files and media channels are the core he
   services and advertising, codecs and generator diagnostics.
 - `tests/Shiny.UniversalHubs.Tests`: the real host and client over `Shiny.Net.HttpServer.Testing`'s in-memory transport
   (HTTP / WebSocket), over `FakeMultipeerNetwork` and `FakeNearbyNetwork`, custom transports, priority, serializers,
-  dynamic hubs, and `ScenarioTests` (every shared scenario against each transport's fake).
+  dynamic hubs, and `ScenarioTests` (every shared scenario against each transport's fake - Bluetooth too, through the
+  BLE tests' `FakeHostingManager` and `FakeBlePeripheral`, linked in).
 - `tests/Shiny.UniversalHubs.Scenarios`: the transport-agnostic scenarios - `ScenarioHub` and the client checks in
   `ScenarioCatalog` - run in CI against the fakes and on devices by the device tests.
 - `tests/Shiny.UniversalHubs.DeviceTests` (iOS, Android), `.MacOS` (AppKit), `.Runner`, `.Shared`: the device-test app
@@ -89,9 +93,14 @@ exists on its own: its hubs, generator, files and media channels are the core he
 - **Four versioned wires.** A breaking change bumps the version and the handshake refuses mismatches; additive optional
   fields don't bump. Hub methods and events travel by name, so renaming one breaks deployed clients.
   - BLE: `FrameCodec.ProtocolVersion` and the `FrameKind` values. Never renumber a `FrameKind`.
-  - Peer links (HTTP, Multipeer, Nearby): `PeerProtocol.Version` - the message layout, `PeerMessageKind` values (never
-    renumber), the control records, Multipeer's advertisement keys, Nearby's endpoint info and frames
-    (`NearbyFrameKind`, never renumber), and `WebSocketPeerConnection`'s frame kinds.
+  - Peer links (HTTP, Multipeer, Nearby, the Bluetooth L2CAP link): `PeerProtocol.Version` - the message layout,
+    `PeerMessageKind` values (never renumber), the control records, Multipeer's advertisement keys, Nearby's endpoint
+    info and frames (`NearbyFrameKind`, never renumber), and `WebSocketPeerConnection`'s frame kinds. The L2CAP link's
+    own framing (`BleLinkFrameKind`, never renumber) and its GATT record (`BleLinkProtocol.CharacteristicUuid`) carry
+    `BleLinkProtocol.Version`: a client only uses a link record of its version, and the host refuses an `Open` of
+    another with `Close`.
+  - Additive handshake flags (`HandshakeAck.Ping`, `PeerHandshakeReply.Ping`) say what an older host can't do; a client
+    never sends what the host didn't announce.
   - HTTP: `UniversalHubProtocol.Version` - the WebSocket route and the mDNS TXT keys.
   - Serializers: `IHubSerializer.Name` travels in the handshake; a mismatch is refused.
 - **Transport-free cores.** `HubRuntime` (host) and `HubClientProtocol` / `HubProxy.ConnectExternal` (client) don't know

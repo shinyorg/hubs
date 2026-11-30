@@ -73,9 +73,10 @@ public class ExternalTransportTests : IAsyncLifetime
     }
 
 
-    async Task<ITestHub> ConnectBle(string peerId, string name)
+    async Task<ITestHub> ConnectBle(string peerId, string name, TimeSpan? latencyInterval = null)
     {
         var client = this.CreateClient();
+        client.LatencyInterval = latencyInterval;
         this.bleClients[peerId] = client;
         await client.ConnectTransport(
             (frame, _) =>
@@ -398,6 +399,63 @@ public class ExternalTransportTests : IAsyncLifetime
 
         Assert.False(client.CanOpenMediaChannel);
         await Assert.ThrowsAsync<NotSupportedException>(() => client.OpenMediaChannel());
+    }
+
+
+    // the host's frame session answers Ping with Pong, no hub code involved - and says so in its handshake reply
+    [Fact]
+    public async Task BleMeasuresLatency()
+    {
+        await this.ConnectBle("ble-ping", "Pinger");
+        var client = this.bleClients["ble-ping"];
+        TimeSpan? raised = null;
+        client.LatencyChanged += (_, x) => raised = x;
+
+        Assert.True(client.CanMeasureLatency);
+        Assert.Null(client.Latency);
+        var latency = await client.MeasureLatency(TestContext.Current.CancellationToken);
+
+        Assert.True(latency > TimeSpan.Zero);
+        Assert.Equal(latency, client.Latency);
+        Assert.Equal(latency, raised);
+        Assert.Null(await client.ReadSignalStrength(TestContext.Current.CancellationToken));   // an in-memory link has no radio
+
+        await client.Disconnect();
+        Assert.Null(client.Latency);
+    }
+
+
+    // the registration's interval pings while connected, and stops with the connection
+    [Fact]
+    public async Task LatencyIntervalPingsWhileConnected()
+    {
+        await this.ConnectBle("ble-tick", "Ticker", TimeSpan.FromMilliseconds(50));
+        var client = this.bleClients["ble-tick"];
+        var count = 0;
+        client.LatencyChanged += (_, _) => Interlocked.Increment(ref count);
+
+        await WaitFor(() => Volatile.Read(ref count) >= 3);
+        await client.Disconnect();
+        var after = Volatile.Read(ref count);
+        await Task.Delay(300, TestContext.Current.CancellationToken);
+        Assert.Equal(after, Volatile.Read(ref count));
+    }
+
+
+    // a host older than pings answers an unknown frame with an error, so a client never pings one that didn't say so -
+    // nor over a transport written before them (the interface's defaults)
+    [Fact]
+    public async Task NoPingsWithoutTheHostSayingSo()
+    {
+        var old = ProtocolSerializer.ReadHandshakeAck("{\"Accepted\":true,\"FileTransferPsm\":0,\"FileTransferSecure\":false}"u8.ToArray());
+        Assert.False(old.Ping);
+        Assert.Null(System.Text.Json.JsonSerializer.Deserialize("{\"Accepted\":true,\"Files\":false}", PeerJsonContext.Default.PeerHandshakeReply)!.Ping);
+
+        var client = this.CreateClient();
+        await client.ConnectExternal(events => new NoMediaTransport(new MemoryTransport(this.runtime, "wifi-old", events)), new HubHandshakeOptions("Old"));
+        Assert.False(client.CanMeasureLatency);
+        await Assert.ThrowsAsync<NotSupportedException>(() => client.MeasureLatency(TestContext.Current.CancellationToken));
+        Assert.Null(await client.ReadSignalStrength(TestContext.Current.CancellationToken));
     }
 
 

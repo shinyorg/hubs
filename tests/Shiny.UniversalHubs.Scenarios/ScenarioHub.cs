@@ -10,9 +10,15 @@ namespace Shiny.UniversalHubs.Scenarios;
 /// </summary>
 public class ScenarioHub(ScenarioHostState state, UniversalServerOptions server) : UniversalHub<IScenarioHub>
 {
+    public override Task OnConnectedAsync(HubConnection connection)
+    {
+        state.OnConnected(connection);
+        return Task.CompletedTask;
+    }
+
     public override Task OnDisconnectedAsync(HubConnection connection, HubDisconnect disconnect)
     {
-        state.OnDisconnected(connection.Client.Name, disconnect);
+        state.OnDisconnected(connection, disconnect);
         return Task.CompletedTask;
     }
 
@@ -70,13 +76,50 @@ public sealed class ScenarioHostState
     readonly UniversalServerOptions server;
     readonly ConcurrentDictionary<string, TaskCompletionSource> transfers = new();
     readonly ConcurrentDictionary<string, string> disconnects = new();
+    readonly ConcurrentDictionary<string, string> clients = new();
+    readonly ConcurrentDictionary<string, int> progress = new();
+    string? activity;
 
 
     public ScenarioHostState(UniversalServerOptions server, IUniversalHubHost host, IHubContext<ScenarioHub> hub)
     {
         this.server = server;
-        host.FileTransferred += (_, e) => this.Transfer(e.FileName, e.Direction).TrySetResult();
-        hub.MediaChannelOpened += (_, e) => _ = Echo(e.Channel);
+        host.FileTransferred += (_, e) =>
+        {
+            this.Transfer(e.FileName, e.Direction).TrySetResult();
+            this.progress.TryRemove($"{e.Direction}:{e.FileName}", out int _);
+            this.Activity($"{e.Client?.Name ?? e.PeerIdentifier}: {Verb(e.Direction)} {e.FileName} done ({e.BytesTransferred / 1024} KB in {e.Elapsed.TotalSeconds:0.0}s)");
+        };
+        host.FileTransferProgress += (_, e) => this.OnProgress(e);
+        hub.MediaChannelOpened += (_, e) =>
+        {
+            this.Activity("media channel opened - echoing");
+            _ = Echo(e.Channel);
+        };
+    }
+
+
+    /// <summary>
+    /// Raised when <see cref="Clients"/> or <see cref="LastActivity"/> change - for a screen showing what the host is doing
+    /// </summary>
+    public event Action? Changed;
+
+    /// <summary>
+    /// The clients connected now, as "name over transport"
+    /// </summary>
+    public IReadOnlyList<string> Clients => this.clients.Values.Order().ToList();
+
+    /// <summary>
+    /// The last thing the host saw, timestamped
+    /// </summary>
+    public string? LastActivity => Volatile.Read(ref this.activity);
+
+
+    public void OnConnected(HubConnection connection)
+    {
+        var who = $"{connection.Client.Name ?? connection.Id} over {TransportName(connection)}";
+        this.clients[connection.Id] = who;
+        this.Activity($"{who} connected");
     }
 
 
@@ -100,11 +143,37 @@ public sealed class ScenarioHostState
     }
 
 
-    public void OnDisconnected(string? clientName, HubDisconnect disconnect)
+    public void OnDisconnected(HubConnection connection, HubDisconnect disconnect)
     {
-        if (clientName != null)
+        if (connection.Client.Name is { } clientName)
             this.disconnects[clientName] = $"{disconnect.Reason}:{disconnect.Description}";
+
+        this.clients.TryRemove(connection.Id, out _);
+        this.Activity($"{connection.Client.Name ?? connection.Id} left ({disconnect.Reason})");
     }
+
+
+    void OnProgress(HubFileProgressEventArgs e)
+    {
+        // one report per whole percent per file - progress fires per chunk
+        var percent = (int)Math.Floor((e.Progress.Fraction ?? 0) * 100);
+        var key = $"{e.Direction}:{e.FileName}";
+        var previous = this.progress.GetOrAdd(key, -1);
+        if (previous != percent && this.progress.TryUpdate(key, percent, previous))
+            this.Activity($"{e.Client?.Name ?? e.PeerIdentifier}: {Verb(e.Direction)} {e.FileName} {percent}%");
+    }
+
+
+    void Activity(string what)
+    {
+        Volatile.Write(ref this.activity, $"{DateTimeOffset.Now:HH:mm:ss} {what}");
+        this.Changed?.Invoke();
+    }
+
+    static string Verb(HubTransferDirection direction) => direction == HubTransferDirection.Upload ? "upload" : "download";
+
+    static string TransportName(HubConnection connection)
+        => connection.Transport?.GetType().Name.Replace("HostTransport", "") ?? "an external link";
 
     public string? LastDisconnect(string clientName) => this.disconnects.TryGetValue(clientName, out var how) ? how : null;
 

@@ -36,6 +36,15 @@ public sealed record HubHostInfo(string Key, string Name, string? HostId)
     /// </summary>
     public bool IsSeenOver<TTransport>() where TTransport : IHubClientTransport => this.Endpoints.ContainsKey(typeof(TTransport));
 
+    /// <summary>
+    /// The strongest signal any transport saw the host with, in dBm - null when none of them reports one
+    /// </summary>
+    public int? SignalStrength => this.Endpoints.Values
+        .Select(x => x.SignalStrength)
+        .Where(x => x != null)
+        .DefaultIfEmpty()
+        .Max();
+
 
     /// <summary>
     /// This host with <paramref name="transport"/>'s view replaced - <paramref name="endpoint"/> null when it no longer
@@ -71,7 +80,14 @@ public sealed record HubHostInfo(string Key, string Name, string? HostId)
 /// <summary>
 /// What one client transport saw of a host - each transport has its own (BleHubEndpoint, HttpHubEndpoint, ...)
 /// </summary>
-public abstract record HubEndpoint;
+public abstract record HubEndpoint
+{
+    /// <summary>
+    /// The host's received signal strength in dBm when it was last seen - null on transports with no such number (only
+    /// Bluetooth reports one)
+    /// </summary>
+    public virtual int? SignalStrength => null;
+}
 
 
 /// <summary>
@@ -171,6 +187,13 @@ public class UniversalHubClientOptions
     /// (<see cref="HubClientStatus.Reconnecting"/>) within the host's resume window (UniversalServerOptions.ResumeWindow).
     /// </summary>
     public bool AutomaticReconnect { get; set; } = true;
+
+    /// <summary>
+    /// Measures the round trip to the host on this interval while connected (<see cref="IHubConnection.Latency"/>,
+    /// <see cref="IHubConnection.LatencyChanged"/>) - null, the default, measures only when the app calls
+    /// <see cref="IHubConnection.MeasureLatency"/>. Pinging isn't free on a Bluetooth link: a second or two is plenty.
+    /// </summary>
+    public TimeSpan? LatencyInterval { get; set; }
 
 
     /// <summary>

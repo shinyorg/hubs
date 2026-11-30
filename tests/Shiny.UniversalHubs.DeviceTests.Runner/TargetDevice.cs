@@ -272,6 +272,13 @@ public sealed class TargetDevice(string platform, RunnerOptions options)
     /// <summary>Where this device's app log goes for the run</summary>
     public string LogFile => Path.Combine(options.LogDirectory, $"{platform}.log");
 
+    /// <summary>
+    /// Whether the runner streams the app's console into <see cref="LogFile"/> (Android's logcat, the Mac's stdout). The
+    /// iPhone's can't be - attached to devicectl's console the app isn't seen over Bluetooth - so its log is fetched from
+    /// the app (<see cref="AgentLogCollector"/>).
+    /// </summary>
+    public bool StreamsLog => platform != Platforms.Ios;
+
     /// <summary>Stops the log stream started with the app</summary>
     public void StopLogging()
     {

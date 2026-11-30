@@ -39,6 +39,8 @@
 	<false/>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>The device tests host and join the scenario hub over Bluetooth</string>
+	<key>NSBluetoothPeripheralUsageDescription</key>
+	<string>The device tests host the scenario hub over Bluetooth</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>The device tests host and join the scenario hub over Wi-Fi, Multipeer and Nearby, and the test runner reaches this app</string>
 	<key>NSBonjourServices</key>

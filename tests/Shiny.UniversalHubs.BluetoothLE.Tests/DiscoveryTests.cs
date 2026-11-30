@@ -1,3 +1,5 @@
+using System.Reactive.Linq;
+using System.Reactive.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Shiny.BluetoothLE;
 using Shiny.BluetoothLE.Hosting;
@@ -68,6 +70,35 @@ public class DiscoveryTests
         using (client.DiscoverAll().Subscribe(_ => { }))
             Assert.Equal(2, this.ble.ScansStarted);   // and the next discovery starts a new one
         await Task.CompletedTask;
+    }
+
+
+    // the device tests' sequence on a Mac that hosts too: a discovery that finds the host, then one cancelled while it
+    // searches (beside a discovery over every transport), then another - which must start a scan of its own
+    [Fact]
+    public async Task ACancelledDiscoveryLetsTheNextOneScan()
+    {
+        await using var sp = this.Build(withServer: true);
+        var client = sp.GetRequiredService<IUniversalHubClient<ITestHub>>();
+        var ble = new[] { typeof(BleClientTransport) };
+
+        var first = client.DiscoverAll(ble).Where(x => x.Name == "Phone").FirstAsync().ToTask();
+        this.ble.Advertise("phone", "Phone");
+        await first;
+        Assert.False(this.ble.IsScanning);
+
+        using (var cts = new CancellationTokenSource())
+        using (client.DiscoverAll().Subscribe(_ => { }))
+        {
+            var searching = client.DiscoverAll(ble).Where(x => x.Name == "Nobody").FirstAsync().ToTask(cts.Token);
+            Assert.Equal(2, this.ble.ScansStarted);
+            cts.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => searching);
+        }
+        Assert.False(this.ble.IsScanning);
+
+        using (client.DiscoverAll(ble).Subscribe(_ => { }))
+            Assert.Equal(3, this.ble.ScansStarted);
     }
 
 

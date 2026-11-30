@@ -42,7 +42,14 @@ public sealed record HandshakeAck(
     int MediaMaxPacketSize = 0,
     string? ResumeToken = null,
     int ResumeWindowSeconds = 0
-);
+)
+{
+    /// <summary>
+    /// The host answers <see cref="FrameKind.Ping"/> - an older host answers it with an error, so a client only pings a
+    /// host that says so
+    /// </summary>
+    public bool Ping { get; init; }
+}
 
 
 /// <summary>

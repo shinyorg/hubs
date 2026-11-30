@@ -118,6 +118,14 @@ internal sealed class HubClientProtocol(
     }
 
 
+    public async Task Ping(CancellationToken cancellationToken)
+    {
+        var reply = await this.Call(FrameKind.Ping, null, [], cancellationToken).ConfigureAwait(false);
+        if (reply.Kind != FrameKind.Pong)
+            throw Unexpected(reply);
+    }
+
+
     public async Task Rename(string? name, CancellationToken cancellationToken)
     {
         var reply = await this.Call(FrameKind.Rename, null, ProtocolSerializer.Serialize(new RenameInfo(name)), cancellationToken).ConfigureAwait(false);

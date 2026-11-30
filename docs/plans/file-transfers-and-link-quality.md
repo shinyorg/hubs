@@ -92,6 +92,10 @@ Hosting.Maui).
 
 ## Part 2 - Link quality: signal strength and latency
 
+**Status: 2.1, 2.2 and 2.4 built (3.1.0); 2.3 (host-side latency) not started.** One change from below:
+`ReadSignalStrength` lives on the connection (`IHubConnectionTransport`, `IHubConnection`), not on `IHubClientTransport`.
+A transport serves many connections, so only the connection knows which link to read.
+
 ### What each transport can report
 
 | Transport | Signal strength | Latency |
@@ -281,6 +285,64 @@ Apple host, each receiving only its own channels.
   flags as usual.
 - Self-hosted CI runner now, or local runs before releases first?
 
+## Part 4 - Bluetooth: one L2CAP link per device, carrying the peer-link protocol
+
+**Status: built (3.1.0).** As designed below, with one change: the client doesn't handshake over GATT first. Each hub
+service has a readable link record (`BleLinkProtocol.CharacteristicUuid`: version, PSM, secure), so the handshake, like
+everything else, goes over the link, and GATT carries only discovery and that read. The link's channels reuse
+`WebSocketPeerConnection` (moved into the core) as their message pipe. The two-direction case is decided: two devices
+hosting each other keep two links, one per role pair, which can't collide because each is its own L2CAP channel. Covered
+by `BleLinkTests`, `BleLinkMuxTests` and every shared scenario over Bluetooth in `ScenarioTests`. Device matrix: pending.
+
+### Why
+
+A central has **one** LE link to a device, and the OS APIs are stingier than the spec about L2CAP channels over it:
+CoreBluetooth refuses a second channel to a PSM that is still connected ("L2CAP PSM already connected"), and an Apple
+peripheral manager only accepts connections on the first PSM it publishes (Shiny 7.2.2 works around that with a manager
+per server). Today each hub client on a device opens its own channels: the file channel is now shared per device
+(BleConnectionTracker, `TwoHubs.FilesOnOneDevice`), but **media channels are still one per hub connection** - two hub
+clients on one host each opening media will collide. And every hub call still crosses GATT in ATT-sized frames (20 to
+512 bytes), which is what limits Bluetooth for games.
+
+HTTP, Multipeer and Nearby don't have this problem: one link per peer carries the peer-link session (`PeerHostSession`,
+`PeerProtocol`) with calls, files and media multiplexed per hub connection. Bluetooth should do the same.
+
+### Design
+
+- **GATT finds and bootstraps; L2CAP carries.** Discovery and the handshake stay on GATT (as today, so older peers and
+  devices without L2CAP keep working). The handshake reply offers a **link PSM**; a client that supports it opens one
+  L2CAP channel per device and runs the **peer-link protocol** over it - the session the other three transports already
+  use, through an `IPeerConnection` over an L2CAP stream (like `WebSocketPeerConnection`: messages framed, files in-band).
+- **One per device, for every hub.** The link is shared by every hub client in the app on that device (a refcount, as
+  BleConnectionTracker does for the GATT connection and file channel); each hub connection is a session on it. Calls,
+  pushes, streams, files and media all multiplex by hub connection - media for any number of hubs, one PSM.
+- **Negotiated, never assumed.** An additive field in the BLE handshake reply (`LinkPsm`) and a flag in the client's
+  handshake - no `FrameCodec.ProtocolVersion` bump: a peer that doesn't know it keeps using GATT frames and the separate
+  file / media PSMs. Fallback to GATT when the channel won't open (Android before API 29, a refusal, a drop mid-session).
+- **Resume.** The GATT link and the L2CAP channel can drop separately: a dropped channel falls back to GATT frames and
+  reopens; a dropped GATT link resumes the way it does today, then reopens the channel.
+- **Both directions.** Two devices that each host and visit each other end up with two LE links (one per role pair);
+  decide whether to fold them into one session (as Nearby does - `TwoDevicesHostingEachOtherShareOneConnection`) or keep
+  two and make sure their channels don't collide.
+
+### Wins
+
+- Multiple hubs' media on one device works; one PSM per device; no reliance on the per-manager workaround.
+- Hub calls at L2CAP throughput and latency instead of GATT frames - the large win for games, and where Part 2's
+  latency ping belongs (the ping rides the same link).
+- Bluetooth runs the same tested session code as the peer links instead of its own frame session.
+
+### Work
+
+1. `L2CapPeerConnection : IPeerConnection` (framing, in-band files - mirror `WebSocketPeerConnection`), with tests over
+   `FakeL2CapLink`.
+2. Host: publish the link PSM, accept channels into `PeerHostSession`; handshake field.
+3. Client: open / share the link per device, sessions per hub client, fallback to GATT frames.
+4. Resume across GATT / L2CAP drops; the two-direction decision.
+5. Scenarios: two hubs' media on one device, calls over the link vs over GATT (latency metric), fallback when the link
+   PSM is refused. Device matrix: every Bluetooth cell.
+6. Docs: wire tables (handshake field), how-it-works, release note.
+
 ## Order of work
 
 1. 1.1 - confirm the 100% failure (hardware repro + Shiny test).
@@ -293,3 +355,4 @@ Apple host, each receiving only its own channels.
 7. 1.5 - Shiny 7.2.1, hubs bump, full device-matrix run.
 8. 2.1 and 2.2 - signal strength and latency, client side, with their scenarios added to 3.5.
 9. 2.3 - host-side latency, if wanted.
+10. Part 4 - the Bluetooth L2CAP peer link, with the latency ping (2.2) riding it.

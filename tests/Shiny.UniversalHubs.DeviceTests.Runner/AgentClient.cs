@@ -53,11 +53,49 @@ public sealed class AgentClient(TargetDevice device) : IDisposable
     }
 
 
+    /// <summary>
+    /// How long a run's device may go without answering a status poll before the runner gives the cell up
+    /// </summary>
+    public static readonly TimeSpan SilenceLimit = TimeSpan.FromMinutes(2);
+
+    // a status answer is immediate - a poll that takes longer is a missed poll, not one to wait 90s on
+    static readonly TimeSpan StatusTimeout = TimeSpan.FromSeconds(15);
+
+
     public async Task<ScenarioRunStatus> Status(CancellationToken ct)
-        => (await this.http.GetFromJsonAsync(Ext("status"), DeviceTestJsonContext.Default.ScenarioRunStatus, ct))!;
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(StatusTimeout);
+        return (await this.http.GetFromJsonAsync(Ext("status"), DeviceTestJsonContext.Default.ScenarioRunStatus, cts.Token))!;
+    }
+
+
+    public async Task<DeviceLog> Log(long since, CancellationToken ct)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(StatusTimeout);
+        return (await this.http.GetFromJsonAsync($"{Ext("log")}?since={since}", DeviceTestJsonContext.Default.DeviceLog, cts.Token))!;
+    }
 
 
     public Task Cancel(CancellationToken ct) => this.http.PostAsync(Ext("cancel"), new StringContent(""), ct);
+
+
+    /// <summary>
+    /// Cancels the device's run if it can still be reached - best effort, for a run the runner has given up on
+    /// </summary>
+    public async Task TryCancel()
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(StatusTimeout);
+            await this.Cancel(cts.Token);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            // the device is unreachable - its run carries on until it finishes or the app restarts
+        }
+    }
 
 
     // the agent's HTTP server needs a Content-Length - JsonContent streams chunked, so buffer the body

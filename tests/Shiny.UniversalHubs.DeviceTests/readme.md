@@ -27,6 +27,19 @@ client against another copy. The runner drives both through the MAUI DevFlow age
  GET  /status (poll, print, JUnit)        ◀───────────────────────────────── results, logs, metrics
 ```
 
+**Watching a run.** The runner shows the scenario in progress, its elapsed time and its step ("connecting",
+"uploading 37% (1.8 of 5.0 MB, 30 KB/s)") on one line rewritten in place, or as a line every 15 seconds when its output
+is redirected. Each app's screen shows the same: a **Hosting** panel (the clients connected and the last thing the host
+saw - a connection, a transfer's percent) and a **Client** panel (the run, the current scenario with a ticking timer and
+its step). A status poll that fails doesn't end a cell: the runner gives up only when a device stays silent for 2
+minutes, and then cancels that device's run.
+
+**Logs.** Each app's log for the run lands in `artifacts/device-tests/logs/<platform>.log` (`--logs` to move it).
+Android's is logcat and the Mac's is its stdout, streamed as they run. The iPhone's console can't be streamed (attached
+to devicectl's console the app isn't seen over Bluetooth), so the app keeps its own log in memory (the newest 50,000
+lines) and the runner fetches it through the agent (`GET /log?since=n`) once the app is reached, after every cell and
+at the end.
+
 A scenario checks both sides over the hub itself - `DescribeFile` returns the host's size and SHA-256 of an upload,
 `WaitForTransfer` whether the host raised `FileTransferred`, `LastDisconnect` how the host saw a client leave.
 

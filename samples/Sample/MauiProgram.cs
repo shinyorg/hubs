@@ -128,13 +128,18 @@ public static class MauiProgram
             .UseNearby(NearbyServiceId)
 #endif
             .UseBluetoothLE(ServiceUuid, GameHubCharacteristicUuid));
-        builder.Services.AddUniversalHubClient<IChatHub>(ChatHubName, o => o
-            .UseHttp(ChatMdnsServiceType)
-            .UseMultipeer(MultipeerServiceType)
+        builder.Services.AddUniversalHubClient<IChatHub>(ChatHubName, o =>
+        {
+            o.UseHttp(ChatMdnsServiceType)
+                .UseMultipeer(MultipeerServiceType)
 #if ANDROID
-            .UseNearby(NearbyServiceId)
+                .UseNearby(NearbyServiceId)
 #endif
-            .UseBluetoothLE(ServiceUuid, ChatHubCharacteristicUuid));
+                .UseBluetoothLE(ServiceUuid, ChatHubCharacteristicUuid);
+
+            // the chat header's "48 ms" - a ping every 2 seconds while visiting
+            o.LatencyInterval = TimeSpan.FromSeconds(2);
+        });
 
         // turns each transport on and off, hosting and connecting - the Transports page
         builder.Services.AddSingleton<TransportDriver>();

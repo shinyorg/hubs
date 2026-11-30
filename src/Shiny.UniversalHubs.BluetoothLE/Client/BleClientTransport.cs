@@ -1,4 +1,5 @@
 using System.Reactive.Linq;
+using System.Reactive.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
@@ -20,8 +21,18 @@ public static class BleClientExtensions
     /// host advertises. Null scans for <paramref name="serviceUuid"/>.
     /// </param>
     public static UniversalHubClientOptions UseBluetoothLE(this UniversalHubClientOptions options, string serviceUuid, string characteristicUuid, string? scanFor = null)
+        => options.UseBluetoothLE(serviceUuid, characteristicUuid, _ => { }, scanFor);
+
+
+    /// <summary>
+    /// Adds the Bluetooth LE transport, with its client settings (<see cref="BleClientOptions"/>)
+    /// </summary>
+    public static UniversalHubClientOptions UseBluetoothLE(this UniversalHubClientOptions options, string serviceUuid, string characteristicUuid, Action<BleClientOptions> configure, string? scanFor = null)
     {
         ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(configure);
+        var clientOptions = new BleClientOptions();
+        configure(clientOptions);
         var service = BleUuid.Normalize(serviceUuid, nameof(serviceUuid));
         var characteristic = BleUuid.Normalize(characteristicUuid, nameof(characteristicUuid));
         var scan = scanFor == null ? service : BleUuid.Normalize(scanFor, nameof(scanFor));
@@ -33,7 +44,8 @@ public static class BleClientExtensions
                 scan,
                 sp.GetService<IBleManager>(),
                 sp.GetRequiredService<BleConnectionTracker>(),
-                sp.GetService<LocalHubAdvertisement>()
+                sp.GetService<LocalHubAdvertisement>(),
+                clientOptions
             ),
             AddBluetoothLE
         );
@@ -71,6 +83,8 @@ public static class BleClientExtensions
 public sealed record BleHubEndpoint(IPeripheral Peripheral, string? Name, int Rssi) : HubEndpoint
 {
     public string Id => this.Peripheral.Uuid;
+
+    public override int? SignalStrength => this.Rssi;
 }
 
 
@@ -86,6 +100,7 @@ public sealed class BleClientTransport : IHubClientTransport
     readonly IBleManager? ble;
     readonly BleConnectionTracker connections;
     readonly LocalHubAdvertisement? localAdvertisement;
+    readonly BleClientOptions options;
 
 
     internal BleClientTransport(
@@ -94,9 +109,11 @@ public sealed class BleClientTransport : IHubClientTransport
         string scanUuid,
         IBleManager? ble,
         BleConnectionTracker connections,
-        LocalHubAdvertisement? localAdvertisement
+        LocalHubAdvertisement? localAdvertisement,
+        BleClientOptions? options = null
     )
     {
+        this.options = options ?? new();
         this.serviceUuid = serviceUuid;
         this.characteristicUuid = characteristicUuid;
         this.scanUuid = scanUuid;
@@ -153,7 +170,7 @@ public sealed class BleClientTransport : IHubClientTransport
     }
 
 
-    public Task Connect(HubClientContext client, HubHostInfo host, CancellationToken cancellationToken)
+    public async Task Connect(HubClientContext client, HubHostInfo host, CancellationToken cancellationToken)
     {
         var found = host.Endpoint<BleHubEndpoint>() ?? throw new HubException($"{host.Name} was not seen over Bluetooth LE");
         var ble = this.Ble;
@@ -171,13 +188,183 @@ public sealed class BleClientTransport : IHubClientTransport
             peripheral = current;
         }
 
-        return client.Connect(events =>
+        // the L2CAP link when the host offers it and this device can open one - GATT frames otherwise
+        var onLink = this.options.L2CapLink && peripheral.IsL2CapAvailable()
+            ? await this.TryOpenLink(peripheral, client, cancellationToken).ConfigureAwait(false)
+            : null;
+
+        if (onLink != null)
+        {
+            try
+            {
+                await client.Connect(
+                    events => new PeerHubTransport(
+                        this.DisplayName,
+                        onLink,
+                        events,
+                        client.HubName,
+                        client.Logger,
+                        // a resume comes back on the link - the host holds the connection as a link session
+                        client.ConnectOptions.AutomaticReconnect ? ct => this.ReopenLink(peripheral, client, ct) : null,
+                        ct => ReadRssi(peripheral, ct)
+                    ),
+                    cancellationToken
+                ).ConfigureAwait(false);
+            }
+            catch
+            {
+                onLink.Dispose();
+                throw;
+            }
+            return;
+        }
+
+        await client.Connect(events =>
         {
             this.connections.Acquire(peripheral.Uuid);
             var link = new BleFrameLink(peripheral, this.serviceUuid, this.characteristicUuid, this.connections, client.Logger);
             return new FrameClientTransport(client.Client.Services.Options, link, events, client.Logger);
-        }, cancellationToken);
+        }, cancellationToken).ConfigureAwait(false);
     }
+
+
+    static async Task<int?> ReadRssi(IPeripheral peripheral, CancellationToken cancellationToken)
+        => await peripheral.ReadRssi().Take(1).ToTask(cancellationToken).ConfigureAwait(false);
+
+
+    // ---- the L2CAP link ----
+
+    internal static readonly TimeSpan LinkOpenTimeout = TimeSpan.FromSeconds(15);
+
+
+    async Task<IPeerConnection?> TryOpenLink(IPeripheral peripheral, HubClientContext client, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await this.OpenLink(peripheral, client, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            client.Logger?.LogWarning(ex, "The L2CAP link to {Peripheral} didn't open - using GATT frames", peripheral.Name ?? peripheral.Uuid);
+            return null;
+        }
+    }
+
+
+    async Task<IPeerConnection> ReopenLink(IPeripheral peripheral, HubClientContext client, CancellationToken cancellationToken)
+        => await this.OpenLink(peripheral, client, cancellationToken).ConfigureAwait(false)
+            ?? throw new HubException("The host no longer serves the L2CAP link");
+
+
+    /// <summary>
+    /// A channel of the device's L2CAP link - opening the link if no other hub client on the device has. Null when the host
+    /// doesn't serve one (older, or with it off).
+    /// </summary>
+    async Task<IPeerConnection?> OpenLink(IPeripheral peripheral, HubClientContext client, CancellationToken cancellationToken)
+    {
+        // a reference to the connection for each channel, given back when the channel ends
+        this.connections.Acquire(peripheral.Uuid);
+        IPeerConnection? connection = null;
+        try
+        {
+            await peripheral.ConnectAsync(new ConnectionConfig(false), cancellationToken).ConfigureAwait(false);
+            var info = await ReadLinkInfo(peripheral, this.serviceUuid, client.Logger, cancellationToken).ConfigureAwait(false);
+            if (info is not { } where)
+                return null;
+
+            var maxFrame = BleLinkProtocol.MaxFrameSize(client.Client.Services.Options);
+            var link = await this.connections
+                .Link(peripheral.Uuid, () => OpenL2CapLink(peripheral, where.Psm, where.Secure, maxFrame, client.Logger))
+                .WaitAsync(cancellationToken)
+                .ConfigureAwait(false);
+
+            var channel = link.Open();
+            channel.Ended += () => this.LinkChannelEnded(peripheral, link, client.Logger);
+            connection = new WebSocketPeerConnection(peripheral.Name ?? peripheral.Uuid, channel, client.Logger);
+            client.Logger?.LogInformation("On the L2CAP link to {Peripheral} (PSM {Psm})", peripheral.Name ?? peripheral.Uuid, where.Psm);
+            return connection;
+        }
+        finally
+        {
+            if (connection == null)
+                this.connections.Release(peripheral.Uuid);
+        }
+    }
+
+
+    static async Task<BleLink> OpenL2CapLink(IPeripheral peripheral, ushort psm, bool secure, int maxFrame, ILogger? logger)
+    {
+        // shared by every hub client on the device - one caller giving up mustn't cancel it for the others
+        using var timeout = new CancellationTokenSource(LinkOpenTimeout);
+        var l2cap = await peripheral.OpenL2CapChannelAsync(psm, secure, timeout.Token).ConfigureAwait(false);
+        var link = new BleLink(peripheral.Uuid, l2cap, maxFrame, logger);
+
+        // the radio link going takes the L2CAP link with it, whatever the channel itself reports
+        var dropped = peripheral
+            .WhenStatusChanged()
+            .Where(x => x == ConnectionState.Disconnected)
+            .Take(1)
+            .Subscribe(_ => link.Dispose());
+        _ = link.Closed.ContinueWith(_ => dropped.Dispose(), TaskScheduler.Default);
+        return link;
+    }
+
+
+    static async Task<(ushort Psm, bool Secure)?> ReadLinkInfo(IPeripheral peripheral, string serviceUuid, ILogger? logger, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var result = await peripheral
+                .ReadCharacteristic(serviceUuid, BleLinkProtocol.CharacteristicUuid)
+                .Take(1)
+                .ToTask(cancellationToken)
+                .ConfigureAwait(false);
+
+            return result.Data is { } data ? BleLinkProtocol.DecodeInfo(data) : null;
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            // a host from before the link, or with it off
+            logger?.LogDebug(ex, "{Peripheral} has no L2CAP link record", peripheral.Name ?? peripheral.Uuid);
+            return null;
+        }
+    }
+
+
+    // the last hub client on the device to leave on purpose disconnects; a link that dropped leaves the connection to the
+    // resume that follows
+    void LinkChannelEnded(IPeripheral peripheral, BleLink link, ILogger? logger)
+    {
+        var deliberate = !link.IsClosed;
+        if (!this.connections.Release(peripheral.Uuid) || !deliberate)
+            return;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await peripheral.DisconnectAsync(timeout: TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                logger?.LogDebug(ex, "{Peripheral} did not disconnect cleanly", peripheral.Name ?? peripheral.Uuid);
+            }
+        });
+    }
+}
+
+
+/// <summary>
+/// Bluetooth LE client settings, given to <c>UseBluetoothLE(service, characteristic, o => ...)</c>
+/// </summary>
+public sealed class BleClientOptions
+{
+    /// <summary>
+    /// Use the host's L2CAP link when it serves one (the default): every hub client on a device shares one L2CAP channel -
+    /// calls, pushes, files and media at L2CAP speed - instead of GATT frames and separate file and media channels. Off,
+    /// or with a host that doesn't serve it, or a device that can't open L2CAP channels, GATT frames are used.
+    /// </summary>
+    public bool L2CapLink { get; set; } = true;
 }
 
 
@@ -187,6 +374,64 @@ public sealed class BleClientTransport : IHubClientTransport
 internal sealed class BleConnectionTracker
 {
     readonly Dictionary<string, int> counts = new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<(string Peripheral, ushort Psm), SharedFileChannel> files = new();
+    readonly Dictionary<string, Task<BleLink>> links = new(StringComparer.OrdinalIgnoreCase);
+
+
+    /// <summary>
+    /// The device's L2CAP link, shared by every hub client on it - <paramref name="open"/> runs when there's none open
+    /// (or opening). It goes when it closes, or when the last hub client on the device leaves.
+    /// </summary>
+    public Task<BleLink> Link(string peripheralId, Func<Task<BleLink>> open)
+    {
+        lock (this.counts)
+        {
+            if (this.links.TryGetValue(peripheralId, out var current) && IsUsable(current))
+                return current;
+
+            var opening = open();
+            this.links[peripheralId] = opening;
+            _ = opening.ContinueWith(
+                t =>
+                {
+                    if (t.IsCompletedSuccessfully)
+                        _ = t.Result.Closed.ContinueWith(_ => this.ForgetLink(peripheralId, opening), TaskScheduler.Default);
+                    else
+                        this.ForgetLink(peripheralId, opening);
+                },
+                TaskScheduler.Default
+            );
+            return opening;
+        }
+    }
+
+
+    static bool IsUsable(Task<BleLink> link) => !link.IsFaulted && !link.IsCanceled && !(link.IsCompletedSuccessfully && link.Result.IsClosed);
+
+
+    void ForgetLink(string peripheralId, Task<BleLink> link)
+    {
+        lock (this.counts)
+        {
+            if (this.links.TryGetValue(peripheralId, out var current) && ReferenceEquals(current, link))
+                this.links.Remove(peripheralId);
+        }
+    }
+
+
+    /// <summary>
+    /// The file channel to a device's PSM, shared by every hub client on the device
+    /// </summary>
+    public SharedFileChannel Files(string peripheralId, ushort psm)
+    {
+        lock (this.counts)
+        {
+            var key = (peripheralId.ToUpperInvariant(), psm);
+            if (!this.files.TryGetValue(key, out var shared))
+                this.files[key] = shared = new SharedFileChannel();
+            return shared;
+        }
+    }
 
     public void Acquire(string peripheralId)
     {
@@ -204,6 +449,17 @@ internal sealed class BleConnectionTracker
             if (!this.counts.TryGetValue(peripheralId, out var c) || c <= 1)
             {
                 this.counts.Remove(peripheralId);
+
+                // the last hub client on the device is leaving - its file channels and L2CAP link go with it
+                var id = peripheralId.ToUpperInvariant();
+                foreach (var key in this.files.Keys.Where(x => x.Peripheral == id).ToList())
+                {
+                    this.files[key].Drop();
+                    this.files.Remove(key);
+                }
+                if (this.links.Remove(peripheralId, out var link) && link.IsCompletedSuccessfully)
+                    link.Result.Dispose();
+
                 return true;
             }
             this.counts[peripheralId] = c - 1;

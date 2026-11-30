@@ -39,6 +39,23 @@ public interface IScenarioHub
 public sealed record HostFileReport(bool Exists, long Length, string? Sha256);
 
 
+/// <summary>
+/// A second hub on the same host (and, over Bluetooth, the same GATT service) - for the scenarios where two hub clients
+/// on one device share its connection and L2CAP channels
+/// </summary>
+[UniversalHubContract]
+public interface IScenarioSideHub
+{
+    Task<string> Ping();
+}
+
+
+public class ScenarioSideHub : UniversalHub<IScenarioSideHub>
+{
+    public Task<string> Ping() => Task.FromResult("pong");
+}
+
+
 [JsonSerializable(typeof(string))]
 [JsonSerializable(typeof(int))]
 [JsonSerializable(typeof(long))]
@@ -56,6 +73,8 @@ public static class ScenarioConstants
     public const string HubName = "scenarios";
     public const string ServiceUuid = "8f1c0001-6a3b-4c2d-9e10-0b5d2a7c4e01";
     public const string CharacteristicUuid = "8f1c0002-6a3b-4c2d-9e10-0b5d2a7c4e01";
+    public const string SideHubName = "scenarios-side";
+    public const string SideCharacteristicUuid = "8f1c0003-6a3b-4c2d-9e10-0b5d2a7c4e01";
     public const string MdnsServiceType = "_uhtest._tcp";
     public const string MultipeerServiceType = "uhtest-mc";
     public const string NearbyServiceId = "org.shiny.universalhubs.devicetests";

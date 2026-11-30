@@ -60,6 +60,17 @@ public abstract class HubProxy : IHubConnection, IDisposable
     public event EventHandler? Connected;
     public event EventHandler<HubDisconnect>? Disconnected;
     public event EventHandler<string?>? HostRenamed;
+    public event EventHandler<TimeSpan>? LatencyChanged;
+
+    public bool CanMeasureLatency =>
+        this.Status == HubClientStatus.Connected && this.connection?.External?.CanPing == true;
+
+    public TimeSpan? Latency => this.connection?.Latency;
+
+    /// <summary>
+    /// Measures latency on this interval while connected - null (the default) only on request. Set by the registration.
+    /// </summary>
+    internal TimeSpan? LatencyInterval { get; set; }
 
 
     /// <summary>
@@ -234,6 +245,73 @@ public abstract class HubProxy : IHubConnection, IDisposable
         finally
         {
             this.mediaLock.Release();
+        }
+    }
+
+
+    public async Task<TimeSpan> MeasureLatency(CancellationToken cancellationToken = default)
+    {
+        this.AssertConnected();
+        var conn = this.connection ?? throw new HubDisconnectedException("Not connected to a host");
+        var external = conn.External ?? throw new HubDisconnectedException("Not connected to a host");
+        if (!external.CanPing)
+            throw new NotSupportedException("The host or its transport doesn't answer pings");
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, conn.Lifetime.Token);
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        try
+        {
+            await external.Ping(cts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new HubDisconnectedException("The connection to the host was closed", conn.CloseReason);
+        }
+        var latency = System.Diagnostics.Stopwatch.GetElapsedTime(started);
+
+        conn.Latency = latency;
+        this.LatencyChanged?.Invoke(this, latency);
+        return latency;
+    }
+
+
+    public async Task<int?> ReadSignalStrength(CancellationToken cancellationToken = default)
+    {
+        this.AssertConnected();
+        var external = this.Transport;
+        return await external.ReadSignalStrength(cancellationToken).ConfigureAwait(false);
+    }
+
+
+    // the registration's interval: a ping each tick while Connected - skipped while Reconnecting, over when the
+    // connection is. A failed ping is only logged; the link's own loss is reported by the transport.
+    async Task MeasureLatencyLoop(Connection conn, TimeSpan interval)
+    {
+        using var timer = new PeriodicTimer(interval);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(conn.Lifetime.Token).ConfigureAwait(false))
+            {
+                if (ReferenceEquals(this.connection, conn) && this.Status == HubClientStatus.Connected && conn.External?.CanPing == true)
+                    await this.TryMeasureLatency().ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // the connection is over
+        }
+    }
+
+
+    async Task TryMeasureLatency()
+    {
+        try
+        {
+            await this.MeasureLatency().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            this.logger?.LogDebug(ex, "Latency ping failed");
         }
     }
 
@@ -414,6 +492,9 @@ public abstract class HubProxy : IHubConnection, IDisposable
             this.Connected?.Invoke(this, EventArgs.Empty);
         }
         this.logger?.LogInformation("Connected to '{Host}'", ack.HostName);
+
+        if (this.LatencyInterval is { } interval && interval > TimeSpan.Zero && conn.External?.CanPing == true)
+            _ = this.MeasureLatencyLoop(conn, interval);
     }
 
 
@@ -588,6 +669,7 @@ public abstract class HubProxy : IHubConnection, IDisposable
         public string? HostName { get; set; }
         public string? ClientName { get; set; }
         public IHubConnectionTransport? External { get; set; }
+        public TimeSpan? Latency { get; set; }
 
         IHubMediaChannel? media;
         public IHubMediaChannel? Media

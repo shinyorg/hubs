@@ -282,6 +282,50 @@ public class HostFixesTests : IAsyncLifetime
     }
 
 
+    // found by the device tests: over the Bluetooth L2CAP link a stream ran seconds ahead of the link, so a call after
+    // cancelling it waited 8-20s behind queued items. A stream waits for room on the link before each item.
+    [Fact]
+    public async Task AStreamWaitsForRoomOnTheLinkAndStopsWhenCancelled()
+    {
+        var produced = 0;
+        var endpoint = new FakeEndpoint { Streams = Forever };
+        var transport = new FakeTransport(this.host, endpoint);
+        var connection = new TestConnection();
+        var session = new PeerHostSession(transport, connection);
+        connection.Start(session);
+        connection.Deliver(PeerProtocol.Encode(PeerMessageKind.Handshake, 1, HubName, new HubHandshake(PeerProtocol.Version, "Raw", null, null), PeerJsonContext.Default.HubHandshake));
+        await WaitFor(() => session.Binding != null && connection.Sent.Count > 0);
+
+        connection.Room = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var before = connection.Sent.Count;
+        connection.Deliver(PeerProtocol.Encode(PeerMessageKind.Stream, 2, "Count", []));
+        await WaitFor(() => Volatile.Read(ref produced) > 0);
+        await Task.Delay(100, TestContext.Current.CancellationToken);
+        Assert.Equal(before, connection.Sent.Count);   // no room on the link, nothing queued
+        Assert.True(Volatile.Read(ref produced) <= 2, $"the stream ran ahead: {produced} items made");
+
+        connection.Room.SetResult();
+        await WaitFor(() => connection.Sent.Count > before + 10);
+        connection.Room = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        connection.Deliver(PeerProtocol.Encode(PeerMessageKind.Cancel, 2, null, []));
+        connection.Room.SetResult();
+        await Task.Delay(100, TestContext.Current.CancellationToken);
+        var stopped = Volatile.Read(ref produced);
+        await Task.Delay(200, TestContext.Current.CancellationToken);
+        Assert.Equal(stopped, Volatile.Read(ref produced));   // cancelled - no more items made
+
+        async IAsyncEnumerable<byte[]> Forever([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                Interlocked.Increment(ref produced);
+                yield return [1];
+                await Task.Yield();
+            }
+        }
+    }
+
+
     [Fact]
     public async Task AMalformedGoodbyeStillClosesTheSession()
     {
@@ -343,6 +387,11 @@ public class HostFixesTests : IAsyncLifetime
         public override Task SendFile(string path, string name, Action<double>? progress, CancellationToken cancellationToken) => throw new NotSupportedException();
         public override void Dispose() => this.RaiseClosed();
         public void Deliver(byte[] message) => this.RaiseReceived(message);
+
+        /// <summary>While set and not complete, the link has no room - WaitForRoom waits on it</summary>
+        public TaskCompletionSource? Room { get; set; }
+        public override ValueTask WaitForRoom(CancellationToken cancellationToken)
+            => this.Room is { } room ? new ValueTask(room.Task.WaitAsync(cancellationToken)) : ValueTask.CompletedTask;
     }
 
 
@@ -392,9 +441,12 @@ public class HostFixesTests : IAsyncLifetime
         public Type ContractType => typeof(IAbortingHub);
         public IHubSerializer Serializer { get; } = new JsonHubSerializer();
         public Task<string?> Connect(string connectionId, HandshakeInfo info, IHubPeerChannel channel, CancellationToken cancellationToken) => Task.FromResult<string?>(null);
-        public HubMethodKind GetMethodKind(string method) => HubMethodKind.NotFound;
+        /// <summary>A streaming method the session can call - null for none</summary>
+        public Func<CancellationToken, IAsyncEnumerable<byte[]>>? Streams { get; set; }
+        public HubMethodKind GetMethodKind(string method) => this.Streams != null && method == "Count" ? HubMethodKind.Stream : HubMethodKind.NotFound;
         public Task<HubInvocationResult> Invoke(string connectionId, string method, ReadOnlyMemory<byte> arguments, CancellationToken cancellationToken) => throw new NotSupportedException();
-        public IAsyncEnumerable<byte[]> Stream(string connectionId, string method, ReadOnlyMemory<byte> arguments, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public IAsyncEnumerable<byte[]> Stream(string connectionId, string method, ReadOnlyMemory<byte> arguments, CancellationToken cancellationToken)
+            => (this.Streams ?? throw new NotSupportedException())(cancellationToken);
         public void Disconnected(string connectionId, HubDisconnect disconnect) => this.Gone.Enqueue((connectionId, disconnect));
         public void Disconnected(string connectionId, IHubPeerChannel channel, HubDisconnect disconnect) => this.Gone.Enqueue((connectionId, disconnect));
         public Task<string?> Resume(string resumeToken, string connectionIdPrefix, IHubPeerChannel channel, Func<string, Task> accepted, CancellationToken cancellationToken)

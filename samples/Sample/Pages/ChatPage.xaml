@@ -10,10 +10,15 @@
     <Grid RowDefinitions="Auto,*">
         <!-- who, how they're connected, and call buttons you can see -->
         <Grid ColumnDefinitions="*,Auto" Padding="16,8" ColumnSpacing="8">
-            <Label Text="{Binding Conversation.Status}"
-                   FontSize="12"
-                   VerticalOptions="Center"
-                   TextColor="{AppThemeBinding Light={StaticResource Gray500}, Dark={StaticResource Gray400}}" />
+            <VerticalStackLayout VerticalOptions="Center">
+                <Label Text="{Binding Conversation.Status}"
+                       FontSize="12"
+                       TextColor="{AppThemeBinding Light={StaticResource Gray500}, Dark={StaticResource Gray400}}" />
+                <!-- latency (and Bluetooth signal) while visiting - empty until the first ping -->
+                <Label Text="{Binding Conversation.Link}"
+                       FontSize="11"
+                       TextColor="{AppThemeBinding Light={StaticResource Gray500}, Dark={StaticResource Gray400}}" />
+            </VerticalStackLayout>
             <HorizontalStackLayout Grid.Column="1" Spacing="8">
                 <Button Text="📞 Call" Command="{Binding CallCommand}" CommandParameter="{x:Boolean False}" Style="{StaticResource SecondaryButton}" />
                 <Button Text="📹 Video" Command="{Binding CallCommand}" CommandParameter="{x:Boolean True}" Style="{StaticResource SecondaryButton}" />

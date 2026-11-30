@@ -131,6 +131,7 @@ internal sealed class UniversalHubClient<TContract> : IUniversalHubClient<TContr
         this.transports = new(transports);
         this.options = options;
         this.logger = loggerFactory?.CreateLogger<UniversalHubClient<TContract>>();
+        this.client.LatencyInterval = options.LatencyInterval;
     }
 
 
@@ -387,6 +388,16 @@ internal sealed class UniversalHubClient<TContract> : IUniversalHubClient<TContr
     public bool CanOpenMediaChannel => this.inner.CanOpenMediaChannel;
 
     public Task<IHubMediaChannel> OpenMediaChannel(CancellationToken cancellationToken = default) => this.inner.OpenMediaChannel(cancellationToken);
+
+    public bool CanMeasureLatency => this.inner.CanMeasureLatency;
+    public TimeSpan? Latency => this.inner.Latency;
+    public event EventHandler<TimeSpan>? LatencyChanged
+    {
+        add => this.inner.LatencyChanged += value;
+        remove => this.inner.LatencyChanged -= value;
+    }
+    public Task<TimeSpan> MeasureLatency(CancellationToken cancellationToken = default) => this.inner.MeasureLatency(cancellationToken);
+    public Task<int?> ReadSignalStrength(CancellationToken cancellationToken = default) => this.inner.ReadSignalStrength(cancellationToken);
 
     public Task<HubFileTransferResult> UploadFile(string localFilePath, string? remoteFileName = null, IProgress<HubTransferProgress>? progress = null, CancellationToken cancellationToken = default)
         => this.inner.UploadFile(localFilePath, remoteFileName, progress, cancellationToken);

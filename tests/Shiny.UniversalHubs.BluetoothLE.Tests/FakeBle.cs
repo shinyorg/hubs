@@ -171,3 +171,160 @@ public class FailingConnectPeripheral(string uuid) : IPeripheral
     public IObservable<BleDescriptorResult> ReadDescriptor(string serviceUuid, string characteristicUuid, string descriptorUuid) => this.inner.ReadDescriptor(serviceUuid, characteristicUuid, descriptorUuid);
     public IObservable<BleDescriptorResult> WriteDescriptor(string serviceUuid, string characteristicUuid, string descriptorUuid, byte[] data) => this.inner.WriteDescriptor(serviceUuid, characteristicUuid, descriptorUuid, data);
 }
+
+
+/// <summary>
+/// A connectable peripheral wired to a <see cref="FakeHostingManager"/> - the client's view of that host. GATT reads,
+/// writes and notifications reach the host's characteristics as this central, and L2CAP channels its listeners, so the
+/// real BleClientTransport runs end to end against the real BleHostTransport: over the L2CAP link or GATT frames.
+/// </summary>
+public class FakeBlePeripheral : IPeripheral, ICanL2Cap
+{
+    readonly FakeHostingManager hosting;
+    readonly BehaviorSubject<ConnectionState> status = new(ConnectionState.Disconnected);
+    readonly List<FakeL2CapLink> links = new();
+    readonly FakeCentral central;
+
+    public FakeBlePeripheral(FakeHostingManager hosting, string uuid, string? name = null, int mtu = 182)
+    {
+        this.hosting = hosting;
+        this.Uuid = uuid;
+        this.Name = name;
+        this.Mtu = mtu;
+        this.central = new FakeCentral(uuid, mtu);
+    }
+
+    public string Uuid { get; }
+    public string? Name { get; }
+    public int Mtu { get; }
+    public ConnectionState Status => this.status.Value;
+
+    public int Connects { get; private set; }
+    public int Disconnects { get; private set; }
+    public int Rssi { get; set; } = -61;
+
+    /// <summary>When set, opening an L2CAP channel fails like a device without L2CAP</summary>
+    public bool FailL2Cap { get; set; }
+
+    public IReadOnlyList<FakeL2CapLink> Links
+    {
+        get
+        {
+            lock (this.links)
+                return this.links.ToList();
+        }
+    }
+
+
+    public void Connect(ConnectionConfig? config)
+    {
+        this.Connects++;
+        this.status.OnNext(ConnectionState.Connected);
+    }
+
+    public void CancelConnection()
+    {
+        if (this.Status == ConnectionState.Disconnected)
+            return;
+
+        this.Disconnects++;
+        this.Unsubscribe();
+        this.status.OnNext(ConnectionState.Disconnected);
+    }
+
+    /// <summary>
+    /// The radio link goes: L2CAP channels close and the host sees the central unsubscribe
+    /// </summary>
+    public void Drop()
+    {
+        foreach (var link in this.Links)
+            link.Close();
+
+        this.Unsubscribe();
+        this.status.OnNext(ConnectionState.Disconnected);
+    }
+
+    void Unsubscribe()
+    {
+        foreach (var ch in this.subscriptions.Keys.ToList())
+            _ = ch.Unsubscribe(this.central);
+        this.subscriptions.Clear();
+    }
+
+
+    public IObservable<ConnectionState> WhenStatusChanged() => this.status;
+    public IObservable<BleException> WhenConnectionFailed() => Observable.Never<BleException>();
+    public IObservable<Unit> WhenServicesChanged() => Observable.Never<Unit>();
+    public IObservable<int> ReadRssi() => Observable.Return(this.Rssi);
+
+    BleCharacteristicInfo Info(string serviceUuid, string characteristicUuid, bool notifying = false)
+        => new(new BleServiceInfo(serviceUuid), characteristicUuid, notifying, CharacteristicProperties.Read | CharacteristicProperties.Write | CharacteristicProperties.Notify);
+
+    FakeCharacteristic Require(string serviceUuid, string characteristicUuid)
+        => this.hosting.Find(serviceUuid, characteristicUuid) ?? throw new BleException($"No characteristic {characteristicUuid} in service {serviceUuid}");
+
+    public IObservable<BleCharacteristicInfo> GetCharacteristic(string serviceUuid, string characteristicUuid) => Observable.Defer(() =>
+    {
+        this.Require(serviceUuid, characteristicUuid);
+        return Observable.Return(this.Info(serviceUuid, characteristicUuid));
+    });
+
+    public IObservable<BleCharacteristicResult> ReadCharacteristic(string serviceUuid, string characteristicUuid) => Observable.FromAsync(async () =>
+    {
+        var data = await this.Require(serviceUuid, characteristicUuid).Read(this.central);
+        return new BleCharacteristicResult(this.Info(serviceUuid, characteristicUuid), BleCharacteristicEvent.Read, data);
+    });
+
+    public IObservable<BleCharacteristicResult> WriteCharacteristic(string serviceUuid, string characteristicUuid, byte[] data, bool withResponse = true) => Observable.FromAsync(async () =>
+    {
+        await this.Require(serviceUuid, characteristicUuid).Write(this.central, data);
+        return new BleCharacteristicResult(this.Info(serviceUuid, characteristicUuid), BleCharacteristicEvent.Write, data);
+    });
+
+
+    readonly System.Collections.Concurrent.ConcurrentDictionary<FakeCharacteristic, byte> subscriptions = new();
+    readonly Subject<BleCharacteristicInfo> subscriptionChanged = new();
+
+    public IObservable<BleCharacteristicResult> NotifyCharacteristic(string serviceUuid, string characteristicUuid, bool useIndicationsIfAvailable = true)
+        => Observable.Create<BleCharacteristicResult>(async ob =>
+        {
+            var ch = this.Require(serviceUuid, characteristicUuid);
+            var previous = ch.Notified;
+            ch.Notified = (id, frame) =>
+            {
+                if (id == this.Uuid)
+                    ob.OnNext(new BleCharacteristicResult(this.Info(serviceUuid, characteristicUuid, true), BleCharacteristicEvent.Notification, frame));
+                else
+                    previous?.Invoke(id, frame);
+            };
+            this.subscriptions[ch] = 0;
+            await ch.Subscribe(this.central);
+            this.subscriptionChanged.OnNext(this.Info(serviceUuid, characteristicUuid, true));
+            return () =>
+            {
+                if (this.subscriptions.TryRemove(ch, out _))
+                    _ = ch.Unsubscribe(this.central);
+            };
+        });
+
+    public IObservable<BleCharacteristicInfo> WhenCharacteristicSubscriptionChanged(string serviceUuid, string characteristicUuid) => this.subscriptionChanged;
+
+    public IObservable<L2CapChannel> OpenL2CapChannel(ushort psm, bool secure) => Observable.Defer(() =>
+    {
+        if (this.FailL2Cap)
+            return Observable.Throw<L2CapChannel>(new NotSupportedException("No L2CAP here"));
+
+        var link = this.hosting.ConnectL2Cap(psm, this.Uuid, secure);
+        lock (this.links)
+            this.links.Add(link);
+        return Observable.Return(link.Central);
+    });
+
+    public IObservable<BleServiceInfo> GetService(string serviceUuid) => throw new NotSupportedException();
+    public IObservable<IReadOnlyList<BleServiceInfo>> GetServices() => throw new NotSupportedException();
+    public IObservable<IReadOnlyList<BleCharacteristicInfo>> GetCharacteristics(string serviceUuid) => throw new NotSupportedException();
+    public IObservable<BleDescriptorInfo> GetDescriptor(string serviceUuid, string characteristicUuid, string descriptorUuid) => throw new NotSupportedException();
+    public IObservable<IReadOnlyList<BleDescriptorInfo>> GetDescriptors(string serviceUuid, string characteristicUuid) => throw new NotSupportedException();
+    public IObservable<BleDescriptorResult> ReadDescriptor(string serviceUuid, string characteristicUuid, string descriptorUuid) => throw new NotSupportedException();
+    public IObservable<BleDescriptorResult> WriteDescriptor(string serviceUuid, string characteristicUuid, string descriptorUuid, byte[] data) => throw new NotSupportedException();
+}

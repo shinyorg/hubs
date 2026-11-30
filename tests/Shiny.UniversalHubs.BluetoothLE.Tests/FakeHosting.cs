@@ -27,6 +27,14 @@ public class FakeHostingManager : IBleHostingManager
 
     public bool HasService(string uuid) => this.services.ContainsKey(uuid);
 
+    /// <summary>
+    /// A characteristic of one service - null when the service or characteristic isn't up
+    /// </summary>
+    public FakeCharacteristic? Find(string serviceUuid, string characteristicUuid)
+        => this.services.TryGetValue(serviceUuid, out var service)
+            ? service.Characteristics.OfType<FakeCharacteristic>().FirstOrDefault(x => x.Uuid.Equals(characteristicUuid, StringComparison.OrdinalIgnoreCase))
+            : null;
+
     public Task<AccessState> RequestAccess(bool advertise = true, bool connect = true) => Task.FromResult(AccessState.Available);
 
     public Task StartAdvertising(AdvertisementOptions? options = null)
@@ -152,7 +160,25 @@ public class FakeCharacteristic(string uuid) : IGattCharacteristic, IGattCharact
         return this;
     }
 
-    public IGattCharacteristicBuilder SetRead(Func<ReadRequest, Task<GattResult>> request, bool encrypted = false) => this;
+    Func<ReadRequest, Task<GattResult>>? onRead;
+
+    public IGattCharacteristicBuilder SetRead(Func<ReadRequest, Task<GattResult>> request, bool encrypted = false)
+    {
+        this.onRead = request;
+        return this;
+    }
+
+    /// <summary>
+    /// A central reads the characteristic
+    /// </summary>
+    public async Task<byte[]> Read(HostedPeripheral central)
+    {
+        if (this.onRead == null)
+            throw new InvalidOperationException($"{this.Uuid} isn't readable");
+
+        var result = await this.onRead(new ReadRequest(this, central, 0));
+        return result.Status == GattState.Success ? result.Data ?? [] : throw new InvalidOperationException($"GATT read failed: {result.Status}");
+    }
 
     public Task Notify(byte[] data, params HostedPeripheral[] centrals) => this.Notify(data, CancellationToken.None, centrals);
 

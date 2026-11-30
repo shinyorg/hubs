@@ -51,6 +51,13 @@ public static class DevFlowScenarioExtension
         ext.MapTool("status", "The current (or last) run, with every result so far", "GET", "/status",
             _ => Task.FromResult(Json(Get<ScenarioDriver>().Status, DeviceTestJsonContext.Default.ScenarioRunStatus)));
 
+        ext.MapTool("log", "This app's own log from line ?since=n on (0 for everything it still holds)", "GET", "/log",
+            req =>
+            {
+                var since = req.QueryParams.TryGetValue("since", out var value) && long.TryParse(value, out var n) ? n : 0;
+                return Task.FromResult(Json(Get<DeviceLogBuffer>().Since(since), DeviceTestJsonContext.Default.DeviceLog));
+            });
+
         ext.MapTool("cancel", "Cancel the current run", "POST", "/cancel",
             _ =>
             {

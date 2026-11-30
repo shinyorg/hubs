@@ -14,6 +14,7 @@ namespace Shiny.UniversalHubs.Tests;
 public class MediaChannelTests : IAsyncLifetime
 {
     const string TestChar = "6e400002-b5a3-f393-e0a9-e50e24dcca9e";
+    const string SecondChar = "6e400003-b5a3-f393-e0a9-e50e24dcca9e";
     const int MaxPacket = 64 * 1024;
 
     static MediaChannelTests() => Json.AddContext(TestJsonContext.Default);
@@ -32,7 +33,7 @@ public class MediaChannelTests : IAsyncLifetime
     public async ValueTask DisposeAsync() => await this.services.DisposeAsync();
 
 
-    async Task Start(bool media = true, bool secure = false, string? filesDirectory = null)
+    async Task Start(bool media = true, bool secure = false, string? filesDirectory = null, bool secondHub = false)
     {
         this.services = new ServiceCollection()
             .AddSingleton<HubLog>()
@@ -51,8 +52,11 @@ public class MediaChannelTests : IAsyncLifetime
                 {
                     o.ClientSweepInterval = TimeSpan.FromMinutes(5);
                     o.SecureMediaChannels = secure;
+                    // the GATT path's media and file channels - the L2CAP link's are in BleLinkTests
+                    o.L2CapLink = false;
                 })
                 .AddHub<TestHub>(TestChar, hub => hub.UseBluetoothLE(HubProtocolOptions.DefaultServiceUuid, TestChar))
+                .AddHubIf(secondHub, b => b.AddHub<SecondHub>(SecondChar, hub => hub.UseBluetoothLE(HubProtocolOptions.DefaultServiceUuid, SecondChar)))
             )
             .BuildServiceProvider();
 
@@ -67,11 +71,15 @@ public class MediaChannelTests : IAsyncLifetime
     }
 
 
-    async Task<HubProxy> Connect(string centralId)
+    Task<HubProxy> Connect(string centralId) => this.ConnectHub<ITestHub>(centralId, TestChar);
+
+
+    // sharedFiles: two hub clients on one BLE device share the device's file channel, as BleConnectionTracker does
+    async Task<HubProxy> ConnectHub<TContract>(string centralId, string characteristic, SharedFileChannel? sharedFiles = null) where TContract : class
     {
-        var client = HubProxyFactories.Create<ITestHub>(new HubClientServices(this.options, this.serializer), TestChar);
+        var client = HubProxyFactories.Create<TContract>(new HubClientServices(this.options, this.serializer), characteristic);
         var central = new FakeCentral(centralId);
-        var ch = this.hosting.Characteristic(TestChar);
+        var ch = this.hosting.Characteristic(characteristic);
         var previous = ch.Notified;
         ch.Notified = (id, frame) =>
         {
@@ -96,7 +104,8 @@ public class MediaChannelTests : IAsyncLifetime
                     list.Add(link);
                 }
                 return Task.FromResult(link.Central);
-            }
+            },
+            sharedFiles: sharedFiles
         );
         return client;
     }
@@ -128,6 +137,51 @@ public class MediaChannelTests : IAsyncLifetime
             await client.Disconnect();
             lock (this.links)
                 Assert.True(this.links["central-files"].Single().IsClosed);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+
+    // a central can't hold two L2CAP channels to one PSM on one device (CoreBluetooth: "L2CAP PSM already connected") -
+    // two hub clients on the same device take turns on the one file channel, one after the other or at once
+    [Fact]
+    public async Task HubClientsOnOneDeviceShareItsFileChannel()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "uh-ble-files", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            await this.Start(media: false, filesDirectory: dir, secondHub: true);
+            var shared = new SharedFileChannel();
+            var chat = await this.ConnectHub<ITestHub>("phone", TestChar, shared);
+            var game = await this.ConnectHub<ISecondHub>("phone", SecondChar, shared);
+
+            var source = Path.Combine(dir, "source.bin");
+            var bytes = new byte[20_000];
+            Random.Shared.NextBytes(bytes);
+            await File.WriteAllBytesAsync(source, bytes, TestContext.Current.CancellationToken);
+
+            await chat.UploadFile(source, "chat.bin", cancellationToken: TestContext.Current.CancellationToken);
+            await game.UploadFile(source, "game.bin", cancellationToken: TestContext.Current.CancellationToken);
+            await Task.WhenAll(
+                chat.DownloadFile("game.bin", Path.Combine(dir, "chat-got.bin"), cancellationToken: TestContext.Current.CancellationToken),
+                game.DownloadFile("chat.bin", Path.Combine(dir, "game-got.bin"), cancellationToken: TestContext.Current.CancellationToken)
+            );
+
+            Assert.Equal(bytes, await File.ReadAllBytesAsync(Path.Combine(dir, "chat-got.bin"), TestContext.Current.CancellationToken));
+            Assert.Equal(bytes, await File.ReadAllBytesAsync(Path.Combine(dir, "game-got.bin"), TestContext.Current.CancellationToken));
+            lock (this.links)
+                Assert.Single(this.links["phone"]);
+
+            // one hub client leaving doesn't close the channel the other still uses
+            await chat.Disconnect();
+            Assert.True(shared.IsOpen);
+            await game.DownloadFile("chat.bin", Path.Combine(dir, "again.bin"), cancellationToken: TestContext.Current.CancellationToken);
+            lock (this.links)
+                Assert.Single(this.links["phone"]);
         }
         finally
         {
@@ -454,4 +508,11 @@ public class MediaChannelTests : IAsyncLifetime
         Assert.False(client.CanOpenMediaChannel);
         await Assert.ThrowsAsync<HubDisconnectedException>(() => client.OpenMediaChannel());
     }
+}
+
+
+static class ServerBuilderTestExtensions
+{
+    public static UniversalServerBuilder AddHubIf(this UniversalServerBuilder builder, bool condition, Func<UniversalServerBuilder, UniversalServerBuilder> add)
+        => condition ? add(builder) : builder;
 }

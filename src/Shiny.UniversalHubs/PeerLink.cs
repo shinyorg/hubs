@@ -21,6 +21,13 @@ internal interface IPeerConnection : IDisposable
     /// Sends a file as a resource named <paramref name="name"/>, reporting the fraction sent
     /// </summary>
     Task SendFile(string path, string name, Action<double>? progress, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Waits while the connection holds more than a little that it hasn't sent yet. A producer that can outrun the link
+    /// (a hub stream) calls it before each message: without it a fast stream over Bluetooth queued seconds of items, and
+    /// after a cancel the next call's reply waited behind all of them. Completes at once on a link that doesn't queue.
+    /// </summary>
+    ValueTask WaitForRoom(CancellationToken cancellationToken);
 }
 
 
@@ -70,6 +77,7 @@ internal abstract class PeerConnectionBase : IPeerConnection
     public abstract void Send(byte[] message);
     public abstract Task SendFile(string path, string name, Action<double>? progress, CancellationToken cancellationToken);
     public abstract void Dispose();
+    public virtual ValueTask WaitForRoom(CancellationToken cancellationToken) => ValueTask.CompletedTask;
 
 
     public void Start(IPeerConnectionHandler handler)

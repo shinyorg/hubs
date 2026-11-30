@@ -102,6 +102,7 @@ public enum PeerMessageKind : byte
     Resume = 0x14,              // name = characteristic UUID, payload = PeerResume - a dropped client back on a new session; answered with a HandshakeReply
     FileRequest = 0x50,         // payload = PeerFileRequest
     MediaOpen = 0x60,
+    Ping = 0x15,                // a latency probe, empty; answered with a Pong of the same id - only to a host whose reply says Ping
 
     // host -> client
     HandshakeReply = 0x02,      // payload = PeerHandshakeReply
@@ -114,6 +115,7 @@ public enum PeerMessageKind : byte
     FileReply = 0x51,           // payload = PeerFileReply - id = the request's
     FileDone = 0x52,            // payload = PeerFileDone - id = the request's
     MediaOpened = 0x61,
+    Pong = 0x24,                // the answer to a Ping, empty
 
     // both ways
     Disconnect = 0x40,          // payload = HubHangUp. Host: the hub ended the session. Client: it is leaving.
@@ -136,7 +138,14 @@ internal sealed record PeerMessage(PeerMessageKind Kind, uint Id, string? Name, 
 /// <param name="MediaMaxPacketSize">The largest media packet, null when the host has no media channels</param>
 /// <param name="ResumeToken">Secret proof of this connection, sent back in a <see cref="PeerResume"/> after the session drops. Null when the host won't hold the client (it doesn't hold dropped clients, or the client didn't say it could resume). Absent from hosts older than peer-link resume.</param>
 /// <param name="ResumeWindowSeconds">How long the host holds a dropped client</param>
-public sealed record PeerHandshakeReply(bool Accepted, string? Reason, string? HostName, string? HostId, bool Files, int? MediaMaxPacketSize, string? ResumeToken = null, int? ResumeWindowSeconds = null);
+public sealed record PeerHandshakeReply(bool Accepted, string? Reason, string? HostName, string? HostId, bool Files, int? MediaMaxPacketSize, string? ResumeToken = null, int? ResumeWindowSeconds = null)
+{
+    /// <summary>
+    /// The host answers <see cref="PeerMessageKind.Ping"/> - an older host ignores it, so a client only pings a host that
+    /// says so
+    /// </summary>
+    public bool? Ping { get; init; }
+}
 
 /// <summary>
 /// A client whose session dropped, back on a new one (<see cref="PeerMessageKind.Resume"/>). Accepted, it carries on as the

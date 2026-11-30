@@ -54,6 +54,24 @@ public interface IHubConnectionTransport
     /// </summary>
     Task<IHubMediaChannel> OpenMediaChannel(CancellationToken cancellationToken)
         => throw new NotSupportedException("This transport can't open a media channel");
+
+    /// <summary>
+    /// Whether <see cref="Ping"/> can measure the round trip - the host said it answers pings in its handshake reply
+    /// </summary>
+    bool CanPing => false;
+
+    /// <summary>
+    /// One round trip to the host and back, answered by the host's core with no hub code. It travels with everything else
+    /// on the link, so it includes queueing behind pushes and calls - the latency an app sees.
+    /// </summary>
+    Task Ping(CancellationToken cancellationToken)
+        => throw new NotSupportedException("This transport can't measure latency");
+
+    /// <summary>
+    /// The received signal strength of the link to the host in dBm - null when the transport has no such number (only a
+    /// radio link the app can read, like Bluetooth, does)
+    /// </summary>
+    Task<int?> ReadSignalStrength(CancellationToken cancellationToken) => Task.FromResult<int?>(null);
 }
 
 

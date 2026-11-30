@@ -80,6 +80,24 @@ public partial class ChatService
             if (this.remote is { } conversation)
                 this.platform.InvokeOnMainThread(() => conversation.SetOffline(disconnect));
         };
+
+        // link quality while visiting: each ping, plus the Bluetooth signal when that's the link (null on the others)
+        client.LatencyChanged += async (_, latency) =>
+        {
+            if (this.remote is not { } conversation)
+                return;
+
+            int? rssi = null;
+            try
+            {
+                rssi = await client.ReadSignalStrength();
+            }
+            catch (Exception ex)
+            {
+                this.logger.LogDebug(ex, "Couldn't read the signal strength");
+            }
+            this.platform.InvokeOnMainThread(() => conversation.SetLink(latency, rssi));
+        };
     }
 
 
@@ -438,6 +456,7 @@ public partial class Conversation(string id, string name, bool isVisiting) : Obs
     [ObservableProperty] public partial string Name { get; set; } = name;
     [ObservableProperty] public partial bool IsOnline { get; set; }
     [ObservableProperty] public partial string Status { get; set; } = "";
+    [ObservableProperty] public partial string Link { get; set; } = "";
     [ObservableProperty] public partial string LastText { get; set; } = "";
     [ObservableProperty] public partial int Unread { get; set; }
 
@@ -465,9 +484,20 @@ public partial class Conversation(string id, string name, bool isVisiting) : Obs
     }
 
 
+    /// <summary>
+    /// The visitor's view of the link: "🔵 −62 dBm · 48 ms" over Bluetooth, "📶 12 ms" otherwise
+    /// </summary>
+    public void SetLink(TimeSpan latency, int? rssi)
+    {
+        var ms = $"{latency.TotalMilliseconds:0} ms";
+        this.Link = rssi is { } dbm ? $"🔵 {dbm} dBm · {ms}" : $"📶 {ms}";
+    }
+
+
     public void SetOffline(HubDisconnect disconnect)
     {
         this.ConnectionId = null;
+        this.Link = "";
         this.IsOnline = false;
         this.Status = disconnect.Reason switch
         {

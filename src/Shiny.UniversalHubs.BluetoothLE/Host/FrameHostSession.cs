@@ -219,6 +219,11 @@ internal sealed class FrameHostSession
                     await this.OnRename(link, message).ConfigureAwait(false);
                     break;
 
+                // answered straight away, with no hub code - the round trip is the link's latency
+                case FrameKind.Ping:
+                    await this.Send(link, FrameKind.Pong, message.MessageId, null, ReadOnlyMemory<byte>.Empty, this.lifetime.Token).ConfigureAwait(false);
+                    break;
+
                 default:
                     await this.SendError(link, message.MessageId, nameof(HubProtocolException), $"Unexpected message kind {message.Kind}").ConfigureAwait(false);
                     break;
@@ -309,7 +314,10 @@ internal sealed class FrameHostSession
             media ? this.MediaMaxPacketSize : 0,
             resume ? link.ResumeToken : null,
             resume ? (int)Math.Ceiling(window.TotalSeconds) : 0
-        );
+        )
+        {
+            Ping = rejection == null
+        };
     }
 
 

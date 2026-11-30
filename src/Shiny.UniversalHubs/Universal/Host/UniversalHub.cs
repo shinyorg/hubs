@@ -41,6 +41,11 @@ public sealed record HubConnection(string Id, IHubTransport? Transport, HubConne
     /// </summary>
     internal const string NearbyPrefix = "nb:";
 
+    /// <summary>
+    /// Prefixed to the session id to make the connection id of a client on the Bluetooth L2CAP link
+    /// </summary>
+    internal const string BleLinkPrefix = "bl:";
+
     public static HubConnection From(HubConnectedClient client) => new(client.Id, client.Channel?.Transport, client);
 
     public override string ToString() => $"{this.Client.Name ?? "(unnamed)"} [{this.Id}] over {this.Transport?.DisplayName ?? "an external channel"}";

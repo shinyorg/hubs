@@ -35,10 +35,89 @@ internal abstract class FrameLink
         => throw new NotSupportedException("L2CAP is not available on this device");
 
     /// <summary>
+    /// The link's received signal strength in dBm - null when it has none
+    /// </summary>
+    public virtual Task<int?> ReadSignalStrength(CancellationToken cancellationToken) => Task.FromResult<int?>(null);
+
+    /// <summary>
     /// The connection is over. <paramref name="disconnect"/> is false when the link is already gone.
     /// Called once.
     /// </summary>
     public virtual Task Close(bool disconnect) => Task.CompletedTask;
+
+
+    SharedFileChannel? files;
+
+    /// <summary>
+    /// The L2CAP channel file transfers to <paramref name="psm"/> go over. A link of its own keeps its own; a BLE link
+    /// shares one per device with every hub client on it (BleConnectionTracker) - a central can't hold two channels to
+    /// one PSM on one device.
+    /// </summary>
+    public virtual SharedFileChannel Files(ushort psm) => this.files ??= new();
+
+    /// <summary>
+    /// The connection is closing: a file channel only it uses closes with it. A shared one closes with the last user.
+    /// </summary>
+    public virtual void ReleaseFiles() => this.files?.Drop();
+}
+
+
+/// <summary>
+/// One L2CAP channel that file transfers take turns on - the host's file server takes request after request on a
+/// channel. Opened on first use and kept open; a transfer that fails drops it (its reader may be mid-body), and the next
+/// opens a new one.
+/// </summary>
+internal sealed class SharedFileChannel
+{
+    readonly SemaphoreSlim lane = new(1);
+    L2CapChannel? channel;
+
+
+    public async Task<T> Use<T>(
+        Func<CancellationToken, Task<L2CapChannel>> open,
+        Func<L2CapChannel, CancellationToken, Task<T>> transfer,
+        CancellationToken cancellationToken
+    )
+    {
+        await this.lane.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            this.channel ??= await open(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                return await transfer(this.channel, cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                this.Drop();
+                throw;
+            }
+        }
+        finally
+        {
+            this.lane.Release();
+        }
+    }
+
+
+    public bool IsOpen => Volatile.Read(ref this.channel) != null;
+
+
+    /// <summary>
+    /// Closes the channel - the link under it is gone, a transfer on it failed, or nobody uses it any more
+    /// </summary>
+    public void Drop()
+    {
+        var current = Interlocked.Exchange(ref this.channel, null);
+        try
+        {
+            current?.Dispose();
+        }
+        catch
+        {
+            // already closed under us
+        }
+    }
 }
 
 
@@ -163,51 +242,35 @@ internal sealed class FrameClientTransport : IHubConnectionTransport
     }
 
 
-    // One file channel per connection, kept open and reused: the host's file server takes request after request on a
-    // channel, and CoreBluetooth hasn't finished closing a channel when the next transfer opens the PSM again ("L2CAP PSM
-    // already connected"). Transfers take turns on it; one that fails drops it, since its reader may be mid-body.
-    readonly SemaphoreSlim fileLane = new(1);
-    L2CapChannel? fileChannel;
-
-    async Task<T> OnFileChannel<T>(Func<L2CapChannel, CancellationToken, Task<T>> transfer, CancellationToken cancellationToken)
+    // File transfers go over the link's file channel, kept open and reused - shared with every other hub client on the
+    // same BLE device: CoreBluetooth refuses a second channel to a PSM that is still connected ("L2CAP PSM already
+    // connected"), and a central has only the one link to a device anyway.
+    Task<T> OnFileChannel<T>(Func<L2CapChannel, CancellationToken, Task<T>> transfer, CancellationToken cancellationToken)
     {
         var ack = this.AssertFiles();
-        await this.fileLane.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            this.fileChannel ??= await this.link.OpenL2Cap(ack.FileTransferPsm, ack.FileTransferSecure, cancellationToken).ConfigureAwait(false);
-            try
-            {
-                return await transfer(this.fileChannel, cancellationToken).ConfigureAwait(false);
-            }
-            catch
-            {
-                this.DropFileChannel();
-                throw;
-            }
-        }
-        finally
-        {
-            this.fileLane.Release();
-        }
+        return this.link
+            .Files(ack.FileTransferPsm)
+            .Use(ct => this.link.OpenL2Cap(ack.FileTransferPsm, ack.FileTransferSecure, ct), transfer, cancellationToken);
     }
 
 
+    // the link a file channel was on is gone - for every hub client sharing it
     void DropFileChannel()
     {
-        var channel = Interlocked.Exchange(ref this.fileChannel, null);
-        try
-        {
-            channel?.Dispose();
-        }
-        catch (Exception ex)
-        {
-            this.logger?.LogDebug(ex, "File channel did not close cleanly");
-        }
+        if (this.ack is { FileTransferPsm: > 0 } ack)
+            this.link.Files(ack.FileTransferPsm).Drop();
     }
 
 
     public bool CanOpenMediaChannel => this.ack is { MediaChannelPsm: > 0, MediaToken: not null } && this.link.CanOpenL2Cap;
+
+    public bool CanPing => this.ack is { Ping: true } && !this.resuming;
+
+    public Task Ping(CancellationToken cancellationToken) => this.CanPing
+        ? this.protocol.Ping(cancellationToken)
+        : throw new NotSupportedException("The host does not answer pings");
+
+    public Task<int?> ReadSignalStrength(CancellationToken cancellationToken) => this.link.ReadSignalStrength(cancellationToken);
 
 
     public async Task<IHubMediaChannel> OpenMediaChannel(CancellationToken cancellationToken)
@@ -382,7 +445,7 @@ internal sealed class FrameClientTransport : IHubConnectionTransport
 
     async Task CloseLink(bool disconnect)
     {
-        this.DropFileChannel();
+        this.link.ReleaseFiles();
         try
         {
             await this.link.Close(disconnect).ConfigureAwait(false);
@@ -535,6 +598,14 @@ internal sealed class BleFrameLink(
     public override Task<L2CapChannel> OpenL2Cap(ushort psm, bool secure, CancellationToken cancellationToken)
         => peripheral.OpenL2CapChannelAsync(psm, secure, cancellationToken);
 
+    // a radio read - only when the app asks for it
+    public override async Task<int?> ReadSignalStrength(CancellationToken cancellationToken)
+        => await peripheral.ReadRssi().Take(1).ToTask(cancellationToken).ConfigureAwait(false);
+
+    // one per device and PSM, for every hub client on the device - closed when the last of them releases the connection
+    public override SharedFileChannel Files(ushort psm) => connections.Files(peripheral.Uuid, psm);
+    public override void ReleaseFiles() { }
+
 
     public override async Task Close(bool disconnect)
     {
@@ -584,9 +655,18 @@ internal sealed class DelegateFrameLink(
     Func<byte[], CancellationToken, Task> write,
     int mtu,
     Func<ushort, bool, CancellationToken, Task<L2CapChannel>>? openL2Cap,
-    Func<CancellationToken, Task<int>>? relink
+    Func<CancellationToken, Task<int>>? relink,
+    SharedFileChannel? sharedFiles = null
 ) : FrameLink
 {
+    // a test handing two links one channel stands in for two hub clients on one BLE device
+    public override SharedFileChannel Files(ushort psm) => sharedFiles ?? base.Files(psm);
+    public override void ReleaseFiles()
+    {
+        if (sharedFiles == null)
+            base.ReleaseFiles();
+    }
+
     bool opened;
 
     public override bool CanReopen => relink != null;

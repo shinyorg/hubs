@@ -44,6 +44,11 @@ public static class ScenarioCatalog
         new("Media.Echo", Short, MediaEcho),
         new("Media.AlongsideFileTransfer", Long, MediaAlongsideFile),
 
+        new("TwoHubs.FilesOnOneDevice", Long, TwoHubsFiles),
+
+        new("Link.Latency", Short, Latency),
+        new("Link.SignalStrength", Short, SignalStrength),
+
         new("Disconnect.ClientLeaves", Short, ClientLeaves),
         new("Disconnect.HostKicks", Short, HostKicks)
     ];
@@ -215,7 +220,7 @@ public static class ScenarioCatalog
         await ScenarioFiles.WriteRandom(local, size);
         var expected = await ScenarioFiles.Describe(local);
 
-        var progress = new ProgressLog();
+        var progress = new ProgressLog(c, "uploading");
         var timer = Stopwatch.StartNew();
         var result = await c.Client.UploadFile(local, name, progress, c.CancellationToken);
         c.Metric("bytesPerSecond", size / Math.Max(timer.Elapsed.TotalSeconds, 0.001));
@@ -240,7 +245,7 @@ public static class ScenarioCatalog
         var created = await c.Hub.CreateFile(name, size);
         var local = c.WorkFile(name);
 
-        var progress = new ProgressLog();
+        var progress = new ProgressLog(c, "downloading");
         var timer = Stopwatch.StartNew();
         var result = await c.Client.DownloadFile(name, local, progress, c.CancellationToken);
         c.Metric("bytesPerSecond", size / Math.Max(timer.Elapsed.TotalSeconds, 0.001));
@@ -308,6 +313,94 @@ public static class ScenarioCatalog
     }
 
 
+    // ---- two hubs on one device ----
+
+    // two hub clients in one app on the same host: over Bluetooth they share the device's one connection and its file
+    // channel (a central can't hold two channels to one PSM) - one after the other, at once, and after one leaves
+    static async Task TwoHubsFiles(ScenarioContext c)
+    {
+        if (c.SideClient == null)
+        {
+            c.Write("no side hub client in this run - nothing to share");
+            return;
+        }
+
+        await c.Connected();
+        await c.SideConnected();
+        Check(await c.SideClient.Hub.Ping() == "pong", "the side hub didn't answer");
+
+        var size = 64 * 1024;
+        var local = c.WorkFile($"two-{Guid.NewGuid():N}.bin");
+        await ScenarioFiles.WriteRandom(local, size);
+        var expected = await ScenarioFiles.Describe(local);
+
+        async Task Send(IHubConnection client, string name)
+        {
+            await client.UploadFile(local, name, null, c.CancellationToken);
+            var held = await c.Hub.DescribeFile(name);
+            Check(held.Sha256 == expected.Sha256, $"{name} arrived different");
+        }
+
+        // one after the other, then both at once
+        await Send(c.Client, $"main-{Guid.NewGuid():N}.bin");
+        await Send(c.SideClient, $"side-{Guid.NewGuid():N}.bin");
+        await Task.WhenAll(Send(c.Client, $"main-{Guid.NewGuid():N}.bin"), Send(c.SideClient, $"side-{Guid.NewGuid():N}.bin"));
+
+        // one hub client leaving leaves the other's transfers working
+        await c.SideClient.Disconnect();
+        await Send(c.Client, $"after-{Guid.NewGuid():N}.bin");
+        File.Delete(local);
+    }
+
+
+    // ---- link quality ----
+
+    // every first-party transport answers pings - the round trip and LatencyChanged, as a metric for the matrix
+    static async Task Latency(ScenarioContext c)
+    {
+        await c.Connected();
+        Check(c.Client.CanMeasureLatency, $"{c.Transport.Name} doesn't measure latency");
+
+        var raised = 0;
+        void OnChanged(object? sender, TimeSpan _) => Interlocked.Increment(ref raised);
+        c.Client.LatencyChanged += OnChanged;
+        try
+        {
+            var samples = new List<double>();
+            for (var i = 0; i < 5; i++)
+                samples.Add((await c.Client.MeasureLatency(c.CancellationToken)).TotalMilliseconds);
+
+            Check(raised == 5, $"LatencyChanged was raised {raised} times for 5 pings");
+            Check(c.Client.Latency is { } latest && latest > TimeSpan.Zero, "Latency wasn't kept");
+            Check(samples.All(x => x > 0), "a round trip of no time");
+            samples.Sort();
+            c.Metric("latencyMedianMs", samples[2]);
+            c.Metric("latencyMaxMs", samples[^1]);
+        }
+        finally
+        {
+            c.Client.LatencyChanged -= OnChanged;
+        }
+    }
+
+
+    // a number only over Bluetooth - the radio link the app can read; null everywhere else
+    static async Task SignalStrength(ScenarioContext c)
+    {
+        await c.Connected();
+        var rssi = await c.Client.ReadSignalStrength(c.CancellationToken);
+        if (c.Transport.Name.Contains("Ble", StringComparison.Ordinal))
+        {
+            Check(rssi is < 20 and > -128, $"Bluetooth signal strength {rssi?.ToString() ?? "null"} isn't a dBm reading");
+            c.Metric("rssiDbm", rssi!.Value);
+        }
+        else
+        {
+            Check(rssi == null, $"{c.Transport.Name} reported a signal strength ({rssi}) it has no way to read");
+        }
+    }
+
+
     // ---- disconnects ----
 
     static async Task ClientLeaves(ScenarioContext c)
@@ -358,9 +451,30 @@ public static class ScenarioCatalog
     }
 
 
-    sealed class ProgressLog : IProgress<HubTransferProgress>
+    /// <summary>
+    /// Keeps the last fraction for the checks, and reports each new whole percent as the scenario's step
+    /// </summary>
+    sealed class ProgressLog(ScenarioContext context, string verb) : IProgress<HubTransferProgress>
     {
+        int reported = -1;
+
         public double? Last { get; private set; }
-        public void Report(HubTransferProgress value) => this.Last = value.Fraction;
+
+        public void Report(HubTransferProgress value)
+        {
+            this.Last = value.Fraction;
+            var percent = (int)Math.Floor((value.Fraction ?? 0) * 100);
+            if (Interlocked.Exchange(ref this.reported, percent) != percent)
+                context.Report(Describe(verb, percent, value));
+        }
+
+        static string Describe(string verb, int percent, HubTransferProgress value)
+        {
+            var size = value.BytesToTransfer is { } total ? $" of {Megabytes(total)}" : "";
+            var rate = value.BytesPerSecond > 0 ? $", {value.BytesPerSecond / 1024.0:0} KB/s" : "";
+            return $"{verb} {percent}% ({Megabytes(value.BytesTransferred)}{size}{rate})";
+        }
+
+        static string Megabytes(long bytes) => $"{bytes / (1024.0 * 1024.0):0.0} MB";
     }
 }

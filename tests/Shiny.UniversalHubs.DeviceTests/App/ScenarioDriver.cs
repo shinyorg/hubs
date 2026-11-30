@@ -9,6 +9,7 @@ namespace Shiny.UniversalHubs.DeviceTests;
 /// </summary>
 public sealed class ScenarioDriver(
     IUniversalHubClient<IScenarioHub> client,
+    IUniversalHubClient<IScenarioSideHub> sideClient,
     UniversalServerOptions server,
     DeviceTestState state,
     ILogger<ScenarioDriver> logger
@@ -75,12 +76,14 @@ public sealed class ScenarioDriver(
 
             // two scenarios in a row that couldn't even reach the host: the rest can't either - fail them now instead of
             // letting each wait out its timeout
+            // over Bluetooth a host the scanner names wrongly is asked who it is - once per device for the run
+            var hostIds = new ScenarioHostIds(x => x.Endpoint<BleHubEndpoint>()?.Id);
             var unreachable = 0;
             string? why = null;
             foreach (var scenario in scenarios)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                this.Update(s => s with { Current = scenario.Name });
+                this.Update(s => s with { Current = scenario.Name, Step = null, CurrentStarted = DateTimeOffset.UtcNow });
 
                 ScenarioRunResult wire;
                 if (unreachable >= 2)
@@ -89,7 +92,8 @@ public sealed class ScenarioDriver(
                 }
                 else
                 {
-                    var context = new ScenarioContext(client, transport, target, $"uht-{DeviceTestPlatform.Name}", work, server.HostId, patience);
+                    var context = new ScenarioContext(client, transport, target, $"uht-{DeviceTestPlatform.Name}", work, server.HostId, patience, sideClient: sideClient, hostIds: hostIds);
+                    context.StepChanged += step => this.Update(s => s with { Step = step });
                     var result = await ScenarioRunner.RunOne(context, scenario, cancellationToken).ConfigureAwait(false);
                     logger.LogInformation("{Scenario}: {Outcome} {Message}", result.Name, result.Outcome, result.Message);
 
@@ -114,6 +118,8 @@ public sealed class ScenarioDriver(
             {
                 if (client.Status != HubClientStatus.Disconnected)
                     await client.Disconnect().ConfigureAwait(false);
+                if (sideClient.Status != HubClientStatus.Disconnected)
+                    await sideClient.Disconnect().ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -123,7 +129,7 @@ public sealed class ScenarioDriver(
             if (Directory.Exists(work))
                 Directory.Delete(work, true);
 
-            this.Update(s => s with { Running = false, Current = null });
+            this.Update(s => s with { Running = false, Current = null, Step = null, CurrentStarted = null });
         }
     }
 

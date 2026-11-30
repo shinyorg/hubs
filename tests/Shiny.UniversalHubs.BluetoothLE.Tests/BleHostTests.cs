@@ -99,7 +99,7 @@ public class BleHostTests : IAsyncLifetime
         Assert.True(this.host.RunningTransports.Count > 0);
         Assert.True(this.testHub.IsRunning);
         Assert.True(this.secondHub.IsRunning);
-        Assert.Contains($"add-service:{ServiceA}:2", this.hosting.Log);
+        Assert.Contains($"add-service:{ServiceA}:3", this.hosting.Log);   // the hubs' characteristics and the L2CAP link record
         Assert.Equal([ServiceA], this.hosting.AdvertisedServices);
         Assert.Equal("Host", this.hosting.AdvertisedName);
 

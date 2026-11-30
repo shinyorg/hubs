@@ -75,13 +75,27 @@ public sealed record ScenarioRunResult(
 );
 
 
+/// <param name="Current">The scenario running now</param>
+/// <param name="Step">What it is doing ("connecting", "uploading 37%"), when it has said</param>
+/// <param name="CurrentStarted">When it started - for an elapsed time while a long one runs</param>
 public sealed record ScenarioRunStatus(
     string? RunId,
     bool Running,
     int Total,
     string? Current,
-    List<ScenarioRunResult> Results
+    List<ScenarioRunResult> Results,
+    string? Step = null,
+    DateTimeOffset? CurrentStarted = null
 );
+
+
+/// <summary>
+/// A slice of an app's own log (/log?since=n)
+/// </summary>
+/// <param name="Next">The sequence number to ask from next time</param>
+/// <param name="Lines">The lines from the requested one on</param>
+/// <param name="Dropped">Lines the app no longer held when asked - the reader fell behind its buffer</param>
+public sealed record DeviceLog(long Next, List<string> Lines, long Dropped);
 
 
 [JsonSourceGenerationOptions(
@@ -93,4 +107,5 @@ public sealed record ScenarioRunStatus(
 [JsonSerializable(typeof(ScenarioRunStarted))]
 [JsonSerializable(typeof(ScenarioRunStatus))]
 [JsonSerializable(typeof(List<string>))]
+[JsonSerializable(typeof(DeviceLog))]
 public partial class DeviceTestJsonContext : JsonSerializerContext;

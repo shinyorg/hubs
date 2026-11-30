@@ -41,7 +41,7 @@ public class RegistrationTests
         Assert.True(hosting.HasService(Custom));
         Assert.Equal([Custom], hosting.AdvertisedServices);
         Assert.Equal("Host", hosting.AdvertisedName);
-        Assert.Contains($"add-service:{Custom}:2", hosting.Log);
+        Assert.Contains($"add-service:{Custom}:3", hosting.Log);   // the hubs' characteristics and the L2CAP link record
     }
 
 
