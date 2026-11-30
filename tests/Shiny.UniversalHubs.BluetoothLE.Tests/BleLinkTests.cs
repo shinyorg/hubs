@@ -362,11 +362,13 @@ public class BleLinkTests : IAsyncLifetime
         var chat = await this.Connect<ITestHub>(TestChar, TestChar);
         var game = await this.Connect<ISecondHub>(SecondChar, SecondChar);
         HubDisconnect? why = null;
-        chat.Disconnected += (_, x) => why = x;
+        chat.Disconnected += (_, x) => Volatile.Write(ref why, x);
 
         await this.services.GetRequiredService<IUniversalHubHost>().StopHub<TestHub>();
-        await WaitFor(() => chat.Status == HubClientStatus.Disconnected);
+        // the client turns Disconnected, then raises Disconnected once torn down - wait for the event, not the status
+        await WaitFor(() => Volatile.Read(ref why) != null);
 
+        Assert.Equal(HubClientStatus.Disconnected, chat.Status);
         Assert.Equal(HubDisconnectReason.ServerShutdown, why?.Reason);
         Assert.Equal("pong", await ((ISecondHub)game).Ping());
     }
