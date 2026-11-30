@@ -9,6 +9,17 @@ public interface IHubClients<T>
     T Group(string groupName);
     T Groups(params IEnumerable<string> groupNames);
     T GroupExcept(string groupName, params IEnumerable<string> excludedConnectionIds);
+
+    /// <summary>
+    /// Every connection of a user (<see cref="HubConnectedClient.UserId"/>), on every transport - user ids are compared
+    /// case-sensitively
+    /// </summary>
+    T User(string userId);
+
+    /// <summary>
+    /// Every connection of any of these users
+    /// </summary>
+    T Users(params IEnumerable<string> userIds);
 }
 
 
@@ -52,6 +63,26 @@ public readonly struct HubPush<TContract> where TContract : class
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     public Task Send(string eventName, HubArgumentWriter arguments, CancellationToken cancellationToken = default)
         => this.target.Send(eventName, arguments.ToArray(), cancellationToken);
+
+    /// <summary>
+    /// Calls a client handler and returns its answer - used by the generated client call extensions
+    /// </summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public async Task<T> Call<T>(string name, HubArgumentWriter arguments, CancellationToken cancellationToken = default)
+    {
+        var answer = await this.target.Call(name, arguments.ToArray(), cancellationToken).ConfigureAwait(false);
+        return this.serializer.Deserialize<T>(answer.Span);
+    }
+
+    internal Task<ReadOnlyMemory<byte>> CallSerialized(string name, HubArgumentWriter arguments, CancellationToken cancellationToken)
+        => this.target.Call(name, arguments.ToArray(), cancellationToken);
+
+    /// <summary>
+    /// Calls a client handler that returns Task and waits for it to finish - used by the generated client call extensions
+    /// </summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public Task Call(string name, HubArgumentWriter arguments, CancellationToken cancellationToken = default)
+        => this.target.Call(name, arguments.ToArray(), cancellationToken);
 }
 
 
@@ -59,6 +90,9 @@ internal sealed class PushTarget(HubRuntime runtime, Func<IEnumerable<HostPeer>>
 {
     public Task Send(string eventName, byte[] payload, CancellationToken cancellationToken)
         => runtime.Push(eventName, payload, recipients(), cancellationToken);
+
+    public Task<ReadOnlyMemory<byte>> Call(string name, byte[] payload, CancellationToken cancellationToken)
+        => runtime.CallClient(name, payload, recipients(), cancellationToken);
 }
 
 
@@ -95,6 +129,19 @@ internal class HubClients<T>(HubRuntime runtime, Func<PushTarget, T> factory) : 
     {
         var excluded = ToSet(excludedConnectionIds);
         return this.Create(() => runtime.PeersInGroups([groupName]).Where(x => !excluded.Contains(x.Id)));
+    }
+
+    public T User(string userId)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(userId);
+        return this.Users(userId);
+    }
+
+    public T Users(params IEnumerable<string> userIds)
+    {
+        ArgumentNullException.ThrowIfNull(userIds);
+        var users = new HashSet<string>(userIds, StringComparer.Ordinal);
+        return this.Create(() => runtime.PeersOfUsers(users));
     }
 
     protected static HashSet<string> ToSet(IEnumerable<string> ids) => new(ids, StringComparer.OrdinalIgnoreCase);

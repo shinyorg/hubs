@@ -36,6 +36,12 @@ internal interface IPeerHostTransport
     /// </summary>
     object CreatePeer(IPeerConnection connection);
 
+    /// <summary>
+    /// A feature of the session's peer that isn't the peer object itself (eg. the HTTP request's ClaimsPrincipal) - null
+    /// when the transport has no such thing
+    /// </summary>
+    object? GetFeature(object peer, Type type) => null;
+
     void Remove(PeerHostSession session);
 
     /// <summary>
@@ -54,6 +60,7 @@ internal sealed class PeerHostSession(IPeerHostTransport transport, IPeerConnect
     readonly ConcurrentDictionary<uint, CancellationTokenSource> calls = new();
     readonly ConcurrentDictionary<uint, PendingUpload> uploads = new();
     readonly CancellationTokenSource lifetime = new();
+    readonly PendingClientCalls clientCalls = new();
     PeerMediaChannel? media;
     HubDisconnect? ending;
     int handshaking;
@@ -134,6 +141,14 @@ internal sealed class PeerHostSession(IPeerHostTransport transport, IPeerConnect
                 this.OpenMedia(message);
                 break;
 
+            case PeerMessageKind.ClientCallResult:
+                this.clientCalls.Complete(message.Id, message.Payload);
+                break;
+
+            case PeerMessageKind.ClientCallError:
+                this.clientCalls.Fail(message.Id, this.ReadClientError(message));
+                break;
+
             case PeerMessageKind.MediaPacket:
                 Volatile.Read(ref this.media)?.Deliver(message.Payload);
                 break;
@@ -162,6 +177,20 @@ internal sealed class PeerHostSession(IPeerHostTransport transport, IPeerConnect
         {
             this.Logger?.LogDebug(ex, "Unreadable disconnect from {Peer}", connection.RemoteName);
             return null;
+        }
+    }
+
+
+    Exception ReadClientError(PeerMessage message)
+    {
+        try
+        {
+            var error = message.Read(PeerJsonContext.Default.PeerError);
+            return new HubRemoteException(error.Type, error.Message);
+        }
+        catch (Exception ex)
+        {
+            return new HubProtocolException($"Unreadable client call error: {ex.Message}");
         }
     }
 
@@ -210,6 +239,7 @@ internal sealed class PeerHostSession(IPeerHostTransport transport, IPeerConnect
             TryCancel(call);
         Interlocked.Exchange(ref this.media, null)?.Closed();
         this.uploads.Clear();
+        this.clientCalls.Close(new HubDisconnectedException("The client's link closed before it answered"));
 
         // the hub forgets clients it disconnected itself - this only matters when the client left or the link dropped.
         // A connected client's peer is forgotten once the hub has run OnDisconnectedAsync (HubBinding).
@@ -230,7 +260,7 @@ internal sealed class PeerHostSession(IPeerHostTransport transport, IPeerConnect
 
     internal IPeerHostTransport PeerTransport => transport;
 
-    public object? GetFeature(Type type) => this.peer is { } p && type.IsInstanceOfType(p) ? p : null;
+    public object? GetFeature(Type type) => this.peer is { } p ? (type.IsInstanceOfType(p) ? p : transport.GetFeature(p, type)) : null;
     object? peer;
 
     public Task Push(string eventName, byte[] arguments, CancellationToken cancellationToken)
@@ -259,6 +289,38 @@ internal sealed class PeerHostSession(IPeerHostTransport transport, IPeerConnect
         // the client hangs up when it reads that - this is for one that doesn't
         _ = Task.Delay(TimeSpan.FromSeconds(2)).ContinueWith(_ => this.Close(), TaskScheduler.Default);
         return Task.CompletedTask;
+    }
+
+
+    public Task<Task<ReadOnlyMemory<byte>>> Call(string name, byte[] arguments, CancellationToken cancellationToken)
+    {
+        var (id, answer) = this.clientCalls.Start(
+            id => this.TrySend(PeerProtocol.Encode(PeerMessageKind.ClientCallCancel, id, null, [])),
+            cancellationToken
+        );
+        try
+        {
+            this.Send(PeerMessageKind.ClientCall, id, name, arguments);
+        }
+        catch (Exception ex)
+        {
+            this.clientCalls.Abandon(id);
+            throw new HubDisconnectedException($"Could not send {name} to the client: {ex.Message}");
+        }
+        return Task.FromResult(answer);
+    }
+
+
+    void TrySend(byte[] message)
+    {
+        try
+        {
+            this.Send(message);
+        }
+        catch (Exception ex)
+        {
+            this.Logger?.LogDebug(ex, "Could not send to {Peer}", connection.RemoteName);
+        }
     }
 
 
@@ -305,7 +367,10 @@ internal sealed class PeerHostSession(IPeerHostTransport transport, IPeerConnect
             {
                 rejection = await hub.Endpoint.Connect(
                     this.ConnectionId,
-                    new HandshakeInfo(FrameCodec.ProtocolVersion, handshake.Name, handshake.AppVersion, handshake.Properties, Serializer: handshake.Serializer),
+                    new HandshakeInfo(FrameCodec.ProtocolVersion, handshake.Name, handshake.AppVersion, handshake.Properties, Serializer: handshake.Serializer)
+                    {
+                        ClientCalls = handshake.ClientCalls
+                    },
                     this,
                     this.lifetime.Token
                 ).ConfigureAwait(false);

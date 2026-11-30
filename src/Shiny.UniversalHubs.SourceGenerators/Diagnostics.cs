@@ -35,6 +35,14 @@ static class Diagnostics
         "SUH009", "Hub contract member name collides with the generated proxy", "{0}", Category, DiagnosticSeverity.Error, true);
 
 
+    public static readonly DiagnosticDescriptor UnsupportedClientCall = new(
+        "SUH010", "Unsupported client call", "{0}", Category, DiagnosticSeverity.Error, true);
+
+
+    public static readonly DiagnosticDescriptor ContractTypeNotExported = new(
+        "SUH011", "Type left out of the exported contract", "{0}", Category, DiagnosticSeverity.Warning, true);
+
+
     public static DiagnosticDescriptor ById(string id) => id switch
     {
         "SUH001" => HubMethodMismatch,
@@ -45,6 +53,8 @@ static class Diagnostics
         "SUH007" => UnsupportedContractMember,
         "SUH008" => GenericContract,
         "SUH009" => ReservedMemberName,
+        "SUH010" => UnsupportedClientCall,
+        "SUH011" => ContractTypeNotExported,
         _ => UnsupportedParameter
     };
 }

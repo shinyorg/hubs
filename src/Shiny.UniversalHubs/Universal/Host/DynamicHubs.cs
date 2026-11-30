@@ -188,6 +188,11 @@ public interface IDynamicHub
     /// Ends a client's session, telling it why
     /// </summary>
     Task Disconnect(string connectionId, string? reason = null);
+
+    /// <summary>
+    /// Ends every connection of a user (<see cref="HubConnectedClient.UserId"/>) - returns how many
+    /// </summary>
+    Task<int> DisconnectUser(string userId, string? reason = null);
 }
 
 
@@ -213,6 +218,23 @@ public readonly struct DynamicHubPush
             writer.WriteSerialized(argument.Span);
 
         return this.push.Send(eventName, writer, cancellationToken);
+    }
+
+    /// <summary>
+    /// Calls <paramref name="name"/> on the one client this push reaches (Client(id), or a user with one connection) and
+    /// returns its serialized answer - empty for none. The client answers with its <c>IDynamicHubCalls.CallHandler</c>,
+    /// or a compiled proxy's matching delegate property.
+    /// </summary>
+    public async Task<ReadOnlyMemory<byte>> Call(string name, IReadOnlyList<ReadOnlyMemory<byte>> arguments, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentNullException.ThrowIfNull(arguments);
+
+        var writer = this.push.CreateArguments();
+        foreach (var argument in arguments)
+            writer.WriteSerialized(argument.Span);
+
+        return await this.push.CallSerialized(name, writer, cancellationToken).ConfigureAwait(false);
     }
 }
 
@@ -378,6 +400,12 @@ internal sealed class DynamicHub(DynamicHubDefinition definition, HubEntry entry
     public Task Disconnect(string connectionId, string? reason = null)
         => entry.Runtime.Disconnect(connectionId, new HubDisconnect(HubDisconnectReason.ServerDisconnect, reason));
 
+    public Task<int> DisconnectUser(string userId, string? reason = null)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(userId);
+        return entry.Runtime.DisconnectUser(userId, new HubDisconnect(HubDisconnectReason.ServerDisconnect, reason));
+    }
+
 
     sealed class PushClients(IHubClients<HubPush<IHubHandler>> inner) : IHubClients<DynamicHubPush>
     {
@@ -388,5 +416,7 @@ internal sealed class DynamicHub(DynamicHubDefinition definition, HubEntry entry
         public DynamicHubPush Group(string groupName) => new(inner.Group(groupName));
         public DynamicHubPush Groups(params IEnumerable<string> groupNames) => new(inner.Groups(groupNames));
         public DynamicHubPush GroupExcept(string groupName, params IEnumerable<string> excludedConnectionIds) => new(inner.GroupExcept(groupName, excludedConnectionIds));
+        public DynamicHubPush User(string userId) => new(inner.User(userId));
+        public DynamicHubPush Users(params IEnumerable<string> userIds) => new(inner.Users(userIds));
     }
 }

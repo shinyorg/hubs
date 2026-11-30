@@ -29,6 +29,20 @@ sealed record EventModel(
     EquatableArray<string> ArgumentNames
 ) : IEquatable<EventModel>;
 
+/// <summary>
+/// A host to client call with a result: a get/set delegate property on the contract (eg. Func&lt;string, Task&lt;bool&gt;&gt;)
+/// that the client assigns and the host calls
+/// </summary>
+sealed record ClientCallModel(
+    string Name,
+    string DelegateType,
+    ReturnKind ReturnKind,     // Task or TaskOfT
+    string? ResultType,
+    EquatableArray<string> ArgumentTypes,
+    EquatableArray<string> ArgumentNames,
+    bool HasCancellationToken  // the delegate's last parameter is a CancellationToken
+) : IEquatable<ClientCallModel>;
+
 sealed record ContractModel(
     string FullName,          // global::Ns.IGameHub
     string? Namespace,
@@ -40,6 +54,7 @@ sealed record ContractModel(
     bool HasReferencedPushExtensions, // an external contract whose own assembly already ships its public push extensions
     EquatableArray<MethodModel> Methods,
     EquatableArray<EventModel> Events,
+    EquatableArray<ClientCallModel> ClientCalls,
     EquatableArray<DiagnosticInfo> Diagnostics
 ) : IEquatable<ContractModel>;
 

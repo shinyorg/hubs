@@ -149,7 +149,7 @@ internal sealed class FrameClientTransport : IHubConnectionTransport
         this.events = events;
         this.logger = logger;
 
-        this.protocol = new HubClientProtocol(options, link.Write, logger);
+        this.protocol = new HubClientProtocol(options, link.Write, logger) { ClientCall = events.Call };
         this.protocol.Pushed += message =>
         {
             if (message.Kind == FrameKind.HostRenamed)

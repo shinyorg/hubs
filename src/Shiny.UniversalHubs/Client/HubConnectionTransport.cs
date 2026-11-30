@@ -106,4 +106,13 @@ public interface IHubConnectionTransportEvents
     /// The transport is back on the same connection after <see cref="Reconnecting"/>
     /// </summary>
     void Reconnected() { }
+
+    /// <summary>
+    /// The host called a client handler (a contract delegate property). Returns the serialized answer - null for a handler
+    /// returning Task - for the transport to send back; a failed or missing handler throws, and the transport relays the
+    /// exception's type and message. Calls run concurrently with each other and with pushes. Cancel
+    /// <paramref name="cancellationToken"/> when the host stops waiting or the link goes.
+    /// </summary>
+    Task<byte[]?> Call(string name, ReadOnlyMemory<byte> arguments, CancellationToken cancellationToken)
+        => throw new NotSupportedException("This client doesn't answer client calls");
 }

@@ -33,8 +33,11 @@ exists on its own: its hubs, generator, files and media channels are the core he
   `BleClientTransport` / `FrameClientTransport` (scanning, GATT link), `Link/BleLink.cs` (the L2CAP link: one L2CAP channel
   per device, a logical channel per hub connection, each a `WebSocketPeerConnection` carrying the peer-link session),
   `BleUuid` / `BleAdvertisement` (short UUIDs, the 31-byte budget), the platform `#if` registrations.
-- `src/Shiny.UniversalHubs.Http` (`PlatformTargetFrameworks`): `HttpHostTransport` (WebSocket route, mDNS),
-  `HttpClientTransport` (both over the core's `WebSocketPeerConnection`).
+- `src/Shiny.UniversalHubs.Http` (`PlatformTargetFrameworks`): `HttpHostTransport` / `HttpClientTransport` (a WebSocket
+  per hub connection) and `HttpSseHostTransport` / `HttpSseClientTransport` (no WebSockets: Server-Sent Events down,
+  POSTs up), all over the core's `WebSocketPeerConnection`. `HttpHubServer` is what the two host transports share (the
+  HttpServer's routes and lifetime, one mDNS advertisement per service type), `HttpHubDialer` what the clients share.
+  The WebSocket client falls back to SSE with `FallbackToServerSentEvents`. This replaces the HttpServer Switchboard.
 - `src/Shiny.UniversalHubs.Multipeer`: Multipeer, host and client. Everything but `Platforms/Apple/AppleMultipeerLink.cs`
   is plain .NET behind `IMultipeerLink`.
 - `src/Shiny.UniversalHubs.Nearby`: Nearby. `NearbyLink` (channels, framing, files) is plain .NET behind `INearbyRadio`;
@@ -100,15 +103,17 @@ exists on its own: its hubs, generator, files and media channels are the core he
     `BleLinkProtocol.Version`: a client only uses a link record of its version, and the host refuses an `Open` of
     another with `Close`.
   - Additive handshake flags (`HandshakeAck.Ping`, `PeerHandshakeReply.Ping`) say what an older host can't do; a client
-    never sends what the host didn't announce.
-  - HTTP: `UniversalHubProtocol.Version` - the WebSocket route and the mDNS TXT keys.
+    never sends what the host didn't announce. The other way round, `HandshakeInfo.ClientCalls` / `HubHandshake.ClientCalls`
+    say the client answers client calls; the host never calls a client that didn't.
+  - HTTP: `UniversalHubProtocol.Version` - the WebSocket and SSE routes and the mDNS TXT keys (`sse` lists the SSE hubs).
   - Serializers: `IHubSerializer.Name` travels in the handshake; a mismatch is refused.
 - **Transport-free cores.** `HubRuntime` (host) and `HubClientProtocol` / `HubProxy.ConnectExternal` (client) don't know
   about any transport. Keep logic in the cores, testable without hardware.
 - **Disconnect is cooperative** (iOS peripherals can't drop a central). Host-side disconnects send a `Disconnect` frame
   over BLE and a `Disconnect` message over the peer link (HTTP, Multipeer, Nearby).
 - **Ordering:** whole messages per peer under a lock; client pushes raised one at a time in order; a client is
-  registered and `OnConnectedAsync` has run before the handshake reply; `Context.Abort()` takes effect after the reply.
+  registered and `OnConnectedAsync` has run before the handshake reply; `Context.Abort()` takes effect after the reply;
+  a client call goes out under the peer's send lock, after the pushes made before it, and is never replayed on resume.
 - **Code style:** no `continue` (filter with `Where`, or nest), no `goto`, no object construction inside an `if`
   condition.
 

@@ -13,6 +13,8 @@ public enum FrameKind : byte
     Rename = 0x14,
     Resume = 0x15,          // a dropped client back on a new link, payload = ResumeInfo; answered with a HandshakeAck
     Ping = 0x16,            // a latency probe, empty; answered with a Pong of the same id - only to a host whose HandshakeAck says Ping
+    ClientCallResult = 0x17,// the answer to a ClientCall, id = the call's, payload = the result (empty for Task)
+    ClientCallError = 0x18, // the client's handler failed, id = the call's, payload = RemoteError
     // Disconnect (0x40) is also sent client -> host when the client leaves
 
     // host -> client
@@ -23,6 +25,8 @@ public enum FrameKind : byte
     Error = 0x24,
     Push = 0x30,
     HostRenamed = 0x31,
+    ClientCall = 0x32,      // the host calls a client handler, name = the call, payload = arguments - only to a client whose handshake says ClientCalls
+    ClientCallCancel = 0x33,// the host stopped waiting for a ClientCall, id = the call's
     Pong = 0x25,            // the answer to a Ping, empty
     Disconnect = 0x40
 }

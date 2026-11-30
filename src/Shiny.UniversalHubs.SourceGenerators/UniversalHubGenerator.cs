@@ -31,6 +31,20 @@ public sealed class UniversalHubGenerator : IIncrementalGenerator
             static (ctx, _) => ModelBuilder.BuildContract((INamedTypeSymbol)ctx.TargetSymbol, true)
         );
 
+        // [ExportHubContract] - the contract as one self-contained file, behind a guard the build target strips
+        var exports = context.SyntaxProvider.ForAttributeWithMetadataName(
+            ContractExporter.AttributeName,
+            static (node, _) => node is InterfaceDeclarationSyntax,
+            static (ctx, _) => ContractExporter.Export((INamedTypeSymbol)ctx.TargetSymbol, ctx.Attributes[0], ctx.SemanticModel.Compilation)
+        );
+        context.RegisterSourceOutput(exports, static (spc, export) =>
+        {
+            foreach (var d in export.Diagnostics)
+                spc.ReportDiagnostic(d.ToDiagnostic());
+
+            spc.AddSource(export.HintName, export.Source);
+        });
+
         var hubs = context.SyntaxProvider.CreateSyntaxProvider(
             static (node, _) => node is ClassDeclarationSyntax { BaseList: not null },
             static (ctx, _) => ctx.SemanticModel.GetDeclaredSymbol((ClassDeclarationSyntax)ctx.Node) is INamedTypeSymbol symbol

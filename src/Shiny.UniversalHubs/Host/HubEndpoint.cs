@@ -36,6 +36,16 @@ public interface IHubPeerChannel
     /// Nearby peer. <c>HubConnection.Get&lt;T&gt;()</c> asks the client's current channel.
     /// </summary>
     object? GetFeature(Type type) => null;
+
+    /// <summary>
+    /// Calls a client handler (a contract delegate property). The outer task completes once the call is on its way - the
+    /// hub sends it in order with pushes - and the inner one with the client's serialized answer (empty for Task). A
+    /// failed handler comes back as <see cref="HubRemoteException"/>; when <paramref name="cancellationToken"/> fires
+    /// first, tell the client to stop and cancel the inner task; when the link goes, fail it with
+    /// <see cref="HubDisconnectedException"/>.
+    /// </summary>
+    Task<Task<ReadOnlyMemory<byte>>> Call(string name, byte[] arguments, CancellationToken cancellationToken)
+        => throw new NotSupportedException("This transport can't call clients");
 }
 
 

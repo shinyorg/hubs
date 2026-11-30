@@ -494,7 +494,9 @@ internal sealed class UniversalHubHost : IUniversalHubHost
         {
             HostName = this.options.LocalName,
             ResumeWindow = this.options.ResumeWindow,
-            ResumeBufferSize = this.options.ResumeBufferSize
+            ResumeBufferSize = this.options.ResumeBufferSize,
+            GetUserId = this.options.GetUserId,
+            ClientCallTimeout = this.options.ClientCallTimeout
         };
         runtime.ClientDisconnected += (_, e) =>
         {

@@ -29,9 +29,23 @@ public static partial class UniversalHubProtocol
     public const string TxtHubs = "hubs";
 
     /// <summary>
+    /// The hubs served without WebSockets (Server-Sent Events down, POSTs up), comma separated - beside <see cref="TxtHubs"/>,
+    /// which lists the WebSocket ones. Additive: hosts older than it don't send it, clients older than it ignore it.
+    /// </summary>
+    public const string TxtSse = "sse";
+
+    /// <summary>
     /// Where a hub's WebSocket is
     /// </summary>
     public static string HubPath(string basePath, string hubName) => $"{TrimBase(basePath)}/{hubName}";
+
+    /// <summary>
+    /// Where a hub's event stream is, for clients without WebSockets: <c>GET</c> opens it (<c>text/event-stream</c>) - its
+    /// first event, <c>line</c>, carries the line id, and every later event's data is one peer-link frame in base64 -
+    /// and <c>POST {SsePath}/{line id}</c> carries the client's frames, each as a big-endian u32 length and the frame,
+    /// answered 204. <c>DELETE {SsePath}/{line id}</c> hangs up.
+    /// </summary>
+    public static string SsePath(string basePath, string hubName) => $"{HubPath(basePath, hubName)}/sse";
 
     /// <summary>
     /// Throws unless <paramref name="serviceType"/> is an mDNS service type like <c>_myapp._tcp</c>
@@ -69,7 +83,13 @@ public sealed record HubHandshake(
     Dictionary<string, string>? Properties,
     bool Resumable = false,
     string? Serializer = null
-);
+)
+{
+    /// <summary>
+    /// The client answers <see cref="PeerMessageKind.ClientCall"/> - absent from older clients, which the host never calls
+    /// </summary>
+    public bool ClientCalls { get; init; }
+}
 
 
 /// <summary>

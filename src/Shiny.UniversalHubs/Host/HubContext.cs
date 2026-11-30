@@ -45,6 +45,11 @@ public interface IHubContext<THub> where THub : class
     Task Disconnect(string connectionId, string? reason = null);
 
     /// <summary>
+    /// Ends every connection of a user (<see cref="HubConnectedClient.UserId"/>), on every transport - returns how many
+    /// </summary>
+    Task<int> DisconnectUser(string userId, string? reason = null);
+
+    /// <summary>
     /// A connected client opened its media channel (<see cref="UniversalServerOptions.EnableMediaChannels"/>), over any
     /// transport. The channel closes when the client disconnects or the hub stops.
     /// </summary>
@@ -106,6 +111,12 @@ internal sealed class HubContext<THub>(Func<HubRuntime> getRuntime, UniversalHub
 
     public Task Disconnect(string connectionId, string? reason = null)
         => this.Runtime.Disconnect(connectionId, new HubDisconnect(HubDisconnectReason.ServerDisconnect, reason));
+
+    public Task<int> DisconnectUser(string userId, string? reason = null)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(userId);
+        return this.Runtime.DisconnectUser(userId, new HubDisconnect(HubDisconnectReason.ServerDisconnect, reason));
+    }
 
     public event EventHandler<HubMediaChannelEventArgs>? MediaChannelOpened
     {

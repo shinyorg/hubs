@@ -443,7 +443,7 @@ public class UniversalHubTests : IAsyncLifetime
     {
         var host = HttpHubHost.FromUrl(new Uri("https://abc.a.pinggy.link/ignored?x=1"), "game/");
 
-        Assert.Equal([typeof(HttpClientTransport)], host.Transports);
+        Assert.Equal([typeof(HttpClientTransport), typeof(HttpSseClientTransport)], host.Transports);
         Assert.Equal("abc.a.pinggy.link", host.Name);
         Assert.Equal(new Uri("https://abc.a.pinggy.link/game"), host.Endpoint<HttpHubEndpoint>()!.Server.BaseAddress);
         Assert.Throws<ArgumentException>(() => HttpHubHost.FromUrl(new Uri("ftp://example.com")));
@@ -475,7 +475,8 @@ public class UniversalHubTests : IAsyncLifetime
         var client = services.GetRequiredService<IUniversalHubClient<ITestHub>>();
         var host = HttpHubHost.FromUrl(new Uri("http://localhost")).With(typeof(Alpha), new FakeEndpoint("alpha"), client.Transports.Select(x => x.GetType()).ToList());
 
-        Assert.Equal([typeof(HttpClientTransport), typeof(Alpha)], host.Transports);
+        // the event stream is there too, for a client that has it - this one doesn't
+        Assert.Equal([typeof(HttpClientTransport), typeof(Alpha), typeof(HttpSseClientTransport)], host.Transports);
         await client.Connect(host, new HubConnectOptions("Alice").Prefer<Alpha>(), TestContext.Current.CancellationToken);
 
         Assert.Equal(["Alpha"], attempts);

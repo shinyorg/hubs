@@ -20,6 +20,7 @@ static class ModelBuilder
         var diagnostics = new List<DiagnosticInfo>();
         var methods = new List<MethodModel>();
         var events = new List<EventModel>();
+        var clientCalls = new List<ClientCallModel>();
         var location = iface.Locations.FirstOrDefault();
 
         var members = new[] { iface }.Concat(iface.AllInterfaces).SelectMany(x => x.GetMembers()).ToList();
@@ -35,12 +36,9 @@ static class ModelBuilder
 
         foreach (var property in members.OfType<IPropertySymbol>().Where(x => !x.IsStatic))
         {
-            var kind = property.IsIndexer ? "an indexer" : "a property";
-            diagnostics.Add(DiagnosticInfo.Create(
-                Diagnostics.UnsupportedContractMember,
-                property.Locations.FirstOrDefault() ?? location,
-                $"'{iface.Name}.{property.Name}' is {kind} - hub contracts can only declare methods and Action events"
-            ));
+            var model = BuildClientCall(property, iface, diagnostics);
+            if (model != null)
+                clientCalls.Add(model);
         }
 
         foreach (var method in members.OfType<IMethodSymbol>().Where(x => x.MethodKind == MethodKind.Ordinary && !x.IsStatic))
@@ -69,6 +67,9 @@ static class ModelBuilder
         foreach (var group in events.GroupBy(x => x.Name).Where(x => x.Count() > 1))
             diagnostics.Add(DiagnosticInfo.Create(Diagnostics.UnsupportedEvent, location, $"'{iface.Name}.{group.Key}' is declared more than once"));
 
+        foreach (var group in clientCalls.GroupBy(x => x.Name).Where(x => x.Count() > 1))
+            diagnostics.Add(DiagnosticInfo.Create(Diagnostics.UnsupportedClientCall, location, $"'{iface.Name}.{group.Key}' is declared more than once"));
+
         var baseName = iface.Name.Length > 1 && iface.Name[0] == 'I' && char.IsUpper(iface.Name[1])
             ? iface.Name.Substring(1)
             : iface.Name;
@@ -79,7 +80,7 @@ static class ModelBuilder
 
         // members the generated proxy declares or calls - a contract member with one of these names breaks the proxy
         var reserved = new[] { proxyName }.Concat(ReservedProxyMembers).ToList();
-        foreach (var name in methods.Select(x => x.Name).Concat(events.Select(x => x.Name)).Distinct().Where(x => reserved.Contains(x)))
+        foreach (var name in methods.Select(x => x.Name).Concat(events.Select(x => x.Name)).Concat(clientCalls.Select(x => x.Name)).Distinct().Where(x => reserved.Contains(x)))
         {
             diagnostics.Add(DiagnosticInfo.Create(
                 Diagnostics.ReservedMemberName,
@@ -97,6 +98,15 @@ static class ModelBuilder
             ));
         }
 
+        foreach (var name in clientCalls.Select(x => x.Name).Distinct().Where(x => methods.Any(m => m.Name == x) || events.Any(e => e.Name == x)))
+        {
+            diagnostics.Add(DiagnosticInfo.Create(
+                Diagnostics.ReservedMemberName,
+                location,
+                $"'{iface.Name}.{name}' is declared as a client call and as a method or event - each hub member name must be unique"
+            ));
+        }
+
         var ns = iface.ContainingNamespace.IsGlobalNamespace ? null : iface.ContainingNamespace.ToDisplayString();
         var pushExtensions = isLocal ? null : iface.ContainingAssembly?.GetTypeByMetadataName((ns == null ? "" : ns + ".") + pushExtensionsName);
 
@@ -111,7 +121,99 @@ static class ModelBuilder
             pushExtensions?.DeclaredAccessibility == Accessibility.Public,
             methods.ToArray(),
             events.ToArray(),
+            clientCalls.ToArray(),
             diagnostics.ToArray()
+        );
+    }
+
+
+    /// <summary>
+    /// A get/set property of a delegate type returning Task or Task&lt;T&gt; - the host calls it, the client answers
+    /// </summary>
+    static ClientCallModel? BuildClientCall(IPropertySymbol property, INamedTypeSymbol iface, List<DiagnosticInfo> diagnostics)
+    {
+        var location = property.Locations.FirstOrDefault() ?? iface.Locations.FirstOrDefault();
+        var signature = $"{iface.Name}.{property.Name}";
+        const string Rule = "a client call is a get/set property of a delegate type returning Task or Task<T> (eg. Func<string, Task<bool>>), with an optional trailing CancellationToken";
+
+        if (property.IsIndexer)
+        {
+            diagnostics.Add(DiagnosticInfo.Create(Diagnostics.UnsupportedContractMember, location, $"'{signature}' is an indexer - hub contracts can declare methods, Action events and client calls"));
+            return null;
+        }
+
+        var invoke = (property.Type as INamedTypeSymbol)?.DelegateInvokeMethod;
+        if (invoke == null)
+        {
+            diagnostics.Add(DiagnosticInfo.Create(
+                Diagnostics.UnsupportedContractMember,
+                location,
+                $"'{signature}' is a {property.Type.ToDisplayString()} property - hub contracts can declare methods, Action events and client calls ({Rule})"
+            ));
+            return null;
+        }
+
+        if (property.GetMethod == null || property.SetMethod == null || property.SetMethod.IsInitOnly)
+        {
+            diagnostics.Add(DiagnosticInfo.Create(Diagnostics.UnsupportedClientCall, location, $"'{signature}' needs a getter and a setter - {Rule}"));
+            return null;
+        }
+
+        var returnType = invoke.ReturnType as INamedTypeSymbol;
+        var original = returnType?.OriginalDefinition.ToDisplayString();
+        ReturnKind kind;
+        string? resultType = null;
+        if (original == "System.Threading.Tasks.Task")
+        {
+            kind = ReturnKind.Task;
+        }
+        else if (original == "System.Threading.Tasks.Task<TResult>")
+        {
+            kind = ReturnKind.TaskOfT;
+            resultType = returnType!.TypeArguments[0].ToDisplayString(TypeFormat);
+        }
+        else
+        {
+            diagnostics.Add(DiagnosticInfo.Create(Diagnostics.UnsupportedClientCall, location, $"'{signature}' returns {invoke.ReturnType.ToDisplayString()} - {Rule}"));
+            return null;
+        }
+
+        var parameters = invoke.Parameters;
+        var hasToken = parameters.Length > 0 && IsCancellationToken(parameters[parameters.Length - 1].Type);
+        var wire = hasToken ? parameters.Take(parameters.Length - 1).ToList() : parameters.ToList();
+        var bad = wire.FirstOrDefault(x => x.RefKind != RefKind.None || IsCancellationToken(x.Type) || x.Type.TypeKind is TypeKind.Pointer or TypeKind.FunctionPointer);
+        if (bad != null)
+        {
+            diagnostics.Add(DiagnosticInfo.Create(
+                Diagnostics.UnsupportedClientCall,
+                location,
+                $"'{signature}' parameter '{bad.Name}' can't be sent - parameters are passed by value, and only the last may be a CancellationToken"
+            ));
+            return null;
+        }
+        if (wire.Count > 255)
+        {
+            diagnostics.Add(DiagnosticInfo.Create(Diagnostics.UnsupportedClientCall, location, $"'{signature}' has more than 255 parameters"));
+            return null;
+        }
+
+        var names = new List<string>();
+        for (var i = 0; i < wire.Count; i++)
+        {
+            var name = wire[i].Name;
+            if (name.Length == 0 || names.Contains(name) || name is "push" or "cancellationToken")
+                name = "arg" + (i + 1);
+            names.Add(EscapeIdentifier(name));
+        }
+
+        return new ClientCallModel(
+            property.Name,
+            property.Type.ToDisplayString(TypeFormat),
+            kind,
+            resultType,
+            wire.Select(x => x.Type.ToDisplayString(TypeFormat)).ToArray(),
+            names.ToArray(),
+            hasToken
         );
     }
 
@@ -340,7 +442,7 @@ static class ModelBuilder
 
 
     // declared by the generated proxy (Hub, OnPush, RegisterHubProxy) or called on HubProxy by its generated members
-    static readonly string[] ReservedProxyMembers = ["Hub", "OnPush", "RegisterHubProxy", "CreateArguments", "InvokeCore", "InvokeVoidCore", "StreamCore", "OnUnknownPush"];
+    static readonly string[] ReservedProxyMembers = ["Hub", "OnPush", "RegisterHubProxy", "CreateArguments", "InvokeCore", "InvokeVoidCore", "StreamCore", "OnUnknownPush", "OnClientCall", "SerializeClientResult", "MissingClientHandler", "UnknownClientCall"];
 
 
     static bool IsGeneric(INamedTypeSymbol type)

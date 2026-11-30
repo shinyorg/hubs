@@ -43,13 +43,13 @@ public static class DeviceTestSetup
             // Bring it back with per-cell isolation (the host advertising only the transport under test) - see the plan.
             // .Nearby(ScenarioConstants.NearbyServiceId)
             .AddHub<ScenarioHub>(ScenarioConstants.HubName, hub => hub
-                .UseHttp(ScenarioConstants.MdnsServiceType)
+                .UseHttp(ScenarioConstants.MdnsServiceType, serverSentEvents: true)
                 .UseMultipeer()
                 // .UseNearby()   // off - see the server above
                 .UseBluetoothLE(ScenarioConstants.ServiceUuid, ScenarioConstants.CharacteristicUuid))
             // a second hub on the same Bluetooth service: two hub clients on one device share its connection and L2CAP channels
             .AddHub<ScenarioSideHub>(ScenarioConstants.SideHubName, hub => hub
-                .UseHttp(ScenarioConstants.MdnsServiceType)
+                .UseHttp(ScenarioConstants.MdnsServiceType, serverSentEvents: true)
                 .UseMultipeer()
                 .UseBluetoothLE(ScenarioConstants.ServiceUuid, ScenarioConstants.SideCharacteristicUuid))
         );
@@ -58,6 +58,7 @@ public static class DeviceTestSetup
         builder.Services.AddUniversalHubClient<IScenarioHub>(ScenarioConstants.HubName, o =>
         {
             o.UseHttp(ScenarioConstants.MdnsServiceType)
+                .UseHttpSse(ScenarioConstants.MdnsServiceType)
                 .UseMultipeer(ScenarioConstants.MultipeerServiceType)
                 // .UseNearby(ScenarioConstants.NearbyServiceId)   // off - see the server above
                 .UseBluetoothLE(ScenarioConstants.ServiceUuid, ScenarioConstants.CharacteristicUuid);
@@ -67,6 +68,7 @@ public static class DeviceTestSetup
         builder.Services.AddUniversalHubClient<IScenarioSideHub>(ScenarioConstants.SideHubName, o =>
         {
             o.UseHttp(ScenarioConstants.MdnsServiceType)
+                .UseHttpSse(ScenarioConstants.MdnsServiceType)
                 .UseMultipeer(ScenarioConstants.MultipeerServiceType)
                 .UseBluetoothLE(ScenarioConstants.ServiceUuid, ScenarioConstants.SideCharacteristicUuid);
             o.AutomaticReconnect = false;

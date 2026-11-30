@@ -5,7 +5,7 @@ namespace Shiny.UniversalHubs;
 /// <summary>
 /// A client connected to a hub, over any transport
 /// </summary>
-/// <param name="Id">The connection id - the central's id over BLE, <c>ws:{id}</c> over HTTP, <c>mc:{id}</c> over Multipeer, <c>nb:{id}</c> over Nearby</param>
+/// <param name="Id">The connection id - the central's id over BLE, <c>ws:{id}</c> over HTTP, <c>sse:{id}</c> over HTTP without WebSockets, <c>mc:{id}</c> over Multipeer, <c>nb:{id}</c> over Nearby</param>
 /// <param name="Transport">
 /// The transport the client is connected through right now (<c>connection.Transport is BleHostTransport</c>) - null for a
 /// client connected through a channel outside the universal host
@@ -21,6 +21,11 @@ public sealed record HubConnection(string Id, IHubTransport? Transport, HubConne
     public IDictionary<string, object> Properties => this.Client.Items;
 
     /// <summary>
+    /// The user this connection belongs to (<see cref="HubConnectedClient.UserId"/>), null when it has none
+    /// </summary>
+    public string? UserId => this.Client.UserId;
+
+    /// <summary>
     /// What the transport knows about the client's link, by type - eg. the BLE central (connection.Peripheral()), the HTTP
     /// request (connection.HttpContext()), the Multipeer or Nearby peer. Null when the transport has no such thing.
     /// </summary>
@@ -30,6 +35,11 @@ public sealed record HubConnection(string Id, IHubTransport? Transport, HubConne
     /// Prefixed to the session id to make an HTTP connection id
     /// </summary>
     internal const string HttpPrefix = "ws:";
+
+    /// <summary>
+    /// Prefixed to the line id to make the connection id of an HTTP client without a WebSocket (Server-Sent Events + POST)
+    /// </summary>
+    internal const string HttpSsePrefix = "sse:";
 
     /// <summary>
     /// Prefixed to the session id to make a Multipeer connection id

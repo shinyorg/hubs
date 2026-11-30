@@ -27,6 +27,8 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
     readonly ConcurrentDictionary<uint, Channel<PeerMessage>> streams = new();
     readonly ConcurrentDictionary<uint, TaskCompletionSource<PeerMessage>> fileDone = new();
     readonly ConcurrentDictionary<uint, PendingDownload> downloads = new();
+    // the host's calls this client is answering, by the host's id
+    readonly ConcurrentDictionary<uint, CancellationTokenSource> hostCalls = new();
     PeerMediaChannel? media;
     HubDisconnect? hostDisconnect;
     IPeerConnection connection = null!;
@@ -95,7 +97,10 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
             this.characteristicUuid,
             id => PeerProtocol.Encode(
                 PeerMessageKind.Handshake, id, this.characteristicUuid,
-                new HubHandshake(PeerProtocol.Version, info.Name, info.AppVersion, info.Properties, info.Resumable && this.reopen != null, info.Serializer),
+                new HubHandshake(PeerProtocol.Version, info.Name, info.AppVersion, info.Properties, info.Resumable && this.reopen != null, info.Serializer)
+                {
+                    ClientCalls = info.ClientCalls
+                },
                 PeerJsonContext.Default.HubHandshake
             ),
             cancellationToken
@@ -439,6 +444,15 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
                 Interlocked.Exchange(ref this.media, null)?.Closed();
                 break;
 
+            case PeerMessageKind.ClientCall:
+                _ = this.AnswerHost(message);
+                break;
+
+            case PeerMessageKind.ClientCallCancel:
+                if (this.hostCalls.TryRemove(message.Id, out var call))
+                    CancelQuietly(call);
+                break;
+
             default:
                 // HandshakeReply, Completion, FileReply, MediaOpened, Pong
                 if (this.replies.TryRemove(message.Id, out var reply))
@@ -526,8 +540,63 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
         && this.resumeWindowSeconds > 0;
 
 
+    /// <summary>
+    /// Runs the host's call through the proxy's handler and sends the answer - or the failure - back on whichever session
+    /// is current by then
+    /// </summary>
+    async Task AnswerHost(PeerMessage message)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(this.lifetime.Token);
+        this.hostCalls[message.Id] = cts;
+        try
+        {
+            var result = await this.events.Call(message.Name ?? String.Empty, message.Payload, cts.Token).ConfigureAwait(false);
+            if (this.hostCalls.TryRemove(message.Id, out _))
+                this.TrySend(PeerProtocol.Encode(PeerMessageKind.ClientCallResult, message.Id, null, result ?? []));
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            // the host stopped waiting, or the link went - nobody wants the answer
+        }
+        catch (Exception ex)
+        {
+            if (this.hostCalls.TryRemove(message.Id, out _))
+            {
+                this.TrySend(PeerProtocol.Encode(
+                    PeerMessageKind.ClientCallError, message.Id, null,
+                    new PeerError(HubRemoteException.TypeOf(ex), ex.Message),
+                    PeerJsonContext.Default.PeerError
+                ));
+            }
+        }
+        finally
+        {
+            this.hostCalls.TryRemove(message.Id, out _);
+        }
+    }
+
+
+    static void CancelQuietly(CancellationTokenSource cts)
+    {
+        try
+        {
+            cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+
     void FailPending(Exception gone)
     {
+        // the host failed its calls to us when the session went - their answers have nowhere to go
+        foreach (var call in this.hostCalls)
+        {
+            if (this.hostCalls.TryRemove(call))
+                CancelQuietly(call.Value);
+        }
+
         foreach (var reply in this.replies.Values)
             reply.TrySetException(gone);
         foreach (var stream in this.streams.Values)

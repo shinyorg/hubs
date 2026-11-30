@@ -33,6 +33,7 @@ public static class ScenarioCatalog
         new("Calls.Stream", Short, Stream),
         new("Calls.StreamCancel", Short, StreamCancel),
         new("Calls.Rename", Short, Rename),
+        new("Calls.ClientCall", Short, ClientCall),
 
         new("Files.Upload10KB", Short, c => Upload(c, 10 * 1024)),
         new("Files.Upload1MB", Long, c => Upload(c, 1024 * 1024)),
@@ -160,6 +161,48 @@ public static class ScenarioCatalog
         finally
         {
             c.Hub.Numbered -= OnNumbered;
+        }
+    }
+
+
+    static async Task ClientCall(ScenarioContext c)
+    {
+        await c.Connected();
+        const int pushes = 20;
+        var received = new List<int>();
+        void OnNumbered(int i)
+        {
+            lock (received)
+                received.Add(i);
+        }
+
+        c.Hub.Numbered += OnNumbered;
+        try
+        {
+            // the question arrives after the pushes the host made before it
+            var pushesSeen = -1;
+            c.Hub.Question = q =>
+            {
+                lock (received)
+                    pushesSeen = received.Count;
+                return Task.FromResult("re:" + q);
+            };
+            var timer = Stopwatch.StartNew();
+            var answer = await c.Hub.AskMe("hello", pushes);
+            c.Metric("clientCallMs", timer.Elapsed.TotalMilliseconds);
+            Check(answer == "re:hello", $"the host got '{answer}' back");
+            Check(pushesSeen == pushes, $"the question overtook pushes: the client had {pushesSeen} of {pushes}");
+
+            // a handler that fails reaches the host as an error, and the connection carries on
+            c.Hub.Question = _ => throw new InvalidOperationException("not telling");
+            var failed = await c.Hub.AskMe("again", 0);
+            Check(failed.StartsWith("failed:", StringComparison.Ordinal) && failed.Contains("not telling", StringComparison.Ordinal), $"the handler's failure came back as '{failed}'");
+            Check(await c.Hub.Echo("still here") == "still here", "the connection didn't survive a failed client call");
+        }
+        finally
+        {
+            c.Hub.Numbered -= OnNumbered;
+            c.Hub.Question = null!;
         }
     }
 

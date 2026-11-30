@@ -1,0 +1,67 @@
+<Project>
+
+  <!--
+    Contract export. A hub contract marked [ExportHubContract] gets its contract generated as a source file wrapped in
+    #if SHINY_UNIVERSALHUBS_CONTRACT_EXPORT, so it compiles to nothing in the project that declares it. When the project
+    sets UniversalHubsContractsOutputPath, this copies each one there after compiling, with the guard removed, so a client
+    that can't reference a shared contracts assembly compiles it as is.
+
+    A source generator can't write files itself; the compiler's generated-files output is the only way out, so it is
+    switched on - only when an output path has been asked for - in a target right before CoreCompile: the SDK settles
+    EmitCompilerGeneratedFiles before a package's properties are evaluated.
+  -->
+
+  <PropertyGroup Condition="'$(UniversalHubsContractsOutputPath)' != ''">
+    <_ShinyUniversalHubsExportStamp>$(IntermediateOutputPath)Shiny.UniversalHubs.export.stamp</_ShinyUniversalHubsExportStamp>
+  </PropertyGroup>
+
+  <!-- a project that was compiled before the path was set would skip CoreCompile and never emit the file: the stamp
+       changes when the path does, and CoreCompile treats it as an input -->
+  <Target Name="_ShinyUniversalHubsPrepareExport"
+          BeforeTargets="CoreCompile;CreateCompilerGeneratedFilesOutputPath"
+          Condition="'$(UniversalHubsContractsOutputPath)' != ''">
+    <PropertyGroup>
+      <EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>
+      <CompilerGeneratedFilesOutputPath Condition="'$(CompilerGeneratedFilesOutputPath)' == ''">$(IntermediateOutputPath)generated</CompilerGeneratedFilesOutputPath>
+    </PropertyGroup>
+    <!-- the SDK's own MakeDir may have run already, while the path was still empty -->
+    <MakeDir Directories="$(CompilerGeneratedFilesOutputPath)" />
+    <WriteLinesToFile File="$(_ShinyUniversalHubsExportStamp)" Lines="$(UniversalHubsContractsOutputPath)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <CustomAdditionalCompileInputs Include="$(_ShinyUniversalHubsExportStamp)" />
+      <FileWrites Include="$(_ShinyUniversalHubsExportStamp)" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="ShinyUniversalHubsExportContracts"
+          AfterTargets="CoreCompile"
+          Condition="'$(UniversalHubsContractsOutputPath)' != ''"
+          DependsOnTargets="_ShinyUniversalHubsFindContracts;_ShinyUniversalHubsWriteContracts" />
+
+  <Target Name="_ShinyUniversalHubsFindContracts">
+    <ItemGroup>
+      <_ShinyUniversalHubsContract Include="$(CompilerGeneratedFilesOutputPath)/Shiny.UniversalHubs.SourceGenerators/**/*.Contract.g.cs" />
+    </ItemGroup>
+
+    <Warning Condition="'@(_ShinyUniversalHubsContract)' == ''"
+             Text="UniversalHubsContractsOutputPath is set, but no hub contract in this project is marked [ExportHubContract], so there is nothing to export." />
+
+    <MakeDir Directories="$(UniversalHubsContractsOutputPath)" Condition="'@(_ShinyUniversalHubsContract)' != ''" />
+  </Target>
+
+  <!-- batched: runs once per exported contract -->
+  <Target Name="_ShinyUniversalHubsWriteContracts" Outputs="%(_ShinyUniversalHubsContract.Identity)" Condition="'@(_ShinyUniversalHubsContract)' != ''">
+    <PropertyGroup>
+      <_ShinyUniversalHubsText>$([System.IO.File]::ReadAllText('%(_ShinyUniversalHubsContract.FullPath)'))</_ShinyUniversalHubsText>
+      <_ShinyUniversalHubsText>$(_ShinyUniversalHubsText.Replace('#if SHINY_UNIVERSALHUBS_CONTRACT_EXPORT', '').Replace('#endif // SHINY_UNIVERSALHUBS_CONTRACT_EXPORT', ''))</_ShinyUniversalHubsText>
+    </PropertyGroup>
+
+    <!-- only when different: the file usually lands in another project's source tree, and a rewrite on every build would
+         churn its git status -->
+    <WriteLinesToFile File="$(UniversalHubsContractsOutputPath)/%(_ShinyUniversalHubsContract.Filename)%(_ShinyUniversalHubsContract.Extension)"
+                      Lines="$([MSBuild]::Escape($(_ShinyUniversalHubsText)))"
+                      Overwrite="true"
+                      WriteOnlyWhenDifferent="true" />
+  </Target>
+
+</Project>

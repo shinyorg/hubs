@@ -41,3 +41,11 @@ public class HttpTransportOptions
 /// <param name="ServiceType">The mDNS service type it is advertised under, null for the transport's default</param>
 /// <param name="AllowTunnel">Whether clients may reach it through a tunnel (the public internet)</param>
 public sealed record HttpHubSettings(string? ServiceType, bool AllowTunnel);
+
+
+/// <summary>
+/// What a hub was told by UseHttpSse - served without WebSockets
+/// </summary>
+/// <param name="ServiceType">The mDNS service type it is advertised under, null for the transport's default</param>
+/// <param name="AllowTunnel">Whether clients may reach it through a tunnel (the public internet)</param>
+public sealed record HttpSseHubSettings(string? ServiceType, bool AllowTunnel);

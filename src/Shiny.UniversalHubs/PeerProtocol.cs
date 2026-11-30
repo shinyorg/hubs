@@ -103,6 +103,8 @@ public enum PeerMessageKind : byte
     FileRequest = 0x50,         // payload = PeerFileRequest
     MediaOpen = 0x60,
     Ping = 0x15,                // a latency probe, empty; answered with a Pong of the same id - only to a host whose reply says Ping
+    ClientCallResult = 0x16,    // the answer to a ClientCall - id = the call's, payload = the result (empty for Task)
+    ClientCallError = 0x17,     // the client's handler failed - id = the call's, payload = PeerError
 
     // host -> client
     HandshakeReply = 0x02,      // payload = PeerHandshakeReply
@@ -112,6 +114,8 @@ public enum PeerMessageKind : byte
     Error = 0x23,               // payload = PeerError
     Push = 0x30,                // name = event, payload = arguments
     HostRenamed = 0x31,         // payload = PeerRename
+    ClientCall = 0x32,          // name = the call, payload = arguments - only to a client whose handshake says ClientCalls
+    ClientCallCancel = 0x33,    // id = the ClientCall the host stopped waiting for
     FileReply = 0x51,           // payload = PeerFileReply - id = the request's
     FileDone = 0x52,            // payload = PeerFileDone - id = the request's
     MediaOpened = 0x61,

@@ -1,6 +1,6 @@
 ---
 name: shiny-universal-hubs
-description: Generate code using Shiny.UniversalHubs - SignalR style hubs between nearby devices over any transport (Bluetooth LE, HTTP/WebSocket with mDNS and tunnels, Apple MultipeerConnectivity, Google Nearby Connections, or your own), with a source generated client proxy, typed pushes, groups, streaming, per hub transports, serializers and BLE services, transport priority and runtime enable/disable, resume, file transfers, media channels (live audio/video packet pipes) and dynamic hubs
+description: Generate code using Shiny.UniversalHubs - SignalR style hubs between nearby devices over any transport (Bluetooth LE, HTTP over WebSockets or Server-Sent Events + POST with mDNS and tunnels, Apple MultipeerConnectivity, Google Nearby Connections, or your own), with a source generated client proxy, typed pushes, client calls (the host awaits a client's answer), users, groups, streaming, contract export, per hub transports, serializers and BLE services, transport priority and runtime enable/disable, resume, file transfers, media channels (live audio/video packet pipes) and dynamic hubs
 auto_invoke: true
 triggers:
   - universal hubs
@@ -36,6 +36,33 @@ triggers:
   - UseHttp
   - UseMultipeer
   - UseNearby
+  - UseHttpSse
+  - HttpSseHostTransport
+  - HttpSseClientTransport
+  - HttpSseHubSettings
+  - FallbackToServerSentEvents
+  - serverSentEvents
+  - hub without websockets
+  - server-sent events hub
+  - sse hub
+  - websocket fallback
+  - switchboard replacement
+  - client calls
+  - client results
+  - host calls client
+  - ClientCallTimeout
+  - DynamicHubPush.Call
+  - CallHandler
+  - Clients.User
+  - Clients.Users
+  - GetUserId
+  - UserId
+  - DisconnectUser
+  - hub users
+  - ExportHubContract
+  - ExportHubContractAttribute
+  - UniversalHubsContractsOutputPath
+  - contract export
   - UseTransport
   - AddTransport
   - IUniversalHubHost
@@ -148,6 +175,8 @@ triggers:
   - SUH007
   - SUH008
   - SUH009
+  - SUH010
+  - SUH011
   - MaxMessageSize
 ---
 
@@ -172,7 +201,7 @@ full API.
 |---|---|
 | `Shiny.UniversalHubs` | hubs, host, client, transport seams, protocols, source generator (net11.0) |
 | `Shiny.UniversalHubs.BluetoothLE` | `UseBluetoothLE` - GATT characteristics, L2CAP files and media; registers platform BLE stacks |
-| `Shiny.UniversalHubs.Http` | `UseHttp` - a WebSocket per hub connection on Shiny.Net.HttpServer, mDNS, tunnels |
+| `Shiny.UniversalHubs.Http` | `UseHttp` - a WebSocket per hub connection on Shiny.Net.HttpServer, mDNS, tunnels; `UseHttpSse` - the same over Server-Sent Events + POSTs (no WebSockets). Replaces the HttpServer Switchboard |
 | `Shiny.UniversalHubs.Multipeer` | `UseMultipeer` - Apple only (iOS, Mac Catalyst, macOS) |
 | `Shiny.UniversalHubs.Nearby` | `UseNearby` - Android, iOS, macOS |
 
@@ -187,6 +216,7 @@ public interface IGameHub
     Task<bool> Move(int cell);                                   // Task or Task<T>, optional trailing CancellationToken
     IAsyncEnumerable<Score> Scores(CancellationToken ct);        // streaming
     event Action<GameState> StateChanged;                        // host -> client push (Action / Action<...>)
+    Func<string, Task<bool>> Confirm { get; set; }               // client call: host asks, client answers
 }
 
 public class GameHub(IGameStore store) : UniversalHub<IGameHub>   // new instance + DI scope per call
@@ -209,7 +239,33 @@ public class GameHub(IGameStore store) : UniversalHub<IGameHub>   // new instanc
 - Keep state in singletons or `Context.Items` - hub instances don't live between calls.
 - Outside a hub: inject `IHubContext<GameHub>` (`Clients`, `Groups`, `ConnectedClients`, `Disconnect`, `Start`, `Stop`,
   `ClientConnected/Disconnected`, `MediaChannelOpened`).
-- Method and event names travel on the wire - renaming one breaks deployed clients.
+- Method, event and client call names travel on the wire - renaming one breaks deployed clients.
+
+### Client calls (host -> client with an answer)
+
+- A get/set delegate property returning `Task` / `Task<T>` (optional trailing `CancellationToken`). Client:
+  `client.Hub.Confirm = async q => ...;`. Host: `bool ok = await this.Clients.Caller.Confirm("Resign?");` (also
+  `Client(id)`, a user with one connection, `IHubContext.Clients...`).
+- Exactly one recipient, else `InvalidOperationException`. Arrives after earlier pushes. Handler throws / not set ->
+  `HubRemoteException` on the host; `UniversalServerOptions.ClientCallTimeout` (30 s) -> `TimeoutException` and the
+  handler's token is cancelled; link drop -> `HubDisconnectedException` (never replayed on resume). Clients older than
+  client calls aren't called (`HubException`). Every transport.
+- Dynamic hubs: `DynamicHubPush.Call(name, args)` / `IDynamicHubCalls.CallHandler`.
+
+### Users
+
+- `server.Configure(o => o.GetUserId = c => ...)` runs once per connection (before `OnConnectedAsync`); default = the
+  authenticated `ClaimsPrincipal` name (HTTP request user, both HTTP transports), null on BLE/Multipeer/Nearby - derive it
+  there from `c.Client.Properties` (handshake properties). Throwing refuses the client.
+- `Clients.User(id)`, `Clients.Users(a, b)` (case-sensitive, every transport), `Context.UserId`,
+  `HubConnection.UserId`, `HubConnectedClient.UserId`, `IHubContext.DisconnectUser(id, reason)` (returns the count).
+
+### Contract export (no shared assembly)
+
+`[UniversalHubContract, ExportHubContract(Namespace = "X.Contracts")]` + `<UniversalHubsContractsOutputPath>` in the
+project: each build writes `{Namespace}.{Contract}.Contract.g.cs` (interface, the project's records/classes/structs/enums
+it uses, `{Name}ContractJsonContext`) there. The client compiles it and gets its proxy. SUH011 warns about types it can't
+copy (generic, nested, abstract, base class, name clash).
 
 ## Host
 
@@ -259,6 +315,12 @@ Rules:
   DynamicServiceTypes)`; `server.HttpServer(http => ...)` for the server itself (e.g. `AddQuickTunnel()`).
 - WebSocket at `{BasePath}/{hub name}`; the peer-link session inside carries calls, pushes, resume, files and media.
 - Through a tunnel, a hub without `allowTunnel` is 404. Authenticate with `connection.HttpContext()?.User`.
+- **Without WebSockets** (proxies/firewalls that block upgrades): `hub.UseHttpSse(type, allowTunnel)` or
+  `hub.UseHttp(type, serverSentEvents: true)` for both; client `o.UseHttpSse(type)` or
+  `o.UseHttp(type, h => h.FallbackToServerSentEvents = true)` (SSE after the WebSocket fails). `GET {BasePath}/{hub}/sse`
+  streams frames, `POST .../sse/{line}` sends them (each through the server's middleware/auth; another user -> 403).
+  Same HttpServer and mDNS advertisement (TXT `sse=`), connection ids `sse:`. `HttpSseHostTransport` /
+  `HttpSseClientTransport` are their own types (priority, Prefer, Disable). `server.HttpSse()` for dynamic hubs.
 - Clients reach a known address with `HttpHubHost.FromUrl(uri)`.
 
 ### Custom transports
@@ -334,9 +396,11 @@ await client.Hub.Invoke("Answer", [json]);
 | SUH004 | Unsupported hub event (use Action / Action<...>) |
 | SUH005 | The hub's contract isn't marked [UniversalHubContract] |
 | SUH006 | Unsupported hub method signature |
-| SUH007 | A contract declares a property or indexer (only methods and Action events) |
+| SUH007 | A contract declares an indexer or a non-delegate property (only methods, Action events and client calls) |
 | SUH008 | Hub contracts can't be generic |
-| SUH009 | A contract member name collides with the generated proxy (Hub, OnPush, ...) or is both a method and an event |
+| SUH009 | A contract member name collides with the generated proxy (Hub, OnPush, ...) or is used twice (method, event, client call) |
+| SUH010 | Unsupported client call (needs get/set, a delegate returning Task / Task<T>, by-value parameters, token last) |
+| SUH011 | (warning) A type left out of an exported contract - the client declares it itself |
 
 ## Platform setup
 

@@ -58,6 +58,21 @@ public class ScenarioHub(ScenarioHostState state, UniversalServerOptions server)
 
     public Task<string?> LastDisconnect(string clientName) => Task.FromResult(state.LastDisconnect(clientName));
 
+    public async Task<string> AskMe(string question, int pushesFirst)
+    {
+        for (var i = 0; i < pushesFirst; i++)
+            await this.Clients.Caller.Numbered(i);
+
+        try
+        {
+            return await this.Clients.Caller.Question(question);
+        }
+        catch (HubRemoteException ex)
+        {
+            return "failed:" + ex.Message;
+        }
+    }
+
     public Task Kick(string reason)
     {
         this.Context.Abort(reason);

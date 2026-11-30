@@ -45,6 +45,48 @@ static class Emitter
         foreach (var e in c.Events)
             sb.AppendLine($"    public event {e.DelegateType} {Escape(e.Name)} = null!;");
 
+        foreach (var cc in c.ClientCalls)
+        {
+            sb.AppendLine($"    /// <summary>Answers the host's {cc.Name} calls - while none is set, the host's call fails</summary>");
+            sb.AppendLine($"    public {cc.DelegateType} {Escape(cc.Name)} {{ get; set; }} = null!;");
+        }
+
+        if (c.ClientCalls.Count > 0)
+        {
+            sb.AppendLine();
+            sb.AppendLine("    protected override async global::System.Threading.Tasks.Task<byte[]?> OnClientCall(string name, global::Shiny.UniversalHubs.HubArgumentReader args, global::System.Threading.CancellationToken cancellationToken)");
+            sb.AppendLine("    {");
+            sb.AppendLine("        switch (name)");
+            sb.AppendLine("        {");
+            foreach (var cc in c.ClientCalls)
+            {
+                sb.AppendLine($"            case \"{cc.Name}\":");
+                sb.AppendLine("            {");
+                sb.AppendLine($"                args.Expect({cc.ArgumentTypes.Count}, \"{cc.Name}\");");
+                for (var i = 0; i < cc.ArgumentTypes.Count; i++)
+                    sb.AppendLine($"                var a{i} = args.Read<{cc.ArgumentTypes.Items[i]}>();");
+                sb.AppendLine($"                var handler = this.{Escape(cc.Name)} ?? throw this.MissingClientHandler(\"{cc.Name}\");");
+                var callArgs = Enumerable.Range(0, cc.ArgumentTypes.Count).Select(i => "a" + i).ToList();
+                if (cc.HasCancellationToken)
+                    callArgs.Add("cancellationToken");
+                var call = $"handler({string.Join(", ", callArgs)})";
+                if (cc.ReturnKind == ReturnKind.TaskOfT)
+                {
+                    sb.AppendLine($"                var result = await {call}.ConfigureAwait(false);");
+                    sb.AppendLine($"                return this.SerializeClientResult<{cc.ResultType}>(result);");
+                }
+                else
+                {
+                    sb.AppendLine($"                await {call}.ConfigureAwait(false);");
+                    sb.AppendLine("                return null;");
+                }
+                sb.AppendLine("            }");
+            }
+            sb.AppendLine("        }");
+            sb.AppendLine("        throw this.UnknownClientCall(name);");
+            sb.AppendLine("    }");
+        }
+
         sb.AppendLine();
         sb.AppendLine("    protected override void OnPush(string name, global::Shiny.UniversalHubs.HubArgumentReader args)");
         sb.AppendLine("    {");
@@ -94,6 +136,17 @@ static class Emitter
             var args = "push.CreateArguments()" + string.Concat(e.ArgumentTypes.Items.Select((t, i) => $".Write<{t}>({e.ArgumentNames.Items[i]})"));
             sb.AppendLine($"    public static global::System.Threading.Tasks.Task {Escape(e.Name)}(this global::Shiny.UniversalHubs.HubPush<{c.FullName}> push{parameters}, global::System.Threading.CancellationToken cancellationToken = default)");
             sb.AppendLine($"        => push.Send(\"{e.Name}\", {args}, cancellationToken);");
+            sb.AppendLine();
+        }
+        foreach (var cc in c.ClientCalls)
+        {
+            var parameters = string.Concat(cc.ArgumentTypes.Items.Select((t, i) => $", {t} {cc.ArgumentNames.Items[i]}"));
+            var args = "push.CreateArguments()" + string.Concat(cc.ArgumentTypes.Items.Select((t, i) => $".Write<{t}>({cc.ArgumentNames.Items[i]})"));
+            var returns = cc.ReturnKind == ReturnKind.TaskOfT ? $"global::System.Threading.Tasks.Task<{cc.ResultType}>" : "global::System.Threading.Tasks.Task";
+            var call = cc.ReturnKind == ReturnKind.TaskOfT ? $"push.Call<{cc.ResultType}>" : "push.Call";
+            sb.AppendLine($"    /// <summary>Calls the client's {cc.Name} handler and waits for its answer - the push must reach exactly one client (Caller, Client(id), a user with one connection)</summary>");
+            sb.AppendLine($"    public static {returns} {Escape(cc.Name)}(this global::Shiny.UniversalHubs.HubPush<{c.FullName}> push{parameters}, global::System.Threading.CancellationToken cancellationToken = default)");
+            sb.AppendLine($"        => {call}(\"{cc.Name}\", {args}, cancellationToken);");
             sb.AppendLine();
         }
         sb.AppendLine("}");

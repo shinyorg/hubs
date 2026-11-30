@@ -24,6 +24,11 @@ public sealed class HubCallerContext
     public HubConnectedClient Client { get; }
 
     /// <summary>
+    /// The user the calling connection belongs to (<see cref="HubConnectedClient.UserId"/>), null when it has none
+    /// </summary>
+    public string? UserId => this.Client.UserId;
+
+    /// <summary>
     /// Per connection state, kept for as long as the client is connected
     /// </summary>
     public IDictionary<string, object> Items => this.Client.Items;

@@ -16,6 +16,8 @@ internal sealed class HubClientProtocol(
 )
 {
     readonly ConcurrentDictionary<ushort, Channel<HubMessage>> pending = new();
+    // the host's calls this client is answering, by the host's message id
+    readonly ConcurrentDictionary<ushort, CancellationTokenSource> hostCalls = new();
     readonly SemaphoreSlim writeLock = new(1, 1);
     readonly MessageReassembler reassembler = new(options.MaxPayloadSize, options.ReassemblyTimeout, options.MaxPartialMessages);
     int nextId;
@@ -31,6 +33,11 @@ internal sealed class HubClientProtocol(
     /// The host asked us to leave
     /// </summary>
     public event Action<DisconnectInfo>? DisconnectRequested;
+
+    /// <summary>
+    /// Answers the host's client calls (<see cref="IHubConnectionTransportEvents.Call"/>) - null refuses them
+    /// </summary>
+    public Func<string, ReadOnlyMemory<byte>, CancellationToken, Task<byte[]?>>? ClientCall { get; set; }
 
 
     public void OnFrame(ReadOnlySpan<byte> frame)
@@ -64,6 +71,15 @@ internal sealed class HubClientProtocol(
                 this.DisconnectRequested?.Invoke(ProtocolSerializer.ReadDisconnect(message.Payload));
                 break;
 
+            case FrameKind.ClientCall:
+                _ = this.AnswerHost(message);
+                break;
+
+            case FrameKind.ClientCallCancel:
+                if (this.hostCalls.TryRemove(message.MessageId, out var call))
+                    CancelQuietly(call);
+                break;
+
             default:
                 if (this.pending.TryGetValue(message.MessageId, out var channel))
                     channel.Writer.TryWrite(message);
@@ -75,10 +91,69 @@ internal sealed class HubClientProtocol(
 
 
     /// <summary>
+    /// Runs the host's call and writes the answer, or the failure, back with the call's id
+    /// </summary>
+    async Task AnswerHost(HubMessage message)
+    {
+        var cts = new CancellationTokenSource();
+        this.hostCalls[message.MessageId] = cts;
+        try
+        {
+            var handler = this.ClientCall ?? throw new HubException("This client doesn't answer client calls");
+            var result = await handler(message.Name ?? String.Empty, message.Payload, cts.Token).ConfigureAwait(false);
+            if (this.hostCalls.TryRemove(message.MessageId, out _))
+                await this.WriteMessage(FrameKind.ClientCallResult, message.MessageId, null, result ?? [], CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            // the host stopped waiting, or the link went
+        }
+        catch (Exception ex)
+        {
+            if (this.hostCalls.TryRemove(message.MessageId, out _))
+            {
+                try
+                {
+                    var error = ProtocolSerializer.Serialize(new RemoteError(HubRemoteException.TypeOf(ex), ex.Message));
+                    await this.WriteMessage(FrameKind.ClientCallError, message.MessageId, null, error, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception sendError)
+                {
+                    logger?.LogDebug(sendError, "Could not tell the host {Call} failed", message.Name);
+                }
+            }
+        }
+        finally
+        {
+            this.hostCalls.TryRemove(message.MessageId, out _);
+            cts.Dispose();
+        }
+    }
+
+
+    static void CancelQuietly(CancellationTokenSource cts)
+    {
+        try
+        {
+            cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+
+    /// <summary>
     /// Fails every call in flight - used when the connection drops
     /// </summary>
     public void FailAll(Exception exception)
     {
+        foreach (var call in this.hostCalls)
+        {
+            if (this.hostCalls.TryRemove(call))
+                CancelQuietly(call.Value);
+        }
+
         // the dictionary's own enumerator - ToList copies by Count then CopyTo, and a call finishing in between leaves
         // empty entries behind
         foreach (var pair in this.pending)

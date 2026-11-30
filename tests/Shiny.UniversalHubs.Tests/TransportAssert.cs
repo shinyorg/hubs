@@ -23,6 +23,7 @@ static class TransportAssert
     {
         BleHostTransport => "Ble",
         HttpHostTransport => "Http",
+        HttpSseHostTransport => "Sse",
         null => "None",
         _ => transport.DisplayName
     };

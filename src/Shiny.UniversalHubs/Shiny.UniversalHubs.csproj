@@ -19,6 +19,8 @@
         <!-- ship the generator with the package so host and client apps both get it -->
         <ProjectReference Include="..\Shiny.UniversalHubs.SourceGenerators\Shiny.UniversalHubs.SourceGenerators.csproj" ReferenceOutputAssembly="false" OutputItemType="None" PrivateAssets="all" />
         <None Include="..\Shiny.UniversalHubs.SourceGenerators\bin\$(Configuration)\netstandard2.0\Shiny.UniversalHubs.SourceGenerators.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+        <!-- [ExportHubContract]: copies exported contracts to UniversalHubsContractsOutputPath -->
+        <None Include="buildTransitive\Shiny.UniversalHubs.targets" Pack="true" PackagePath="buildTransitive" />
     </ItemGroup>
 
 </Project>

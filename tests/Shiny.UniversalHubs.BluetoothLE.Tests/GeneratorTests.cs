@@ -109,4 +109,101 @@ public class GeneratorTests
         var (diagnostics, _) = Run(Usings + "[UniversalHubContract] public interface IChat { Task Send(ref int n); }");
         Assert.Contains(diagnostics, x => x.Id == "SUH006");
     }
+
+
+    [Fact]
+    public void ClientCallsGenerateHandlersAndTypedCalls()
+    {
+        var (diagnostics, sources) = Run(Usings + """
+            namespace Demo;
+            [UniversalHubContract] public interface IGame
+            {
+                Task Move(int cell);
+                event Action<int> Moved;
+                Func<string, Task<bool>> Confirm { get; set; }
+                Func<int, CancellationToken, Task> Countdown { get; set; }
+            }
+            public class GameHub : UniversalHub<IGame>
+            {
+                public async Task Move(int cell)
+                {
+                    bool ok = await this.Clients.Caller.Confirm("sure?");
+                    await this.Clients.Caller.Countdown(3);
+                }
+            }
+            """);
+
+        Assert.Empty(diagnostics);
+        Assert.Contains(sources, x => x.Contains("class GameClient") && x.Contains("OnClientCall") && x.Contains("public global::System.Func<string, global::System.Threading.Tasks.Task<bool>> Confirm { get; set; }"));
+        Assert.Contains(sources, x => x.Contains("class GamePushExtensions") && x.Contains("Task<bool> Confirm(") && x.Contains("push.Call<bool>"));
+    }
+
+
+    [Theory]
+    [InlineData("Func<string, int> Bad { get; set; }")]                         // not a Task
+    [InlineData("Func<string, Task<bool>> Bad { get; }")]                       // no setter
+    [InlineData("Func<string, Task<bool>> Bad { get; init; }")]                 // init only
+    [InlineData("Func<CancellationToken, int, Task> Bad { get; set; }")]        // the token isn't last
+    [InlineData("Func<string, Task> Move { get; set; }")]                      // the name is taken by a method
+    public void UnsupportedClientCalls(string member)
+    {
+        var (diagnostics, _) = Run(Usings + "[UniversalHubContract] public interface IGame { Task Move(int cell); " + member + " }");
+        Assert.Contains(diagnostics, x => x.Id is "SUH010" or "SUH009");
+    }
+
+
+    [Fact]
+    public void AnExportedContractCompilesOnItsOwnAndGetsAProxy()
+    {
+        var (diagnostics, sources) = Run(Usings + """
+            using System.Text.Json;
+            using System.Text.Json.Serialization;
+            namespace Demo.Server;
+            public enum Team { Red, [JsonStringEnumMemberName("blue")] Blue }
+            public record Score(string Player, int Points, Team Team);
+            public sealed class Board { public List<Score> Scores { get; set; } = new(); [JsonPropertyName("t")] public DateTimeOffset Taken { get; init; } }
+            [UniversalHubContract(ProxyName = "GameProxy"), ExportHubContract(Namespace = "Demo.Contracts")]
+            public interface IGame
+            {
+                Task<Board> GetBoard(Team? team = null);
+                IAsyncEnumerable<Score> Live(CancellationToken cancellationToken);
+                event Action<Score> Scored;
+                Func<Score, Task<bool>> Confirm { get; set; }
+            }
+            [JsonSerializable(typeof(Board))]
+            [JsonSourceGenerationOptions(JsonSerializerDefaults.Web)]
+            public partial class ServerJson : JsonSerializerContext;
+            """);
+
+        Assert.DoesNotContain(diagnostics, IsRealError);
+        var export = Assert.Single(sources, x => x.Contains("#if SHINY_UNIVERSALHUBS_CONTRACT_EXPORT"));
+        Assert.Contains("namespace Demo.Contracts", export);
+        Assert.Contains("[global::Shiny.UniversalHubs.UniversalHubContract(ProxyName = \"GameProxy\")]", export);
+        Assert.Contains("JsonSourceGenerationOptions", export);
+        Assert.Contains("public partial class GameContractJsonContext", export);
+
+        // what the build target writes out: the file without its guard, compiled by a client that has nothing else
+        var client = export.Replace("#if SHINY_UNIVERSALHUBS_CONTRACT_EXPORT", "").Replace("#endif // SHINY_UNIVERSALHUBS_CONTRACT_EXPORT", "");
+        var (clientDiagnostics, clientSources) = Run(client);
+        Assert.DoesNotContain(clientDiagnostics, IsRealError);
+        Assert.Contains(clientSources, x => x.Contains("class GameProxy") && x.Contains("Confirm { get; set; }"));
+    }
+
+
+    // these compilations don't run System.Text.Json's own generator, so a JsonSerializerContext is left abstract
+    static bool IsRealError(Diagnostic diagnostic) => diagnostic.Severity == DiagnosticSeverity.Error && diagnostic.Id is not ("CS0534" or "CS7036");
+
+
+    [Fact]
+    public void ATypeThatCantBeExportedIsReported()
+    {
+        var (diagnostics, sources) = Run(Usings + """
+            namespace Demo;
+            public record Wrapper<T>(T Value);
+            [UniversalHubContract, ExportHubContract] public interface IGame { Task<Wrapper<int>> Get(); }
+            """);
+
+        Assert.Contains(diagnostics, x => x.Id == "SUH011" && x.Severity == DiagnosticSeverity.Warning);
+        Assert.Contains(sources, x => x.Contains("#if SHINY_UNIVERSALHUBS_CONTRACT_EXPORT"));
+    }
 }

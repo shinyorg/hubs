@@ -46,13 +46,15 @@ A scenario checks both sides over the hub itself - `DescribeFile` returns the ho
 ## The matrix
 
 The default run is the **full matrix**: every pair of iPhone, Android and Mac, every transport the pair shares, in both
-directions (each side hosts once) - 14 cells.
+directions (each side hosts once) - 20 cells.
 
-| Pair | Bluetooth LE | HTTP | Multipeer |
-|---|---|---|---|
-| iPhone ↔ Mac | ✓ | ✓ | ✓ |
-| Android ↔ Mac | ✓ | ✓ | - |
-| iPhone ↔ Android | ✓ | ✓ | - |
+| Pair | Bluetooth LE | HTTP (WebSocket) | HTTP (SSE) | Multipeer |
+|---|---|---|---|---|
+| iPhone ↔ Mac | ✓ | ✓ | ✓ | ✓ |
+| Android ↔ Mac | ✓ | ✓ | ✓ | - |
+| iPhone ↔ Android | ✓ | ✓ | ✓ | - |
+
+`HttpSse` is HTTP without WebSockets (Server-Sent Events + POSTs) - the same server and mDNS advertisement as `Http`.
 
 Nearby is Android only (on Apple platforms its advertisement leaves no room for the Bluetooth hub's, and Multipeer, HTTP
 and Bluetooth cover what it offers), so its cells need two Android phones.

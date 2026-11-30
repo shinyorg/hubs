@@ -1,7 +1,5 @@
 using System.Net;
-using System.Net.Sockets;
 using System.Net.WebSockets;
-using System.Reactive.Linq;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Shiny.Net.HttpServer.Discovery;
@@ -11,20 +9,18 @@ namespace Shiny.UniversalHubs;
 public static class HttpHubClientExtensions
 {
     /// <summary>
-    /// Reaches the hub over HTTP: hosts found over mDNS, or an address you have (<see cref="HttpHubHost.FromUrl"/>)
+    /// Reaches the hub over HTTP: hosts found over mDNS, or an address you have (<see cref="HttpHubHost.FromUrl"/>). With
+    /// <see cref="HttpClientTransportOptions.FallbackToServerSentEvents"/>, HTTP without WebSockets is added right after it
+    /// (<see cref="UseHttpSse"/>, with the same settings), for hosts behind proxies that strip WebSocket upgrades.
     /// </summary>
     /// <param name="mdnsServiceType">The mDNS service type to browse - the one the host gave the hub's UseHttp. Null for the default.</param>
-    /// <param name="configure">Timeouts, and the HTTP stack</param>
+    /// <param name="configure">Timeouts, the HTTP stack, and the Server-Sent Events fallback</param>
     public static UniversalHubClientOptions UseHttp(this UniversalHubClientOptions options, string? mdnsServiceType = null, Action<HttpClientTransportOptions>? configure = null)
     {
         ArgumentNullException.ThrowIfNull(options);
-        if (mdnsServiceType != null)
-            UniversalHubProtocol.ValidateServiceType(mdnsServiceType);
+        var http = CreateOptions(mdnsServiceType, configure);
 
-        var http = new HttpClientTransportOptions { ServiceType = mdnsServiceType ?? UniversalHubProtocol.ServiceType };
-        configure?.Invoke(http);
-
-        return options.UseTransport(
+        options.UseTransport(
             sp => new HttpClientTransport(
                 http,
                 // resolved on first discovery, so connecting to a known host needs no mDNS stack
@@ -34,12 +30,51 @@ public static class HttpHubClientExtensions
             ),
             services => services.AddHttpServerLocator()
         );
+        return http.FallbackToServerSentEvents ? AddSse(options, http) : options;
+    }
+
+
+    /// <summary>
+    /// Reaches the hub over HTTP without WebSockets - an event stream (Server-Sent Events) down and POSTs up - for hosts
+    /// that serve it (<c>hub.UseHttpSse()</c>), found over mDNS or by address (<see cref="HttpHubHost.FromUrl"/>). Works
+    /// through proxies that strip WebSocket upgrades. For a WebSocket first and this as its fallback, use
+    /// <c>UseHttp(..., h =&gt; h.FallbackToServerSentEvents = true)</c>.
+    /// </summary>
+    /// <param name="mdnsServiceType">The mDNS service type to browse - the one the host gave the hub's UseHttpSse. Null for the default.</param>
+    /// <param name="configure">Timeouts, and the HTTP stack</param>
+    public static UniversalHubClientOptions UseHttpSse(this UniversalHubClientOptions options, string? mdnsServiceType = null, Action<HttpClientTransportOptions>? configure = null)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return AddSse(options, CreateOptions(mdnsServiceType, configure));
+    }
+
+
+    static UniversalHubClientOptions AddSse(UniversalHubClientOptions options, HttpClientTransportOptions http)
+        => options.UseTransport(
+            sp => new HttpSseClientTransport(
+                http,
+                () => sp.GetService<IHttpServerLocator>(),
+                sp.GetService<ILoggerFactory>(),
+                sp
+            ),
+            services => services.AddHttpServerLocator()
+        );
+
+
+    static HttpClientTransportOptions CreateOptions(string? mdnsServiceType, Action<HttpClientTransportOptions>? configure)
+    {
+        if (mdnsServiceType != null)
+            UniversalHubProtocol.ValidateServiceType(mdnsServiceType);
+
+        var http = new HttpClientTransportOptions { ServiceType = mdnsServiceType ?? UniversalHubProtocol.ServiceType };
+        configure?.Invoke(http);
+        return http;
     }
 }
 
 
 /// <summary>
-/// How a hub client connects over HTTP
+/// How a hub client connects over HTTP - with or without WebSockets
 /// </summary>
 public sealed class HttpClientTransportOptions
 {
@@ -65,11 +100,18 @@ public sealed class HttpClientTransportOptions
     public Func<HttpMessageHandler>? MessageHandlerFactory { get; set; }
 
     /// <summary>
-    /// The largest WebSocket message taken from a host - it must hold the host's largest payload (its MaxPayloadSize) and
-    /// media packet, with some framing. A larger message closes the connection. Never less than the client's own
-    /// MaxPayloadSize plus 64 KB.
+    /// The largest message taken from a host - it must hold the host's largest payload (its MaxPayloadSize) and media
+    /// packet, with some framing. A larger message closes the connection. Never less than the client's own MaxPayloadSize
+    /// plus 64 KB.
     /// </summary>
     public int MaxMessageSize { get; set; } = 4 * 1024 * 1024;
+
+    /// <summary>
+    /// Set on <c>UseHttp</c>: also reach the hub without WebSockets (<see cref="HttpSseClientTransport"/>), with these same
+    /// settings, as the next transport after the WebSocket - when a host's WebSocket doesn't answer (a proxy strips the
+    /// upgrade), the connect falls back to its event stream. The host serves it with <c>hub.UseHttp(..., serverSentEvents: true)</c>.
+    /// </summary>
+    public bool FallbackToServerSentEvents { get; set; }
 }
 
 
@@ -80,7 +122,8 @@ public static class HttpHubHost
 {
     /// <summary>
     /// A host you have the address of - a tunnel's public URL, a typed address, a QR code. Pass it to
-    /// <see cref="IUniversalHubClient{TContract}.Connect"/>; it is reached over HTTP only.
+    /// <see cref="IUniversalHubClient{TContract}.Connect"/>; it is reached over HTTP only - its WebSocket, then its event
+    /// stream when the client has <see cref="HttpSseClientTransport"/> too.
     /// </summary>
     /// <param name="serverUrl">The server's address, eg. <c>https://abc.a.pinggy.link</c> or <c>http://192.168.1.20:5000</c></param>
     /// <param name="basePath">The server's base path - the host's HttpTransportOptions.BasePath, <c>/hubs</c> unless it was changed</param>
@@ -93,13 +136,17 @@ public static class HttpHubHost
         var root = serverUrl.GetLeftPart(UriPartial.Authority);
         var baseAddress = new Uri(root + UniversalHubProtocol.NormalizeBasePath(basePath));
         var server = new DiscoveredHttpServer(serverUrl.Host, baseAddress, [], serverUrl.Port, new Dictionary<string, string>());
-        return new HubHostInfo(root, serverUrl.Host, null).With(typeof(HttpClientTransport), new HttpHubEndpoint(server), []);
+        var endpoint = new HttpHubEndpoint(server);
+        IReadOnlyList<Type> order = [typeof(HttpClientTransport), typeof(HttpSseClientTransport)];
+        return new HubHostInfo(root, serverUrl.Host, null)
+            .With(typeof(HttpClientTransport), endpoint, order)
+            .With(typeof(HttpSseClientTransport), endpoint, order);
     }
 }
 
 
 /// <summary>
-/// A host seen over mDNS, or given by address (<see cref="HttpHubHost.FromUrl"/>)
+/// A host seen over mDNS, or given by address (<see cref="HttpHubHost.FromUrl"/>) - by both HTTP client transports
 /// </summary>
 public sealed record HttpHubEndpoint(DiscoveredHttpServer Server) : HubEndpoint;
 
@@ -111,147 +158,29 @@ public sealed record HttpHubEndpoint(DiscoveredHttpServer Server) : HubEndpoint;
 public sealed class HttpClientTransport : IHubClientTransport
 {
     readonly HttpClientTransportOptions options;
-    readonly Lazy<IHttpServerLocator?> locator;
-    readonly IServiceProvider? services;
-    readonly ILoggerFactory? loggerFactory;
     readonly ILogger? logger;
+    readonly HttpHubDialer dialer;
 
 
     internal HttpClientTransport(HttpClientTransportOptions options, Func<IHttpServerLocator?> locator, ILoggerFactory? loggerFactory, IServiceProvider? services = null)
     {
-        this.services = services;
         this.options = options;
-        this.locator = new(locator);
-        this.loggerFactory = loggerFactory;
         this.logger = loggerFactory?.CreateLogger<HttpClientTransport>();
+        this.dialer = new HttpHubDialer(this.DisplayName, UniversalHubProtocol.TxtHubs, options, new(locator), loggerFactory, services, this.logger, this.Open);
     }
 
 
     public string DisplayName => "HTTP";
     public bool IsSupported => true;
 
+    public IObservable<HubHostSighting> Discover(HubClientContext client) => this.dialer.Discover(client);
 
-    public IObservable<HubHostSighting> Discover(HubClientContext client) => Observable.Create<HubHostSighting>(async (observer, ct) =>
+    public Task Connect(HubClientContext client, HubHostInfo host, CancellationToken cancellationToken) => this.dialer.Connect(client, host, cancellationToken);
+
+
+    async Task<IPeerConnection> Open(Uri hubUri, int maxMessageSize, CancellationToken cancellationToken)
     {
-        if (this.locator.Value is not { } wifi)
-            return;
-
-        await LocalNetworkAccess.Ensure(this.services).ConfigureAwait(false);
-        try
-        {
-            await foreach (var e in wifi.WatchAsync(this.options.ServiceType, ct).ConfigureAwait(false))
-            {
-                if (this.Serves(client.HubName, e.Server))
-                {
-                    var name = e.Server.TxtRecords.TryGetValue(UniversalHubProtocol.TxtName, out var n) ? n : e.Server.InstanceName;
-                    var hostId = e.Server.TxtRecords.TryGetValue(UniversalHubProtocol.TxtHostId, out var id) ? id : null;
-                    observer.OnNext(new HubHostSighting(name, e.Found ? hostId : null, e.Found ? new HttpHubEndpoint(e.Server) : null));
-                }
-            }
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-        }
-    });
-
-
-    /// <summary>
-    /// A host that restarted listens on a new port, and when it was killed it never said goodbye, so mDNS can still hand
-    /// out its old address. When no address answers, look the host up again by name and try what it advertises now.
-    /// </summary>
-    public async Task Connect(HubClientContext client, HubHostInfo host, CancellationToken cancellationToken)
-    {
-        var server = host.Endpoint<HttpHubEndpoint>()?.Server ?? throw new HubException($"{host.Name} was not seen over HTTP");
-        await LocalNetworkAccess.Ensure(this.services).ConfigureAwait(false);
-        try
-        {
-            await this.ConnectHttp(client, server, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (!UniversalHubClientErrors.IsRefusal(ex) && !cancellationToken.IsCancellationRequested)
-        {
-            var fresh = await this.Rediscover(client.HubName, server, cancellationToken).ConfigureAwait(false);
-            if (fresh == null)
-                throw;
-
-            this.logger?.LogInformation("{Host} moved to {Address} - retrying there", server.InstanceName, fresh.BaseAddress);
-            await this.ConnectHttp(client, fresh, cancellationToken).ConfigureAwait(false);
-        }
-    }
-
-
-    async Task<DiscoveredHttpServer?> Rediscover(string hubName, DiscoveredHttpServer stale, CancellationToken cancellationToken)
-    {
-        // an address the app was given (HttpHubHost.FromUrl) has no advertisement to look up again
-        if (stale.TxtRecords.Count == 0 || this.options.RediscoverTimeout <= TimeSpan.Zero || this.locator.Value is not { } wifi)
-            return null;
-
-        try
-        {
-            // wait for an answer that differs from the one that failed - the first answer is often that same one again
-            // (a Mac's mDNS record can resolve to the USB link to a plugged-in iPhone before its Wi-Fi address shows up)
-            return await wifi.FindFirstAsync(
-                this.options.ServiceType,
-                this.options.RediscoverTimeout,
-                x => x.InstanceName.Equals(stale.InstanceName, StringComparison.OrdinalIgnoreCase) && this.Serves(hubName, x) && IsNewAnswer(stale, x),
-                cancellationToken
-            ).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
-        {
-            this.logger?.LogDebug(ex, "Could not look {Host} up again", stale.InstanceName);
-            return null;
-        }
-    }
-
-
-    async Task ConnectHttp(HubClientContext client, DiscoveredHttpServer server, CancellationToken cancellationToken)
-    {
-        var errors = new List<Exception>();
-        var maxMessageSize = Math.Max(this.options.MaxMessageSize, client.Client.Services.Options.MaxPayloadSize + 64 * 1024);
-        foreach (var address in Addresses(server))
-        {
-            var baseUri = address == null ? server.BaseAddress : server.BaseAddressFor(address);
-            var hubUri = ToWebSocket(new Uri($"{baseUri.ToString().TrimEnd('/')}/{Uri.EscapeDataString(client.HubName)}"));
-
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(this.options.ConnectTimeout);
-            IPeerConnection? connection = null;
-            try
-            {
-                connection = await this.Open(hubUri, maxMessageSize, timeout.Token).ConfigureAwait(false);
-                var opened = connection;
-                await client.Connect(
-                    events => new PeerHubTransport(
-                        this.DisplayName,
-                        opened,
-                        events,
-                        client.HubName,
-                        this.loggerFactory?.CreateLogger<PeerHubTransport>(),
-                        // a resume opens a new WebSocket to the same address
-                        client.ConnectOptions.AutomaticReconnect ? ct => this.Open(hubUri, maxMessageSize, ct) : null
-                    ),
-                    timeout.Token
-                ).ConfigureAwait(false);
-                return;
-            }
-            catch (Exception ex) when (UniversalHubClientErrors.IsRefusal(ex) || cancellationToken.IsCancellationRequested)
-            {
-                connection?.Dispose();
-                throw;
-            }
-            catch (Exception ex)
-            {
-                connection?.Dispose();
-                this.logger?.LogDebug(ex, "{Uri} did not answer", hubUri);
-                errors.Add(ex);
-            }
-        }
-        throw errors.Count == 1 ? errors[0] : new AggregateException("No address of the host answered", errors);
-    }
-
-
-    async Task<IPeerConnection> Open(Uri uri, int maxMessageSize, CancellationToken cancellationToken)
-    {
+        var uri = ToWebSocket(hubUri);
         var socket = new ClientWebSocket();
         socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(15);
         // the transport's HTTP stack when it has a custom one (tests); otherwise the WebSocket's own sockets
@@ -276,72 +205,9 @@ public sealed class HttpClientTransport : IHubClientTransport
     static Uri ToWebSocket(Uri uri) => new UriBuilder(uri) { Scheme = uri.Scheme == Uri.UriSchemeHttps ? "wss" : "ws" }.Uri;
 
 
-    bool Serves(string hubName, DiscoveredHttpServer server)
-    {
-        if (!server.TxtRecords.TryGetValue(UniversalHubProtocol.TxtHubs, out var hubs))
-            return false;
+    internal static IEnumerable<IPAddress?> Addresses(DiscoveredHttpServer server) => HttpHubDialer.Addresses(server);
 
-        if (!hubs.Split(',').Any(x => x.Trim().Equals(hubName, StringComparison.OrdinalIgnoreCase)))
-            return false;
-
-        if (server.TxtRecords.TryGetValue(UniversalHubProtocol.TxtProtocol, out var proto) && proto != UniversalHubProtocol.Version.ToString())
-        {
-            this.logger?.LogInformation("Ignoring {Host}: it speaks UniversalHubs protocol {Protocol}", server.InstanceName, proto);
-            return false;
-        }
-        return true;
-    }
-
-
-    /// <summary>
-    /// The advertised base address first, then every other resolved address with IPv4 ahead of IPv6
-    /// </summary>
-    /// <summary>
-    /// The addresses to try, in order - null is the advertised base address. Link-local ones (169.254.x.x, fe80::) go last:
-    /// a host often has one on a link the client can't use (a Mac's USB link to a plugged-in iPhone), and mDNS can
-    /// advertise it first.
-    /// </summary>
-    internal static IEnumerable<IPAddress?> Addresses(DiscoveredHttpServer server)
-    {
-        var baseHost = server.BaseAddress.Host.Trim('[', ']');
-        var baseIsLinkLocal = IPAddress.TryParse(baseHost, out var baseIp) && IsLinkLocal(baseIp);
-
-        var others = server.Addresses
-            .Where(x => !x.Equals(IPAddress.Loopback) && !x.Equals(IPAddress.IPv6Loopback))
-            .Where(x => !baseHost.Equals(x.ToString(), StringComparison.OrdinalIgnoreCase))
-            .OrderBy(x => IsLinkLocal(x) ? 1 : 0)
-            .ThenBy(x => x.AddressFamily == AddressFamily.InterNetwork ? 0 : 1)
-            .ToList();
-
-        if (!baseIsLinkLocal)
-            yield return null;
-
-        foreach (var address in others.Where(x => !IsLinkLocal(x)))
-            yield return address;
-
-        if (baseIsLinkLocal)
-            yield return null;
-
-        foreach (var address in others.Where(IsLinkLocal))
-            yield return address;
-    }
-
-
-    /// <summary>
-    /// Whether a fresh mDNS answer could get somewhere the stale one didn't - the same addresses again would only fail
-    /// the same way
-    /// </summary>
-    internal static bool IsNewAnswer(DiscoveredHttpServer stale, DiscoveredHttpServer fresh)
-        => fresh.BaseAddress != stale.BaseAddress || !fresh.Addresses.SequenceEqual(stale.Addresses);
-
-
-    static bool IsLinkLocal(IPAddress address)
-    {
-        var mapped = address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
-        return mapped.AddressFamily == AddressFamily.InterNetwork
-            ? mapped.GetAddressBytes() is [169, 254, ..]
-            : mapped.IsIPv6LinkLocal;
-    }
+    internal static bool IsNewAnswer(DiscoveredHttpServer stale, DiscoveredHttpServer fresh) => HttpHubDialer.IsNewAnswer(stale, fresh);
 
 
     /// <summary>

@@ -83,6 +83,17 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
     public int ResumeBufferSize { get; set; } = 128;
 
     /// <summary>
+    /// Which user a connection belongs to (<see cref="UniversalServerOptions.GetUserId"/>) - null for the default, the
+    /// authenticated name of the connection's ClaimsPrincipal
+    /// </summary>
+    public Func<HubConnection, string?>? GetUserId { get; set; }
+
+    /// <summary>
+    /// How long a client call waits for the answer (<see cref="UniversalServerOptions.ClientCallTimeout"/>)
+    /// </summary>
+    public TimeSpan ClientCallTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
     /// Peers with a live link - the ones a transport can reach right now
     /// </summary>
     public IEnumerable<HostPeer> Peers => this.peers.Values;
@@ -106,6 +117,13 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
     /// </summary>
     public IEnumerable<HostPeer> ReadyPeersById(IEnumerable<string> connectionIds)
         => connectionIds.SelectMany(this.ReadyPeer);
+
+
+    /// <summary>
+    /// The admitted clients - held ones included - that belong to one of these users
+    /// </summary>
+    public IEnumerable<HostPeer> PeersOfUsers(IReadOnlySet<string> userIds)
+        => this.ReadyPeers.Where(x => x.Client!.UserId is { } user && userIds.Contains(user));
     public IReadOnlyList<HubConnectedClient> Clients => this.ReadyPeers.Select(x => x.Client!).ToList();
 
     public event EventHandler<HubConnectedClient>? ClientConnected;
@@ -250,6 +268,57 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
 
 
     /// <summary>
+    /// Calls a client handler on the one client <paramref name="recipients"/> names and waits for its answer. The call goes
+    /// out under the client's send lock, so it arrives after the pushes made before it.
+    /// </summary>
+    public async Task<ReadOnlyMemory<byte>> CallClient(string name, byte[] payload, IEnumerable<HostPeer> recipients, CancellationToken cancellationToken)
+    {
+        var targets = recipients.Where(x => x.Client != null).Distinct().Take(2).ToList();
+        if (targets.Count != 1)
+        {
+            throw new InvalidOperationException(targets.Count == 0
+                ? $"No client to call {name} on - the connection or user isn't connected to {this.Name}"
+                : $"{name} is a client call with an answer, so it needs exactly one client (Caller, Client(id), or a user with one connection) - these recipients are more than one");
+        }
+
+        var peer = targets[0];
+        var client = peer.Client!;
+        if (!client.AcceptsClientCalls)
+            throw new HubException($"{client} can't answer client calls - its UniversalHubs library is older than client calls");
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, peer.Aborted, this.lifetime.Token);
+        if (this.ClientCallTimeout > TimeSpan.Zero)
+            cts.CancelAfter(this.ClientCallTimeout);
+
+        Task<ReadOnlyMemory<byte>> answer;
+        try
+        {
+            await peer.SendLock.WaitAsync(cts.Token).ConfigureAwait(false);
+            try
+            {
+                // a held client has no link - it couldn't answer, and a call is never replayed
+                if (peer.IsHeld || peer.Channel is not { } channel)
+                    throw new HubDisconnectedException($"{client}'s link dropped - it can't take {name} until it is back");
+
+                answer = await channel.Call(name, payload, cts.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                peer.SendLock.Release();
+            }
+            return await answer.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && cts.IsCancellationRequested)
+        {
+            if (peer.Aborted.IsCancellationRequested || this.lifetime.IsCancellationRequested)
+                throw new HubDisconnectedException($"{client} disconnected before it answered {name}");
+
+            throw new TimeoutException($"{client} did not answer {name} within {this.ClientCallTimeout}");
+        }
+    }
+
+
+    /// <summary>
     /// Sends a push or host rename to one client - or keeps it for the resume when the client is held. Under the peer's
     /// send lock, so a client gets them in the order they were made, replays first.
     /// </summary>
@@ -333,6 +402,17 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
         }
         // a host-side disconnect is never held
         this.End(peer, disconnect);
+    }
+
+
+    /// <summary>
+    /// Ends every connection of a user, on every transport - returns how many
+    /// </summary>
+    public async Task<int> DisconnectUser(string userId, HubDisconnect disconnect)
+    {
+        var ids = this.PeersOfUsers(new HashSet<string>([userId], StringComparer.Ordinal)).Select(x => x.Id).ToList();
+        await Task.WhenAll(ids.Select(x => this.Disconnect(x, disconnect))).ConfigureAwait(false);
+        return ids.Count;
     }
 
 
@@ -498,13 +578,41 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
             // registered and OnConnectedAsync completed before the ack goes out, so the client is never told it is in
             // before the hub knows about it (and has had a chance to put it in groups)
             var client = new HubConnectedClient(peer.Id, info.Name, info.AppVersion, info.Properties ?? new(), 0);
+            client.AcceptsClientCalls = info.ClientCalls;
             configure?.Invoke(client);
-            rejection = this.Register(peer, client, hubOptions.MaxClients);
+            rejection = this.AssignUser(peer, client);
+            if (rejection == null)
+                rejection = this.Register(peer, client, hubOptions.MaxClients);
             if (rejection == null)
                 rejection = await this.Connected(peer, client).ConfigureAwait(false);
         }
         return rejection;
     }
+
+
+    /// <summary>
+    /// Works out which user the client belongs to (<see cref="GetUserId"/>) - returns why it can't connect when that throws
+    /// </summary>
+    string? AssignUser(HostPeer peer, HubConnectedClient client)
+    {
+        // the transport's channel answers HubConnection.Get<T>() while the provider runs
+        client.Channel = peer.Channel;
+        try
+        {
+            var connection = HubConnection.From(client);
+            client.UserId = this.GetUserId is { } custom ? custom(connection) : DefaultUserId(connection);
+            return null;
+        }
+        catch (Exception ex)
+        {
+            this.logger?.LogWarning(ex, "GetUserId failed for {Client} on {Hub}", client, this.Name);
+            return ex.Message;
+        }
+    }
+
+
+    static string? DefaultUserId(HubConnection connection)
+        => connection.Get<System.Security.Claims.ClaimsPrincipal>()?.Identity is { IsAuthenticated: true, Name: { Length: > 0 } name } ? name : null;
 
 
     /// <summary>

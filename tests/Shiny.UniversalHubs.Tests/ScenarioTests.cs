@@ -94,12 +94,13 @@ public class ScenarioTests
 sealed class ScenarioTransportFixture : IAsyncDisposable
 {
     public const string Http = "Http";
+    public const string HttpSse = "HttpSse";
     public const string Multipeer = "Multipeer";
     public const string Nearby = "Nearby";
     public const string BluetoothLE = "BluetoothLE";
-    public static readonly string[] Transports = [Http, Multipeer, Nearby, BluetoothLE];
+    public static readonly string[] Transports = [Http, HttpSse, Multipeer, Nearby, BluetoothLE];
 
-    public static bool HandedTheHost(string transport) => transport is Http or BluetoothLE;
+    public static bool HandedTheHost(string transport) => transport is Http or HttpSse or BluetoothLE;
 
     const string HostId = "scenario-host";
 
@@ -171,11 +172,11 @@ sealed class ScenarioTransportFixture : IAsyncDisposable
     }
 
 
-    static HubHostInfo KnownHttpHost(string hubName) => new HubHostInfo("ScenarioHost", "ScenarioHost", HostId).With(
-        typeof(HttpClientTransport),
+    static HubHostInfo KnownHttpHost(string hubName, Type? transport = null) => new HubHostInfo("ScenarioHost", "ScenarioHost", HostId).With(
+        transport ?? typeof(HttpClientTransport),
         new HttpHubEndpoint(new DiscoveredHttpServer("ScenarioHost", new Uri("http://localhost/hubs"), [], 80, new Dictionary<string, string>
         {
-            ["hubs"] = hubName,
+            [transport == typeof(HttpSseClientTransport) ? "sse" : "hubs"] = hubName,
             ["proto"] = UniversalHubProtocol.Version.ToString(),
             ["hostId"] = HostId
         })),
@@ -210,6 +211,17 @@ sealed class ScenarioTransportFixture : IAsyncDisposable
                     })
                     .AddHub<ScenarioHub>(ScenarioConstants.HubName, h => h.UseHttp(ScenarioConstants.MdnsServiceType))
                     .AddHub<ScenarioSideHub>(ScenarioConstants.SideHubName, h => h.UseHttp(ScenarioConstants.MdnsServiceType)));
+                break;
+
+            case HttpSse:
+                builder.Services.AddUniversalServer(server => this.Server(server)
+                    .Http(o =>
+                    {
+                        o.Advertise = false;
+                        o.ManageHttpServer = false;
+                    })
+                    .AddHub<ScenarioHub>(ScenarioConstants.HubName, h => h.UseHttpSse(ScenarioConstants.MdnsServiceType))
+                    .AddHub<ScenarioSideHub>(ScenarioConstants.SideHubName, h => h.UseHttpSse(ScenarioConstants.MdnsServiceType)));
                 break;
 
             case Multipeer:
@@ -258,6 +270,20 @@ sealed class ScenarioTransportFixture : IAsyncDisposable
                 ));
                 this.knownHost = KnownHttpHost(ScenarioConstants.HubName);
                 this.knownSideHost = KnownHttpHost(ScenarioConstants.SideHubName);
+                break;
+
+            case HttpSse:
+                this.clientTransport = typeof(HttpSseClientTransport);
+                client.AddUniversalHubClient<IScenarioHub>(ScenarioConstants.HubName, o => o.UseHttpSse(
+                    ScenarioConstants.MdnsServiceType,
+                    h => h.MessageHandlerFactory = () => this.app.Server.CreateInMemoryHandler()
+                ));
+                client.AddUniversalHubClient<IScenarioSideHub>(ScenarioConstants.SideHubName, o => o.UseHttpSse(
+                    ScenarioConstants.MdnsServiceType,
+                    h => h.MessageHandlerFactory = () => this.app.Server.CreateInMemoryHandler()
+                ));
+                this.knownHost = KnownHttpHost(ScenarioConstants.HubName, typeof(HttpSseClientTransport));
+                this.knownSideHost = KnownHttpHost(ScenarioConstants.SideHubName, typeof(HttpSseClientTransport));
                 break;
 
             case Multipeer:

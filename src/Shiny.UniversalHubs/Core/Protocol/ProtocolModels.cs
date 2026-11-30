@@ -14,7 +14,14 @@ public sealed record HandshakeInfo(
     Dictionary<string, string>? Properties,
     bool Resumable = false,
     string? Serializer = null
-);
+)
+{
+    /// <summary>
+    /// The client answers the host's client calls (contract delegate properties) - absent from older clients, which the
+    /// host never calls
+    /// </summary>
+    public bool ClientCalls { get; init; }
+}
 
 /// <summary>
 /// The host's answer to a handshake

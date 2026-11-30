@@ -51,6 +51,23 @@ public class UniversalServerOptions
     public int ResumeBufferSize { get; set; } = 128;
 
     /// <summary>
+    /// Which user a connection belongs to - what <c>Clients.User(id)</c>, <c>Clients.Users(...)</c> and
+    /// <c>IHubContext.DisconnectUser</c> address. Runs once per connection, when the client connects (before
+    /// OnConnectedAsync), on every transport; null means no user. The default is the authenticated name of the
+    /// connection's ClaimsPrincipal - the HTTP request's User - and null on transports without one. Over BLE, Multipeer or
+    /// Nearby, derive it from what the client sent (eg. a token in its handshake properties:
+    /// <c>c =&gt; Verify(c.Client.Properties["token"])</c>).
+    /// </summary>
+    public Func<HubConnection, string?>? GetUserId { get; set; }
+
+    /// <summary>
+    /// How long the host waits for a client to answer a client call (a contract delegate property, eg.
+    /// <c>await Clients.Caller.ConfirmMove(...)</c>) before it gives up with a TimeoutException. A link that drops fails the
+    /// call at once. Zero or less waits for as long as the client stays connected.
+    /// </summary>
+    public TimeSpan ClientCallTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
     /// Gate for file transfers, on every transport - return false to refuse. The rest of the rules are the
     /// <see cref="EnableFileTransfers"/> settings: directory, uploads/downloads allowed, overwrite and MaxUploadSize.
     /// </summary>

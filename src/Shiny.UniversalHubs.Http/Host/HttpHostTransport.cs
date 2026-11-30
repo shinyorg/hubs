@@ -1,10 +1,5 @@
-using System.Net;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
-using Shiny.Net.Discovery;
 using Shiny.Net.HttpServer;
-using Shiny.Net.HttpServer.Discovery;
 using Shiny.Net.HttpServer.WebSockets;
 
 namespace Shiny.UniversalHubs;
@@ -12,8 +7,8 @@ namespace Shiny.UniversalHubs;
 public static class HttpConnectionExtensions
 {
     /// <summary>
-    /// The HTTP request the client's WebSocket was opened with - its User, headers and connection - null on the other
-    /// transports
+    /// The HTTP request the client connected with - its WebSocket's, or its event stream's when it has no WebSocket
+    /// (HttpSseHostTransport): its User, headers and connection. Null on the other transports.
     /// </summary>
     public static HttpContext? HttpContext(this HubConnection connection) => connection.Get<HttpContext>();
 }
@@ -37,6 +32,22 @@ public static class HttpHostExtensions
 
 
     /// <summary>
+    /// How this dynamic hub is served over HTTP without WebSockets (HttpSseHostTransport) - by default under
+    /// HttpTransportOptions.ServiceType, not through tunnels
+    /// </summary>
+    /// <param name="mdnsServiceType">One of HttpTransportOptions.DynamicServiceTypes</param>
+    /// <param name="allowTunnel">Let clients reach it through a tunnel (the public internet)</param>
+    public static DynamicHubDefinition UseHttpSse(this DynamicHubDefinition definition, string? mdnsServiceType = null, bool allowTunnel = false)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        if (mdnsServiceType != null)
+            UniversalHubProtocol.ValidateServiceType(mdnsServiceType);
+
+        return definition.With(new HttpSseHubSettings(mdnsServiceType, allowTunnel));
+    }
+
+
+    /// <summary>
     /// Serves this hub over HTTP: a WebSocket at <c>{BasePath}/{hub name}</c> carrying the hub session (calls, pushes,
     /// files and media channels), advertised over mDNS
     /// </summary>
@@ -50,83 +61,98 @@ public static class HttpHostExtensions
     /// doesn't allow it answers 404. Set up the tunnel itself on the HttpServer (eg. AddQuickTunnel from
     /// Shiny.Net.HttpServer.Ssh), and put authentication in front of anything you share this way.
     /// </param>
-    public static UniversalHubBuilder UseHttp(this UniversalHubBuilder hub, string? mdnsServiceType = null, bool allowTunnel = false)
+    /// <param name="serverSentEvents">
+    /// Also serve it without WebSockets - <see cref="UseHttpSse(UniversalHubBuilder, string?, bool)"/> with the same
+    /// service type and tunnel setting - for clients behind proxies that strip WebSocket upgrades. A client that has both
+    /// (<c>o.UseHttp(..., h =&gt; h.FallbackToServerSentEvents = true)</c>) tries the WebSocket first.
+    /// </param>
+    public static UniversalHubBuilder UseHttp(this UniversalHubBuilder hub, string? mdnsServiceType = null, bool allowTunnel = false, bool serverSentEvents = false)
     {
         ArgumentNullException.ThrowIfNull(hub);
         if (mdnsServiceType != null)
             UniversalHubProtocol.ValidateServiceType(mdnsServiceType);
 
         hub.Use<HttpHostTransport>(new HttpHubSettings(mdnsServiceType, allowTunnel));
-        hub.Server.SetUpTransport<HttpHostTransport>(AddHttpTransport);
+        hub.Server.SetUpTransport<HttpHostTransport>(HttpHubServer.Register);
+        if (serverSentEvents)
+            hub.UseHttpSse(mdnsServiceType, allowTunnel);
+
         return hub;
     }
 
 
     /// <summary>
-    /// HTTP hosting settings: the base path, mDNS, the server's lifetime
+    /// Serves this hub over HTTP without WebSockets, for clients behind proxies that strip WebSocket upgrades: Server-Sent
+    /// Events down (<c>GET {BasePath}/{hub name}/sse</c>) and plain POSTs up, so every message the client sends goes
+    /// through the HttpServer's middleware and authentication. The same hub session as every other transport - calls,
+    /// pushes, files, media channels, resume - advertised over mDNS beside the WebSocket hubs. Shares the HttpServer and
+    /// <see cref="Http"/>'s settings with <see cref="UseHttp(UniversalHubBuilder, string?, bool, bool)"/>.
+    /// </summary>
+    /// <param name="mdnsServiceType">The mDNS service type the hub is advertised under - null for HttpTransportOptions.ServiceType</param>
+    /// <param name="allowTunnel">Let clients reach this hub through a tunnel - the public internet</param>
+    public static UniversalHubBuilder UseHttpSse(this UniversalHubBuilder hub, string? mdnsServiceType = null, bool allowTunnel = false)
+    {
+        ArgumentNullException.ThrowIfNull(hub);
+        if (mdnsServiceType != null)
+            UniversalHubProtocol.ValidateServiceType(mdnsServiceType);
+
+        hub.Use<HttpSseHostTransport>(new HttpSseHubSettings(mdnsServiceType, allowTunnel));
+        hub.Server.SetUpTransport<HttpSseHostTransport>(HttpHubServer.Register);
+
+        // server.Http(...) holds settings both HTTP transports share - with no WebSocket hub, they're this one's
+        if (!hub.Transports.Contains(typeof(HttpHostTransport)) && !hub.Server.Hubs.Any(x => x.Transports.Contains(typeof(HttpHostTransport))))
+            hub.Server.TransportSetups.Remove(typeof(HttpHostTransport));
+
+        return hub;
+    }
+
+
+    /// <summary>
+    /// HTTP hosting settings, for both HTTP transports (WebSocket and Server-Sent Events): the base path, mDNS, the
+    /// server's lifetime
     /// </summary>
     public static UniversalServerBuilder Http(this UniversalServerBuilder server, Action<HttpTransportOptions> configure)
     {
         ArgumentNullException.ThrowIfNull(server);
         ArgumentNullException.ThrowIfNull(configure);
         server.Configure<HttpHostTransport, HttpTransportOptions>(configure);
-        server.SetUpTransport<HttpHostTransport>(AddHttpTransport);
+        SetUpShared(server);
         return server;
     }
 
 
     /// <summary>
-    /// The HttpServer itself: address, port, TLS, middleware, your own routes. It binds every interface on a free port
-    /// unless the server was already registered with AddShinyHttpServer.
+    /// The HttpServer itself, for both HTTP transports: address, port, TLS, middleware, your own routes. It binds every
+    /// interface on a free port unless the server was already registered with AddShinyHttpServer.
     /// </summary>
     public static UniversalServerBuilder HttpServer(this UniversalServerBuilder server, Action<ShinyHttpServerBuilder> configure)
     {
         ArgumentNullException.ThrowIfNull(server);
         ArgumentNullException.ThrowIfNull(configure);
         server.Configure<HttpHostTransport, ShinyHttpServerBuilder>(configure);
-        server.SetUpTransport<HttpHostTransport>(AddHttpTransport);
+        SetUpShared(server);
         return server;
     }
 
 
-    static void AddHttpTransport(IServiceCollection services, UniversalServerBuilder server)
+    /// <summary>
+    /// Sets up HTTP without WebSockets (HttpSseHostTransport) on the server, for dynamic hubs - static hubs set it up
+    /// themselves with UseHttpSse. Its settings are <see cref="Http"/>'s.
+    /// </summary>
+    public static UniversalServerBuilder HttpSse(this UniversalServerBuilder server)
     {
-        var options = new HttpTransportOptions();
-        foreach (var c in server.GetConfigurations<HttpHostTransport, HttpTransportOptions>())
-            c(options);
+        ArgumentNullException.ThrowIfNull(server);
+        server.SetUpTransport<HttpSseHostTransport>(HttpHubServer.Register);
+        return server;
+    }
 
-        foreach (var type in options.DynamicServiceTypes)
-            UniversalHubProtocol.ValidateServiceType(type);
 
-        var serverExisted = services.Any(x => x.ServiceType == typeof(HttpServerOptions));
-        services.AddShinyHttpServer(http =>
-        {
-            if (!serverExisted)
-            {
-                // reachable from other devices, on whatever port is free - mDNS tells clients which
-                http.Options.Address = IPAddress.Any;
-                http.Options.Port = 0;
-            }
-            foreach (var c in server.GetConfigurations<HttpHostTransport, ShinyHttpServerBuilder>())
-                c(http);
-
-            http.Services.AddMdns();
-            http.Services.AddSingleton(options);
-            http.Services.TryAddSingleton(sp => new HttpHostTransport(
-                sp,
-                sp.GetRequiredService<HttpTransportOptions>(),
-                sp.GetRequiredService<UniversalServerOptions>(),
-                sp.GetRequiredService<HubProtocolOptions>(),
-                sp.GetService<ILogger<HttpHostTransport>>()
-            ));
-            http.Services.AddSingleton<IHubTransport>(sp => sp.GetRequiredService<HttpHostTransport>());
-            http.Configure(app => app.MapRoute(
-                HttpMethods.Get,
-                UniversalHubProtocol.HubPath(options.BasePath, "{hub}"),
-                ctx => ctx.RequestServices.GetRequiredService<HttpHostTransport>().Accept(ctx),
-                new DisableRequestTimeoutAttribute()
-            ));
-        }, autoStart: false); // IUniversalHubHost starts and stops it
+    // settings with no HTTP hub yet are a mistake the server's validation reports - unless the hubs are served without
+    // WebSockets, when they are that transport's
+    static void SetUpShared(UniversalServerBuilder server)
+    {
+        if (!server.IsSetUp<HttpSseHostTransport>() || server.IsSetUp<HttpHostTransport>())
+            server.SetUpTransport<HttpHostTransport>(HttpHubServer.Register);
     }
 }
 
@@ -136,30 +162,25 @@ public static class HttpHostExtensions
 /// the peer-to-peer transports do (Multipeer, Nearby), and an mDNS advertisement per service type. Added with
 /// <c>hub.UseHttp(...)</c>.
 /// </summary>
-public sealed class HttpHostTransport : IHubTransport, IDynamicHubTransport
+public sealed class HttpHostTransport : IHubTransport, IDynamicHubTransport, IHttpHubTransport
 {
-    readonly IServiceProvider services;
-    readonly HttpTransportOptions options;
+    readonly HttpHubServer server;
     readonly UniversalServerOptions serverOptions;
     readonly HubProtocolOptions protocolOptions;
     readonly ILogger? logger;
     readonly object gate = new();
     readonly HashSet<IHubBinding> running = new();
-    readonly List<IHttpServerAdvertiser> advertisers = new();
     readonly HashSet<PeerHostSession> sessions = new();
-    bool startedServer;
 
 
     internal HttpHostTransport(
-        IServiceProvider services,
-        HttpTransportOptions options,
+        HttpHubServer server,
         UniversalServerOptions serverOptions,
         HubProtocolOptions protocolOptions,
         ILogger<HttpHostTransport>? logger = null
     )
     {
-        this.services = services;
-        this.options = options;
+        this.server = server;
         this.serverOptions = serverOptions;
         this.protocolOptions = protocolOptions;
         this.logger = logger;
@@ -184,14 +205,13 @@ public sealed class HttpHostTransport : IHubTransport, IDynamicHubTransport
             return this.running.Contains(hub);
     }
 
-    public IReadOnlyList<string> ListenUrls => this.AnyRunning ? this.Server.ListenUrls : [];
+    public IReadOnlyList<string> ListenUrls => this.AnyRunning ? this.server.Server.ListenUrls : [];
 
-    HttpServer Server => this.services.GetRequiredService<HttpServer>();
-    internal UniversalHubHost Host => this.services.GetRequiredService<UniversalHubHost>();
+    internal UniversalHubHost Host => this.server.Host;
     internal UniversalServerOptions ServerOptions => this.serverOptions;
     internal ILogger? Logger => this.logger;
 
-    IReadOnlyList<IHubBinding> Running
+    IReadOnlyList<IHubBinding> IHttpHubTransport.RunningHubs
     {
         get
         {
@@ -200,12 +220,7 @@ public sealed class HttpHostTransport : IHubTransport, IDynamicHubTransport
         }
     }
 
-
-    internal IHubBinding? FindRunning(string? key)
-    {
-        lock (this.gate)
-            return this.running.FirstOrDefault(x => x.Key.Equals(key, StringComparison.OrdinalIgnoreCase));
-    }
+    string? IHttpHubTransport.ServiceTypeOf(IHubBinding hub) => hub.GetSettings<HttpHubSettings>()?.ServiceType;
 
 
     internal IReadOnlyList<PeerHostSession> Sessions
@@ -230,12 +245,8 @@ public sealed class HttpHostTransport : IHubTransport, IDynamicHubTransport
     /// </summary>
     internal async ValueTask Accept(HttpContext ctx)
     {
-        var key = ctx.Request.RouteValues.TryGetValue("hub", out var value) ? value?.ToString() : null;
-        var hub = this.Host.FindByKey(key);
-        if (hub != null && !hub.UsesTransport(this))
-            hub = null;
-
-        if (hub == null || (ctx.Connection.IsTunneled && hub.GetSettings<HttpHubSettings>()?.AllowTunnel != true))
+        var hub = this.server.FindHub(ctx, this, x => x.GetSettings<HttpHubSettings>()?.AllowTunnel == true);
+        if (hub == null)
         {
             ctx.Response.StatusCode = StatusCodes.Status404NotFound;
             return;
@@ -249,13 +260,13 @@ public sealed class HttpHostTransport : IHubTransport, IDynamicHubTransport
 
         var accept = new WebSocketAcceptOptions
         {
-            MaxMessageLength = this.MaxMessageLength,
+            MaxMessageLength = HttpHubServer.MaxMessageLength(this.serverOptions, this.protocolOptions),
             KeepAliveInterval = TimeSpan.FromSeconds(15)
         };
         await using var socket = await ctx.AcceptWebSocketAsync(accept);
         var remote = ctx.Connection.ConnectionId.ToString();
         PeerHostSession? session = null;
-        var connection = new WebSocketPeerConnection(remote, new ServerFrames(socket), this.logger, this.CreateFileLimits(() => session));
+        var connection = new WebSocketPeerConnection(remote, new ServerFrames(socket), this.logger, HttpHubServer.CreateFileLimits(this.serverOptions, () => session));
         session = new PeerHostSession(new SessionTransport(this, hub, ctx), connection);
         lock (this.sessions)
             this.sessions.Add(session);
@@ -275,49 +286,17 @@ public sealed class HttpHostTransport : IHubTransport, IDynamicHubTransport
     }
 
 
-    /// <summary>
-    /// A client sends files only as uploads: once it has hand-shaken with a hub, to a host that takes uploads, under the
-    /// host's size limit. The session itself then matches each file to the upload it asked for.
-    /// </summary>
-    WebSocketFileLimits CreateFileLimits(Func<PeerHostSession?> session)
-    {
-        var ft = this.serverOptions.FileTransfers;
-        return new WebSocketFileLimits(
-            ft?.MaxUploadSize,
-            WebSocketFileLimits.DefaultMaxOpenFiles,
-            (name, _) => ft is { AllowUploads: true }
-                && session()?.Binding != null
-                && PeerProtocol.ReadFileResourceId(name) != null
-        );
-    }
-
-
-    /// <summary>
-    /// The largest WebSocket message either side sends: a full payload or media packet, with the peer-link framing
-    /// </summary>
-    int MaxMessageLength => Math.Max(
-        Math.Max(this.protocolOptions.MaxPayloadSize, this.serverOptions.MediaChannels?.MaxPacketSize ?? 0),
-        WebSocketPeerConnection.FileChunkSize
-    ) + 64 * 1024;
-
-
     public async Task Start(IReadOnlyList<IHubBinding> hubs, CancellationToken cancellationToken)
     {
-        await LocalNetworkAccess.Ensure(this.services).ConfigureAwait(false);
-        var server = this.Server;
-        if (this.options.ManageHttpServer && !server.IsRunning)
-        {
-            await server.StartAsync(cancellationToken).ConfigureAwait(false);
-            this.startedServer = true;
-        }
+        await this.server.Starting(cancellationToken).ConfigureAwait(false);
         lock (this.gate)
         {
             foreach (var hub in hubs)
                 this.running.Add(hub);
         }
 
-        await this.Readvertise(cancellationToken).ConfigureAwait(false);
-        this.logger?.LogInformation("HTTP hosting {Hubs} on {Urls}", String.Join(", ", hubs.Select(x => x.Name)), String.Join(", ", server.ListenUrls));
+        await this.server.Readvertise(cancellationToken).ConfigureAwait(false);
+        this.logger?.LogInformation("HTTP hosting {Hubs} on {Urls}", String.Join(", ", hubs.Select(x => x.Name)), String.Join(", ", this.server.Server.ListenUrls));
     }
 
 
@@ -330,24 +309,26 @@ public sealed class HttpHostTransport : IHubTransport, IDynamicHubTransport
                 this.running.Remove(hub);
         }
 
-        await this.Readvertise(CancellationToken.None).ConfigureAwait(false);
-
-        var stopping = this.Sessions.Where(x => x.Binding != null && hubs.Contains(x.Binding)).ToList();
-        await Task.WhenAll(stopping.Select(x => x.Binding!.Endpoint.Disconnect(x.ConnectionId, disconnect))).ConfigureAwait(false);
-
-        // sessions still waiting to hand-shake with a hub that stopped have nowhere to go
-        foreach (var session in this.Sessions.Where(x => x.Binding == null && x.PeerTransport is SessionTransport t && hubs.Contains(t.Requested)))
-            session.Close();
-
-        if (!this.AnyRunning && this.startedServer)
-        {
-            this.startedServer = false;
-            await this.Server.StopAsync().ConfigureAwait(false);
-        }
+        await this.server.Readvertise(CancellationToken.None).ConfigureAwait(false);
+        await StopSessions(this.Sessions, hubs, disconnect).ConfigureAwait(false);
+        await this.server.Stopped().ConfigureAwait(false);
     }
 
 
-    public Task HostRenamed(CancellationToken cancellationToken) => this.Readvertise(cancellationToken);
+    /// <summary>
+    /// Disconnects the sessions of hubs that stopped - and closes those still waiting to hand-shake with one
+    /// </summary>
+    internal static async Task StopSessions(IReadOnlyList<PeerHostSession> sessions, IReadOnlyList<IHubBinding> hubs, HubDisconnect disconnect)
+    {
+        var stopping = sessions.Where(x => x.Binding != null && hubs.Contains(x.Binding)).ToList();
+        await Task.WhenAll(stopping.Select(x => x.Binding!.Endpoint.Disconnect(x.ConnectionId, disconnect))).ConfigureAwait(false);
+
+        foreach (var session in sessions.Where(x => x.Binding == null && x.PeerTransport is IHttpSessionTransport t && hubs.Contains(t.Requested)))
+            session.Close();
+    }
+
+
+    public Task HostRenamed(CancellationToken cancellationToken) => this.server.Readvertise(cancellationToken);
 
 
     // ---- dynamic hubs ----
@@ -355,71 +336,8 @@ public sealed class HttpHostTransport : IHubTransport, IDynamicHubTransport
     object? IDynamicHubTransport.CreateSettings(DynamicHubDefinition definition)
     {
         var settings = definition.GetSettings<HttpHubSettings>() ?? new HttpHubSettings(null, false);
-        var type = settings.ServiceType ?? this.options.ServiceType;
-        IList<string> allowed = this.options.DynamicServiceTypes.Count == 0 ? [this.options.ServiceType] : this.options.DynamicServiceTypes;
-        if (!allowed.Contains(type, StringComparer.OrdinalIgnoreCase))
-            throw new InvalidOperationException($"{type} isn't one of this host's dynamic hub service types ({String.Join(", ", allowed)})");
-
+        this.server.CheckDynamicServiceType(settings.ServiceType);
         return settings;
-    }
-
-
-    /// <summary>
-    /// Replaces the mDNS advertisements with ones for the hubs running over HTTP now
-    /// </summary>
-    async Task Readvertise(CancellationToken cancellationToken)
-    {
-        foreach (var advertiser in this.advertisers)
-        {
-            try
-            {
-                await advertiser.DisposeAsync().ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                this.logger?.LogDebug(ex, "mDNS goodbye failed");
-            }
-        }
-        this.advertisers.Clear();
-
-        var running = this.Running;
-        if (!this.options.Advertise || running.Count == 0)
-            return;
-
-        try
-        {
-            await this.Advertise(this.Server, running, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            // hosting still works for anyone who has the address - only discovery is lost
-            this.logger?.LogWarning(ex, "mDNS advertising failed");
-        }
-    }
-
-
-    /// <summary>
-    /// One advertisement per mDNS service type, listing the hubs advertised under it
-    /// </summary>
-    async Task Advertise(HttpServer server, IReadOnlyList<IHubBinding> hubs, CancellationToken cancellationToken)
-    {
-        var mdns = this.services.GetService<IMdnsManager>() ?? throw new InvalidOperationException("No IMdnsManager is registered");
-        var name = String.IsNullOrWhiteSpace(this.serverOptions.LocalName) ? "Hub host" : this.serverOptions.LocalName;
-
-        foreach (var (serviceType, keys) in GetAdvertisements(hubs, this.options.ServiceType))
-        {
-            var advertiser = await server.AdvertiseAsync(mdns, o =>
-            {
-                o.ServiceType = serviceType;
-                o.InstanceName = name;
-                o.Path = this.options.BasePath;
-                o.TxtRecords[UniversalHubProtocol.TxtProtocol] = UniversalHubProtocol.Version.ToString();
-                o.TxtRecords[UniversalHubProtocol.TxtHostId] = this.serverOptions.HostId;
-                o.TxtRecords[UniversalHubProtocol.TxtName] = name;
-                o.TxtRecords[UniversalHubProtocol.TxtHubs] = keys;
-            }, cancellationToken).ConfigureAwait(false);
-            this.advertisers.Add(advertiser);
-        }
     }
 
 
@@ -427,26 +345,16 @@ public sealed class HttpHostTransport : IHubTransport, IDynamicHubTransport
     /// Groups hubs by the mDNS service type they are advertised under: (service type, comma separated hub names)
     /// </summary>
     internal static IReadOnlyList<(string ServiceType, string Hubs)> GetAdvertisements(IEnumerable<IHubBinding> hubs, string defaultServiceType)
-    {
-        var list = new List<(string, string)>();
-        foreach (var group in hubs.GroupBy(x => x.GetSettings<HttpHubSettings>()?.ServiceType ?? defaultServiceType, StringComparer.OrdinalIgnoreCase))
-        {
-            var keys = String.Join(",", group.Select(x => x.Key.ToLowerInvariant()));
-
-            // a TXT string holds 255 bytes including "hubs="
-            if (keys.Length + UniversalHubProtocol.TxtHubs.Length + 1 > 255)
-                throw new InvalidOperationException($"Too many hubs to advertise as {group.Key} over mDNS - their names don't fit in one TXT record");
-
-            list.Add((group.Key, keys));
-        }
-        return list;
-    }
+        => HttpHubServer
+            .GetAdvertisements(hubs.Select(x => new AdvertisedHub(x.Key, x.GetSettings<HttpHubSettings>()?.ServiceType, false)), defaultServiceType)
+            .Select(x => (x.ServiceType, x.WebSocketHubs))
+            .ToList();
 
 
     /// <summary>
     /// What one HTTP session needs from the transport: the hub its URL named, and the request it came in on
     /// </summary>
-    sealed class SessionTransport(HttpHostTransport http, IHubBinding hub, HttpContext context) : IPeerHostTransport
+    sealed class SessionTransport(HttpHostTransport http, IHubBinding hub, HttpContext context) : IHttpSessionTransport
     {
         public IHubTransport HubTransport => http;
         public string ConnectionPrefix => HubConnection.HttpPrefix;
@@ -460,6 +368,7 @@ public sealed class HttpHostTransport : IHubTransport, IDynamicHubTransport
             => hub.Key.Equals(key, StringComparison.OrdinalIgnoreCase) && http.IsRunning(hub) ? hub : null;
 
         public object CreatePeer(IPeerConnection connection) => context;
+        public object? GetFeature(object peer, Type type) => HttpHubServer.GetFeature(peer, type);
         public void Remove(PeerHostSession session) => http.Remove(session);
         public IEnumerable<PeerHostSession> Sessions => http.Sessions;
     }
@@ -493,4 +402,13 @@ public sealed class HttpHostTransport : IHubTransport, IDynamicHubTransport
             }
         }
     }
+}
+
+
+/// <summary>
+/// An HTTP session's transport: the hub its URL named
+/// </summary>
+internal interface IHttpSessionTransport : IPeerHostTransport
+{
+    IHubBinding Requested { get; }
 }

@@ -32,7 +32,13 @@ public interface IScenarioHub
 
     Task Kick(string reason);
 
+    /// <summary>Pushes count numbers, then asks the caller's Question handler and returns its answer - or the failure's message, prefixed "failed:"</summary>
+    Task<string> AskMe(string question, int pushesFirst);
+
     event Action<int> Numbered;
+
+    /// <summary>A client call: the host asks, the client answers</summary>
+    Func<string, Task<string>> Question { get; set; }
 }
 
 

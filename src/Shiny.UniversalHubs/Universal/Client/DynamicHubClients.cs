@@ -25,6 +25,13 @@ public interface IDynamicHubCalls
     /// The host raised an event: its name and serialized arguments, one at a time in the order they were sent
     /// </summary>
     event Action<string, IReadOnlyList<ReadOnlyMemory<byte>>>? Pushed;
+
+    /// <summary>
+    /// Answers the host's client calls (<c>DynamicHubPush.Call</c>, or a compiled hub's contract delegate properties): the
+    /// call's name and serialized arguments in, its serialized result out (empty for none). A call the handler throws
+    /// for - or any call while it is null - fails on the host with the exception's message.
+    /// </summary>
+    Func<string, IReadOnlyList<ReadOnlyMemory<byte>>, CancellationToken, Task<ReadOnlyMemory<byte>>>? CallHandler { get; set; }
 }
 
 
@@ -112,6 +119,15 @@ internal sealed class DynamicHubProxy(HubClientServices services, string hubName
 
     public event Action<string, IReadOnlyList<ReadOnlyMemory<byte>>>? Pushed;
 
+    public Func<string, IReadOnlyList<ReadOnlyMemory<byte>>, CancellationToken, Task<ReadOnlyMemory<byte>>>? CallHandler { get; set; }
+
+    protected override async Task<byte[]?> OnClientCall(string name, HubArgumentReader args, CancellationToken cancellationToken)
+    {
+        var handler = this.CallHandler ?? throw this.MissingClientHandler(name);
+        var result = await handler(name, ReadAll(args), cancellationToken).ConfigureAwait(false);
+        return result.ToArray();
+    }
+
     public Task<ReadOnlyMemory<byte>> Invoke(string method, IReadOnlyList<ReadOnlyMemory<byte>> arguments, CancellationToken cancellationToken = default)
         => this.InvokeSerializedCore(method, this.Write(arguments), cancellationToken);
 
@@ -121,13 +137,15 @@ internal sealed class DynamicHubProxy(HubClientServices services, string hubName
             yield return item;
     }
 
-    protected override void OnPush(string name, HubArgumentReader args)
+    protected override void OnPush(string name, HubArgumentReader args) => this.Pushed?.Invoke(name, ReadAll(args));
+
+    static ReadOnlyMemory<byte>[] ReadAll(HubArgumentReader args)
     {
         var values = new ReadOnlyMemory<byte>[args.Count];
         for (var i = 0; i < values.Length; i++)
             values[i] = args.ReadSerialized().ToArray();
 
-        this.Pushed?.Invoke(name, values);
+        return values;
     }
 
     HubArgumentWriter Write(IReadOnlyList<ReadOnlyMemory<byte>> arguments)

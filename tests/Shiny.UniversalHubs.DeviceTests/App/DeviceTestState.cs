@@ -111,6 +111,7 @@ public static class DeviceTransports
     {
         TransportNames.BluetoothLE => typeof(BleHostTransport),
         TransportNames.Http => typeof(HttpHostTransport),
+        TransportNames.HttpSse => typeof(HttpSseHostTransport),
         TransportNames.Multipeer => typeof(MultipeerHostTransport),
         TransportNames.Nearby => typeof(NearbyHostTransport),
         _ => throw new ArgumentException($"Unknown transport '{name}'")
@@ -120,6 +121,7 @@ public static class DeviceTransports
     {
         TransportNames.BluetoothLE => typeof(BleClientTransport),
         TransportNames.Http => typeof(HttpClientTransport),
+        TransportNames.HttpSse => typeof(HttpSseClientTransport),
         TransportNames.Multipeer => typeof(MultipeerClientTransport),
         TransportNames.Nearby => typeof(NearbyClientTransport),
         _ => throw new ArgumentException($"Unknown transport '{name}'")

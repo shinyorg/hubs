@@ -26,10 +26,11 @@ public static class TransportNames
 {
     public const string BluetoothLE = "BluetoothLE";
     public const string Http = "Http";
+    public const string HttpSse = "HttpSse";
     public const string Multipeer = "Multipeer";
     public const string Nearby = "Nearby";
 
-    public static readonly string[] All = [BluetoothLE, Http, Multipeer, Nearby];
+    public static readonly string[] All = [BluetoothLE, Http, HttpSse, Multipeer, Nearby];
 }
 
 

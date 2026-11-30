@@ -129,6 +129,7 @@ internal sealed class FrameHostSession
             return;
 
         link.CancelCalls();
+        link.ClientCalls.Close(new HubDisconnectedException("The client's link went before it answered"));
         if (link.ConnectionId is { } id)
             this.endpoint.Disconnected(id, link.Channel, disconnect);
     }
@@ -178,6 +179,7 @@ internal sealed class FrameHostSession
     {
         this.links.TryRemove(new KeyValuePair<string, FrameHostLink>(link.LinkId, link));
         link.CancelCalls();
+        link.ClientCalls.Close(new HubDisconnectedException("The client was disconnected before it answered"));
     }
 
 
@@ -219,6 +221,14 @@ internal sealed class FrameHostSession
                     await this.OnRename(link, message).ConfigureAwait(false);
                     break;
 
+                case FrameKind.ClientCallResult:
+                    link.ClientCalls.Complete(FrameHostLink.ClientCallId(message.MessageId), message.Payload);
+                    break;
+
+                case FrameKind.ClientCallError:
+                    link.ClientCalls.Fail(FrameHostLink.ClientCallId(message.MessageId), ReadClientError(message));
+                    break;
+
                 // answered straight away, with no hub code - the round trip is the link's latency
                 case FrameKind.Ping:
                     await this.Send(link, FrameKind.Pong, message.MessageId, null, ReadOnlyMemory<byte>.Empty, this.lifetime.Token).ConfigureAwait(false);
@@ -232,6 +242,20 @@ internal sealed class FrameHostSession
         catch (Exception ex)
         {
             this.logger?.LogError(ex, "Unhandled error dispatching {Kind} {Id} from {Peer}", message.Kind, message.MessageId, link.LinkId);
+        }
+    }
+
+
+    static Exception ReadClientError(HubMessage message)
+    {
+        try
+        {
+            var error = ProtocolSerializer.ReadError(message.Payload);
+            return new HubRemoteException(error.ErrorType, error.Message);
+        }
+        catch (Exception ex)
+        {
+            return new HubProtocolException($"Unreadable client call error: {ex.Message}");
         }
     }
 
@@ -574,6 +598,17 @@ internal sealed class FrameHostLink
     /// </summary>
     public IHubPeerChannel Channel { get; }
 
+    /// <summary>
+    /// The host's calls to the client on this link, waiting for its answers
+    /// </summary>
+    public PendingClientCalls ClientCalls { get; } = new();
+
+    /// <summary>
+    /// Client call ids travel with the high bit set, like every host allocated id
+    /// </summary>
+    public static ushort ClientCallFrameId(uint id) => (ushort)(0x8000 | (id & 0x7FFF));
+    public static uint ClientCallId(ushort frameId) => (uint)(frameId & 0x7FFF);
+
 
     /// <summary>
     /// Host allocated ids have the high bit set so they never collide with client ids
@@ -695,6 +730,43 @@ internal sealed class FrameHostLink
             {
                 // the hub has let the client go - a handshake on this link starts afresh
                 session.Forget(link);
+            }
+        }
+
+        public async Task<Task<ReadOnlyMemory<byte>>> Call(string name, byte[] arguments, CancellationToken cancellationToken)
+        {
+            var (id, answer) = link.ClientCalls.Start(
+                id => _ = this.SendCancel(id),
+                cancellationToken,
+                0x7FFF
+            );
+            try
+            {
+                await session.Send(link, FrameKind.ClientCall, ClientCallFrameId(id), name, arguments, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                link.ClientCalls.Abandon(id);
+                throw;
+            }
+            catch (Exception ex)
+            {
+                link.ClientCalls.Abandon(id);
+                throw new HubDisconnectedException($"Could not send {name} to the client: {ex.Message}");
+            }
+            return answer;
+        }
+
+        async Task SendCancel(uint id)
+        {
+            try
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                await session.Send(link, FrameKind.ClientCallCancel, ClientCallFrameId(id), null, ReadOnlyMemory<byte>.Empty, cts.Token).ConfigureAwait(false);
+            }
+            catch
+            {
+                // the link is gone - the client cancels its calls itself
             }
         }
 

@@ -17,9 +17,9 @@ public static class Matrix
     // DeviceTestSetup) - add it back for Android here when it is back there
     static readonly Dictionary<string, string[]> Supported = new()
     {
-        [Platforms.Ios] = [TransportNames.BluetoothLE, TransportNames.Http, TransportNames.Multipeer],
-        [Platforms.MacOS] = [TransportNames.BluetoothLE, TransportNames.Http, TransportNames.Multipeer],
-        [Platforms.Android] = [TransportNames.BluetoothLE, TransportNames.Http]
+        [Platforms.Ios] = [TransportNames.BluetoothLE, TransportNames.Http, TransportNames.HttpSse, TransportNames.Multipeer],
+        [Platforms.MacOS] = [TransportNames.BluetoothLE, TransportNames.Http, TransportNames.HttpSse, TransportNames.Multipeer],
+        [Platforms.Android] = [TransportNames.BluetoothLE, TransportNames.Http, TransportNames.HttpSse]
     };
 
 

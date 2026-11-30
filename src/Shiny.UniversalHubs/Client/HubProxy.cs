@@ -441,6 +441,32 @@ public abstract class HubProxy : IHubConnection, IDisposable
     protected abstract void OnPush(string name, HubArgumentReader args);
 
 
+    /// <summary>
+    /// Run the matching client handler (a contract delegate property) - implemented by the generated proxy of a contract
+    /// that has client calls
+    /// </summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    protected virtual Task<byte[]?> OnClientCall(string name, HubArgumentReader args, CancellationToken cancellationToken)
+        => throw this.UnknownClientCall(name);
+
+
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    protected byte[] SerializeClientResult<T>(T value) => this.services.Serializer.Serialize(value);
+
+
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    protected HubException MissingClientHandler(string name)
+        => new($"The client has no handler for {name} - assign it on the hub client before the host calls it");
+
+
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    protected HubException UnknownClientCall(string name)
+    {
+        this.logger?.LogWarning("Host called '{Call}' which this contract does not declare - are both sides on the same contract?", name);
+        return new HubException($"The client's contract has no client call {name}");
+    }
+
+
     [EditorBrowsable(EditorBrowsableState.Never)]
     protected void OnUnknownPush(string name)
         => this.logger?.LogWarning("Host pushed '{Event}' which this contract does not declare - are both sides on the same contract?", name);
@@ -469,7 +495,10 @@ public abstract class HubProxy : IHubConnection, IDisposable
         options?.Properties,
         resumable,
         this.services.Serializer.Name
-    );
+    )
+    {
+        ClientCalls = true
+    };
 
 
     void Accept(Connection conn, HandshakeAck ack, HubHandshakeOptions? options)
@@ -629,6 +658,21 @@ public abstract class HubProxy : IHubConnection, IDisposable
 
         public void HostRenamed(string? hostName)
             => conn.Pushes.Writer.TryWrite(new HubMessage(FrameKind.HostRenamed, 0, null, ProtocolSerializer.Serialize(new RenameInfo(hostName))));
+
+        public async Task<byte[]?> Call(string name, ReadOnlyMemory<byte> arguments, CancellationToken cancellationToken)
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, conn.Lifetime.Token);
+            try
+            {
+                // off the transport's receive path - a handler may take as long as the host lets it
+                return await Task.Run(() => client.OnClientCall(name, new HubArgumentReader(client.services.Serializer, arguments), cts.Token), cts.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                client.logger?.LogWarning(ex, "Handler for host call '{Call}' failed", name);
+                throw;
+            }
+        }
 
         public void Closed(HubDisconnect disconnect)
         {

@@ -6,10 +6,15 @@ same time - or over a transport of your own. Every client shares the same hub, g
 connected: players on a plane connect over BLE or Nearby, at home over Wi-Fi.
 
 - A contract interface, a source-generated client proxy, typed host-to-client pushes, groups, streaming.
+- Client calls: the host asks one client and awaits its answer (`bool ok = await Clients.Caller.Confirm("Resign?")`).
+- Users: reach every connection of a signed-in user (`Clients.User(id)`), on every transport.
+- HTTP over WebSockets, or without them (Server-Sent Events down, POSTs up) for proxies that block upgrades - with
+  automatic fallback.
 - Each hub picks its transports, its own serializer, and (over BLE) its own GATT service.
 - Clients find hosts over every transport in one list and connect over the first that works, in an order you choose.
 - Resume after a dropped link, file transfers and media channels (live audio/video packet pipes) on every transport.
 - Hubs defined while the app runs (dynamic hubs).
+- The contract exported as one self-contained file for clients that can't share an assembly.
 - AOT and trim safe - no reflection.
 
 ## Packages
@@ -20,7 +25,7 @@ Every package targets .NET 11 (`net11.0`), with platform builds where they need 
 |---|---|---|---|
 | `Shiny.UniversalHubs` | [![NuGet](https://img.shields.io/nuget/v/Shiny.UniversalHubs.svg)](https://www.nuget.org/packages/Shiny.UniversalHubs) | .NET | Hubs, the host (`AddUniversalServer`, `IUniversalHubHost`, `IHubContext<THub>`), the client (`AddUniversalHubClient`, `IUniversalHubClient<T>`), the transport seams (`IHubTransport`, `IHubClientTransport`), the wire protocols and the source generator. |
 | `Shiny.UniversalHubs.BluetoothLE` | [![NuGet](https://img.shields.io/nuget/v/Shiny.UniversalHubs.BluetoothLE.svg)](https://www.nuget.org/packages/Shiny.UniversalHubs.BluetoothLE) | .NET, Android, iOS, Mac Catalyst | Hubs as GATT characteristics, files and media channels over L2CAP: `UseBluetoothLE(...)`. Registers the platform BLE stacks. |
-| `Shiny.UniversalHubs.Http` | [![NuGet](https://img.shields.io/nuget/v/Shiny.UniversalHubs.Http.svg)](https://www.nuget.org/packages/Shiny.UniversalHubs.Http) | .NET, Android, iOS, Mac Catalyst | Hubs as WebSockets on [Shiny.Net.HttpServer](https://github.com/shinyorg/httpserver), found over mDNS, reachable through tunnels: `UseHttp(...)`. |
+| `Shiny.UniversalHubs.Http` | [![NuGet](https://img.shields.io/nuget/v/Shiny.UniversalHubs.Http.svg)](https://www.nuget.org/packages/Shiny.UniversalHubs.Http) | .NET, Android, iOS, Mac Catalyst | Hubs on [Shiny.Net.HttpServer](https://github.com/shinyorg/httpserver), found over mDNS, reachable through tunnels: a WebSocket per connection (`UseHttp(...)`), or Server-Sent Events + POSTs where WebSockets are blocked (`UseHttpSse(...)`). Replaces the HttpServer Switchboard. |
 | `Shiny.UniversalHubs.Multipeer` | [![NuGet](https://img.shields.io/nuget/v/Shiny.UniversalHubs.Multipeer.svg)](https://www.nuget.org/packages/Shiny.UniversalHubs.Multipeer) | iOS, Mac Catalyst, macOS | Apple devices with no shared network, over MultipeerConnectivity: `UseMultipeer(...)`. |
 | `Shiny.UniversalHubs.Nearby` | [![NuGet](https://img.shields.io/nuget/v/Shiny.UniversalHubs.Nearby.svg)](https://www.nuget.org/packages/Shiny.UniversalHubs.Nearby) | Android, iOS, macOS | Android, iPhones and Macs with no shared network, over Google's Nearby Connections: `UseNearby(...)`. |
 
@@ -42,6 +47,7 @@ public interface IGameHub
     Task JoinTeam(string team);
 
     event Action<GameState> StateChanged;      // pushed by the host
+    Func<string, Task<bool>> Confirm { get; set; }   // called by the host, answered by the client
 }
 
 // the host's implementation - a new instance, in its own DI scope, for every call
@@ -64,7 +70,66 @@ public class GameHub(IGameStore store) : UniversalHub<IGameHub>
 ```
 
 Push from outside a hub with `IHubContext<GameHub>`: `context.Clients.Group("red").StateChanged(state)`,
-`ConnectedClients`, `Disconnect(id)`, `MediaChannelOpened`, `Start()` / `Stop()`.
+`context.Clients.User("allan")...`, `ConnectedClients`, `Disconnect(id)`, `DisconnectUser(id)`, `MediaChannelOpened`,
+`Start()` / `Stop()`.
+
+### Client calls
+
+A get/set property of a delegate type returning `Task` or `Task<T>` (with an optional trailing `CancellationToken`) is a
+call the other way: the host calls it, the client answers.
+
+```csharp
+client.Hub.Confirm = async question => await ShowDialog(question);   // client
+
+bool ok = await this.Clients.Caller.Confirm("Resign?");              // host - or Client(id), or a user with one connection
+```
+
+- **Exactly one client:** a call that resolves to none or several throws `InvalidOperationException`.
+- **In order:** the call reaches the client after the pushes made before it.
+- **Failures:** a handler that throws (or isn't set) fails the host's call with `HubRemoteException`; the host gives up
+  after `UniversalServerOptions.ClientCallTimeout` (30 seconds, `TimeoutException`); a link that drops fails it with
+  `HubDisconnectedException` (calls are never replayed on resume). When the host cancels or times out, the handler's
+  token is cancelled.
+- A client on a library older than client calls is never called: the host throws `HubException` instead.
+- Dynamic hubs call by name: `DynamicHubPush.Call(name, args)`, answered by `IDynamicHubCalls.CallHandler`.
+
+### Users
+
+`UniversalServerOptions.GetUserId` names the user a connection belongs to, once, when it connects:
+
+```csharp
+server.Configure(o => o.GetUserId = c => c.HttpContext()?.User.FindFirst("sub")?.Value
+                                      ?? Verify(c.Client.Properties.GetValueOrDefault("token")));
+
+await this.Clients.User("allan").StateChanged(state);     // every connection of that user, on every transport
+await this.Clients.Users("allan", "kim").StateChanged(state);
+await hubContext.DisconnectUser("allan", "Signed out");
+```
+
+- The default is the authenticated name of the connection's `ClaimsPrincipal` - the HTTP request's user on both HTTP
+  transports - and no user on BLE, Multipeer and Nearby. Over those, derive it from the client's handshake properties
+  (`new HubConnectOptions("Allan", Properties: ...)`).
+- `HubConnectedClient.UserId`, `Context.UserId` and `HubConnection.UserId` have it. User ids are case-sensitive. A
+  `GetUserId` that throws refuses the client with its message.
+
+### Sharing a contract without a shared assembly
+
+Mark the contract `[ExportHubContract]` and set `UniversalHubsContractsOutputPath` in its project: each build writes
+`{Namespace}.{Contract}.Contract.g.cs` there - the interface, every record, class, struct and enum of that project it
+mentions, and a `{Name}ContractJsonContext`. The client compiles that file as it is and gets its proxy from the
+generator.
+
+```csharp
+[UniversalHubContract, ExportHubContract(Namespace = "MyGame.Contracts")]
+public interface IGameHub { ... }
+```
+
+```xml
+<UniversalHubsContractsOutputPath>$(MSBuildThisFileDirectory)../MyGame.Client/Contracts</UniversalHubsContractsOutputPath>
+```
+
+Types from other assemblies (the BCL, packages) are referenced, not copied. A type it can't copy - generic, nested,
+abstract, or with a base class - is reported (`SUH011`) and left for the client to declare.
 
 ## Host
 
@@ -144,6 +209,24 @@ server.HttpServer(http => http.AddQuickTunnel());   // the HttpServer itself: po
 - **Tunnels:** through a tunnel (the public internet), a hub that doesn't allow it answers 404. Put authentication in front
   of anything you share - `connection.HttpContext()` has the request's user.
 - Clients connect to an address you have with `HttpHubHost.FromUrl(new Uri("https://abc.a.pinggy.link"))`.
+- **`connection.HttpContext()`** is the request the client connected with (its `User`, headers), on both HTTP transports.
+
+#### Without WebSockets
+
+Some proxies, firewalls and tunnels won't pass a WebSocket upgrade. The SSE transport carries the same session over plain
+HTTP: Server-Sent Events from the host, POSTs from the client - so every call also goes through the server's middleware
+and authentication.
+
+```csharp
+hub.UseHttp("_mygame._tcp", serverSentEvents: true);   // host: a WebSocket and SSE (or hub.UseHttpSse(...) alone)
+o.UseHttp("_mygame._tcp", h => h.FallbackToServerSentEvents = true);   // client: SSE when the WebSocket can't connect
+```
+
+- `GET {BasePath}/{hub}/sse` opens the event stream; its first event names the line, and the client POSTs its frames to
+  `{BasePath}/{hub}/sse/{line}`. A POST from a different signed-in user than the stream's is refused (403).
+- Both HTTP transports share one HttpServer and one mDNS advertisement (SSE hubs are listed under its `sse` TXT key).
+  `HttpSseHostTransport` / `HttpSseClientTransport` are transports of their own, so they can be ordered, preferred and
+  disabled like any other.
 
 ### Multipeer (Apple devices, no network)
 
@@ -259,6 +342,7 @@ client.Hub.StateChanged += state => ...;
   off by default. Pings travel with everything else on the link, so a busy link shows up in them, and older hosts that
   don't answer pings report `CanMeasureLatency = false`. `await client.ReadSignalStrength()` reads the Bluetooth link's
   RSSI in dBm, and is null on transports with no such number.
+- **Client calls** are answered by assigning the contract's delegate properties: `client.Hub.Confirm = q => ...`.
 - **Everything else** - the proxy, events, `Status`, `Disconnected`, `Rename`, `UploadFile` / `DownloadFile`,
   `OpenMediaChannel` - works the same on every transport.
 
@@ -327,7 +411,7 @@ or can't be asked, hosting and joining over HTTP fail with that reason instead o
 | `HubHostInfo.Ble` / `.Http` / `.Multipeer` / `.Nearby` | `host.Endpoint<BleHubEndpoint>()`, `host.IsSeenOver<HttpClientTransport>()` |
 | `connection.Ble` / `.Http` / `.Multipeer` / `.Nearby` | `connection.Peripheral()`, `connection.HttpContext()`, `connection.MultipeerPeer()`, `connection.NearbyPeer()` |
 | one BLE service for every hub | a service per hub, `advertise:` flag, 16/32-bit UUIDs |
-| HTTP over a Switchboard (SSE + POST, file and media routes) | a WebSocket per hub connection, everything in-band |
+| HTTP over a Switchboard (SSE + POST, file and media routes) | a WebSocket per hub connection (`UseHttp`), or SSE + POST (`UseHttpSse`), everything in-band |
 | `SBH0xx` diagnostics | `SUH0xx` |
 
 ## Sample
