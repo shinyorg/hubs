@@ -21,6 +21,14 @@ public sealed record HandshakeInfo(
     /// host never calls
     /// </summary>
     public bool ClientCalls { get; init; }
+
+    /// <summary>
+    /// Values the host app attached to the connection when it accepted it (eg. HttpHostTransport.AcceptAsync after the
+    /// app authenticated the request) - trusted, unlike <see cref="Properties"/>, which the client sent. Never on the
+    /// wire; null when the transport has none. Becomes <see cref="HubConnectedClient.HostProperties"/>.
+    /// </summary>
+    [JsonIgnore]
+    public IReadOnlyDictionary<string, string>? HostProperties { get; init; }
 }
 
 /// <summary>

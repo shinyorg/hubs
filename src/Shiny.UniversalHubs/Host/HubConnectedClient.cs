@@ -33,7 +33,21 @@ public sealed class HubConnectedClient
     /// connected with, and null on transports that have no user (BLE, Multipeer, Nearby) unless the app says otherwise.
     /// </summary>
     public string? UserId { get; internal set; }
+
+    /// <summary>
+    /// What the client sent in its handshake (<c>HubConnectOptions.Properties</c>) - the client's word, so verify anything
+    /// you rely on (eg. a token, in ValidateClient). For values you can trust, see <see cref="HostProperties"/>.
+    /// </summary>
     public IReadOnlyDictionary<string, string> Properties { get; }
+
+    /// <summary>
+    /// What the host app attached to the connection when it accepted it - eg. the device id it authenticated before handing
+    /// the request to <c>HttpHostTransport.AcceptAsync</c>. Set before ValidateClient, GetUserId and OnConnectedAsync run,
+    /// and kept when the client resumes. Empty on transports (and accepts) that attach none.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> HostProperties { get; internal set; } = EmptyProperties;
+
+    internal static readonly IReadOnlyDictionary<string, string> EmptyProperties = new Dictionary<string, string>();
     /// <summary>
     /// The ATT MTU of the client's BLE link when it connected (frames are this minus 3 bytes), 0 for a client on another
     /// transport

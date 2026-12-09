@@ -13,7 +13,11 @@ public class HubOptions
     public int? MaxClients { get; set; } = 8;
 
     /// <summary>
-    /// Optional gate for incoming clients - return a rejection reason to refuse, or null to accept
+    /// Optional gate for incoming clients - return a rejection reason to refuse, or null to accept. It runs before the hub
+    /// knows the client (before GetUserId and OnConnectedAsync), and sees what the client sent
+    /// (<see cref="HandshakeInfo.Properties"/>, eg. a token - a browser's WebSocket can't set headers, so credentials travel
+    /// there) and what the host app attached when it accepted the connection (<see cref="HandshakeInfo.HostProperties"/>).
+    /// Runs again with the new name when a client renames itself.
     /// </summary>
     public Func<HandshakeInfo, string?>? ValidateClient { get; set; }
 }

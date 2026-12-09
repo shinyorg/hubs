@@ -26,6 +26,12 @@ public sealed record HubConnection(string Id, IHubTransport? Transport, HubConne
     public string? UserId => this.Client.UserId;
 
     /// <summary>
+    /// What the host app attached to this connection when it accepted it (<see cref="HubConnectedClient.HostProperties"/>,
+    /// eg. through <c>HttpHostTransport.AcceptAsync</c>) - trusted, unlike the client's handshake Properties
+    /// </summary>
+    public IReadOnlyDictionary<string, string> HostProperties => this.Client.HostProperties;
+
+    /// <summary>
     /// What the transport knows about the client's link, by type - eg. the BLE central (connection.Peripheral()), the HTTP
     /// request (connection.HttpContext()), the Multipeer or Nearby peer. Null when the transport has no such thing.
     /// </summary>

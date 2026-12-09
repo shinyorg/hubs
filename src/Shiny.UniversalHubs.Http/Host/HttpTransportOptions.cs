@@ -28,6 +28,15 @@ public class HttpTransportOptions
     public bool ManageHttpServer { get; set; } = true;
 
     /// <summary>
+    /// The app serves the hubs from an HttpServer of its own - one it builds, rebuilds and routes itself - by handing each
+    /// upgrade request to <see cref="HttpHostTransport.AcceptAsync"/> after its own checks. The transport then registers no
+    /// HttpServer, maps no route, never starts or stops a server and doesn't advertise over mDNS (<see cref="Advertise"/>,
+    /// <see cref="BasePath"/> and <see cref="ManageHttpServer"/> don't apply). Only WebSocket hubs (UseHttp) can be served
+    /// this way: setting this with UseHttpSse or <c>server.HttpServer(...)</c> throws at registration.
+    /// </summary>
+    public bool ExternalServer { get; set; }
+
+    /// <summary>
     /// The mDNS service types a dynamic hub may be advertised under. Empty allows only <see cref="ServiceType"/>. The
     /// platform fixes the list when the app is built - iOS lists every type in NSBonjourServices.
     /// </summary>

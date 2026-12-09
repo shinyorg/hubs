@@ -313,8 +313,10 @@ public sealed class UniversalHubBuilder
 
 
     /// <summary>
-    /// A gate for incoming clients, on every transport - return a rejection reason to refuse, or null to accept. It also
-    /// sees a connected client's new name when it renames itself.
+    /// A gate for incoming clients, on every transport - return a rejection reason to refuse, or null to accept. It runs
+    /// before GetUserId and OnConnectedAsync, and sees the client's handshake <c>Properties</c> (eg. a token) and the
+    /// <c>HostProperties</c> the host app attached when it accepted the connection. It also sees a connected client's new
+    /// name when it renames itself.
     /// </summary>
     public UniversalHubBuilder ValidateClient(Func<HandshakeInfo, string?> validate)
     {

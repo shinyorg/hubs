@@ -193,6 +193,11 @@ public interface IDynamicHub
     /// Ends every connection of a user (<see cref="HubConnectedClient.UserId"/>) - returns how many
     /// </summary>
     Task<int> DisconnectUser(string userId, string? reason = null);
+
+    /// <summary>
+    /// Ends every connection <paramref name="predicate"/> picks (held ones too) - returns how many
+    /// </summary>
+    Task<int> Disconnect(Func<HubConnectedClient, bool> predicate, string? reason = null);
 }
 
 
@@ -404,6 +409,12 @@ internal sealed class DynamicHub(DynamicHubDefinition definition, HubEntry entry
     {
         ArgumentException.ThrowIfNullOrEmpty(userId);
         return entry.Runtime.DisconnectUser(userId, new HubDisconnect(HubDisconnectReason.ServerDisconnect, reason));
+    }
+
+    public Task<int> Disconnect(Func<HubConnectedClient, bool> predicate, string? reason = null)
+    {
+        ArgumentNullException.ThrowIfNull(predicate);
+        return entry.Runtime.DisconnectWhere(predicate, new HubDisconnect(HubDisconnectReason.ServerDisconnect, reason));
     }
 
 

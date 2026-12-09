@@ -75,6 +75,12 @@ internal sealed class HttpHubServer(
         var webSockets = server.IsSetUp<HttpHostTransport>();
         var events = server.IsSetUp<HttpSseHostTransport>();
 
+        if (options.ExternalServer)
+        {
+            RegisterExternal(services, server, options, events);
+            return;
+        }
+
         var serverExisted = services.Any(x => x.ServiceType == typeof(HttpServerOptions));
         services.AddShinyHttpServer(http =>
         {
@@ -136,13 +142,63 @@ internal sealed class HttpHubServer(
 
 
     /// <summary>
+    /// The app serves the hubs on its own HttpServer (HttpTransportOptions.ExternalServer), handing requests to
+    /// HttpHostTransport.AcceptAsync: the transport and what it shares, in the app's container - no HttpServer, no routes,
+    /// no mDNS
+    /// </summary>
+    static void RegisterExternal(IServiceCollection services, UniversalServerBuilder server, HttpTransportOptions options, bool events)
+    {
+        if (events)
+            throw new InvalidOperationException("HttpTransportOptions.ExternalServer serves WebSocket hubs only (UseHttp) - HTTP without WebSockets (UseHttpSse) needs the transport's own routes");
+        if (server.GetConfigurations<HttpHostTransport, ShinyHttpServerBuilder>().Any())
+            throw new InvalidOperationException("HttpTransportOptions.ExternalServer uses the app's own HttpServer - configure that server, not server.HttpServer(...)");
+
+        options.Advertise = false;
+        options.ManageHttpServer = false;
+        services.AddSingleton(options);
+        services.TryAddSingleton(sp => new HttpHubServer(
+            sp,
+            options,
+            sp.GetRequiredService<UniversalServerOptions>(),
+            sp.GetService<ILogger<HttpHubServer>>()
+        ));
+        services.TryAddSingleton(sp => new HttpHostTransport(
+            sp.GetRequiredService<HttpHubServer>(),
+            sp.GetRequiredService<UniversalServerOptions>(),
+            sp.GetRequiredService<HubProtocolOptions>(),
+            sp.GetService<ILogger<HttpHostTransport>>()
+        ));
+        services.AddSingleton<IHubTransport>(sp => sp.GetRequiredService<HttpHostTransport>());
+    }
+
+
+    /// <summary>
+    /// The app runs the HttpServer (HttpTransportOptions.ExternalServer): there's none here to start, stop, route or
+    /// advertise
+    /// </summary>
+    public bool IsExternal => options.ExternalServer;
+
+
+    /// <summary>
+    /// The addresses the transport's own HttpServer listens on - none when the app runs the server
+    /// </summary>
+    public IReadOnlyList<string> ListenUrls => this.IsExternal ? [] : this.Server.ListenUrls;
+
+
+    /// <summary>
     /// The running hub a request names, served over <paramref name="transport"/> - null when there's none, or when the
     /// request came through a tunnel and the hub doesn't allow tunnels: either way it doesn't exist as far as the caller
     /// can tell
     /// </summary>
     public IHubBinding? FindHub(HttpContext ctx, IHubTransport transport, Func<IHubBinding, bool> allowsTunnel)
+        => this.FindHub(ctx.Request.RouteValues.TryGetValue("hub", out var value) ? value?.ToString() : null, ctx, transport, allowsTunnel);
+
+
+    /// <summary>
+    /// The hub named <paramref name="key"/>, served over <paramref name="transport"/> - null as above
+    /// </summary>
+    public IHubBinding? FindHub(string? key, HttpContext ctx, IHubTransport transport, Func<IHubBinding, bool> allowsTunnel)
     {
-        var key = ctx.Request.RouteValues.TryGetValue("hub", out var value) ? value?.ToString() : null;
         var hub = this.Host.FindByKey(key);
         if (hub == null || !hub.UsesTransport(transport))
             return null;
@@ -156,6 +212,10 @@ internal sealed class HttpHubServer(
     /// </summary>
     public async Task Starting(CancellationToken cancellationToken)
     {
+        // the app's own server is the app's to start - and its network permissions the app's to ask for
+        if (this.IsExternal)
+            return;
+
         await LocalNetworkAccess.Ensure(services).ConfigureAwait(false);
         await this.gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -214,6 +274,9 @@ internal sealed class HttpHubServer(
     /// </summary>
     public async Task Readvertise(CancellationToken cancellationToken)
     {
+        if (this.IsExternal)
+            return;
+
         await this.gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {

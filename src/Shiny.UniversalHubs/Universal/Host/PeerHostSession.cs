@@ -42,6 +42,11 @@ internal interface IPeerHostTransport
     /// </summary>
     object? GetFeature(object peer, Type type) => null;
 
+    /// <summary>
+    /// What the host app attached to this session when it accepted it (HubConnectedClient.HostProperties) - null for none
+    /// </summary>
+    IReadOnlyDictionary<string, string>? HostProperties => null;
+
     void Remove(PeerHostSession session);
 
     /// <summary>
@@ -369,7 +374,8 @@ internal sealed class PeerHostSession(IPeerHostTransport transport, IPeerConnect
                     this.ConnectionId,
                     new HandshakeInfo(FrameCodec.ProtocolVersion, handshake.Name, handshake.AppVersion, handshake.Properties, Serializer: handshake.Serializer)
                     {
-                        ClientCalls = handshake.ClientCalls
+                        ClientCalls = handshake.ClientCalls,
+                        HostProperties = transport.HostProperties
                     },
                     this,
                     this.lifetime.Token

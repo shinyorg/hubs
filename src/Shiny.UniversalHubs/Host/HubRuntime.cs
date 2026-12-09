@@ -416,6 +416,17 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
     }
 
 
+    /// <summary>
+    /// Ends every connected client - held ones too - that <paramref name="predicate"/> picks, and returns how many
+    /// </summary>
+    public async Task<int> DisconnectWhere(Func<HubConnectedClient, bool> predicate, HubDisconnect disconnect)
+    {
+        var ids = this.ReadyPeers.Where(x => predicate(x.Client!)).Select(x => x.Id).ToList();
+        await Task.WhenAll(ids.Select(x => this.Disconnect(x, disconnect))).ConfigureAwait(false);
+        return ids.Count;
+    }
+
+
     public async Task DisconnectAll(HubDisconnect disconnect)
     {
         var ids = this.connections.Keys
@@ -579,6 +590,8 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
             // before the hub knows about it (and has had a chance to put it in groups)
             var client = new HubConnectedClient(peer.Id, info.Name, info.AppVersion, info.Properties ?? new(), 0);
             client.AcceptsClientCalls = info.ClientCalls;
+            if (info.HostProperties is { Count: > 0 } hostProperties)
+                client.HostProperties = new Dictionary<string, string>(hostProperties);
             configure?.Invoke(client);
             rejection = this.AssignUser(peer, client);
             if (rejection == null)
@@ -684,7 +697,10 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
             if (String.Equals(previous, name, StringComparison.Ordinal))
                 return null;
 
-            var info = new HandshakeInfo(FrameCodec.ProtocolVersion, name, client.AppVersion, new Dictionary<string, string>(client.Properties));
+            var info = new HandshakeInfo(FrameCodec.ProtocolVersion, name, client.AppVersion, new Dictionary<string, string>(client.Properties))
+            {
+                HostProperties = client.HostProperties
+            };
             if (this.registration.Options.ValidateClient?.Invoke(info) is { } rejection)
                 return rejection;
 

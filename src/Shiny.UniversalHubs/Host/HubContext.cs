@@ -50,6 +50,13 @@ public interface IHubContext<THub> where THub : class
     Task<int> DisconnectUser(string userId, string? reason = null);
 
     /// <summary>
+    /// Ends every connection <paramref name="predicate"/> picks, on every transport - held ones (waiting to resume) too -
+    /// and returns how many. Revoking a device: <c>Disconnect(c =&gt; c.HostProperties.GetValueOrDefault("device") == id)</c>.
+    /// Refuse the identity first (in your own checks or ValidateClient), so it can't connect again straight away.
+    /// </summary>
+    Task<int> Disconnect(Func<HubConnectedClient, bool> predicate, string? reason = null);
+
+    /// <summary>
     /// A connected client opened its media channel (<see cref="UniversalServerOptions.EnableMediaChannels"/>), over any
     /// transport. The channel closes when the client disconnects or the hub stops.
     /// </summary>
@@ -116,6 +123,12 @@ internal sealed class HubContext<THub>(Func<HubRuntime> getRuntime, UniversalHub
     {
         ArgumentException.ThrowIfNullOrEmpty(userId);
         return this.Runtime.DisconnectUser(userId, new HubDisconnect(HubDisconnectReason.ServerDisconnect, reason));
+    }
+
+    public Task<int> Disconnect(Func<HubConnectedClient, bool> predicate, string? reason = null)
+    {
+        ArgumentNullException.ThrowIfNull(predicate);
+        return this.Runtime.DisconnectWhere(predicate, new HubDisconnect(HubDisconnectReason.ServerDisconnect, reason));
     }
 
     public event EventHandler<HubMediaChannelEventArgs>? MediaChannelOpened

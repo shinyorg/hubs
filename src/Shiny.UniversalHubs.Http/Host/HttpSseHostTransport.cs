@@ -68,7 +68,7 @@ public sealed class HttpSseHostTransport : IHubTransport, IDynamicHubTransport, 
             return this.running.Contains(hub);
     }
 
-    public IReadOnlyList<string> ListenUrls => this.AnyRunning ? this.server.Server.ListenUrls : [];
+    public IReadOnlyList<string> ListenUrls => this.AnyRunning ? this.server.ListenUrls : [];
 
     internal UniversalHubHost Host => this.server.Host;
     internal UniversalServerOptions ServerOptions => this.serverOptions;

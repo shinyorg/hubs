@@ -205,7 +205,7 @@ public sealed class HttpHostTransport : IHubTransport, IDynamicHubTransport, IHt
             return this.running.Contains(hub);
     }
 
-    public IReadOnlyList<string> ListenUrls => this.AnyRunning ? this.server.Server.ListenUrls : [];
+    public IReadOnlyList<string> ListenUrls => this.AnyRunning ? this.server.ListenUrls : [];
 
     internal UniversalHubHost Host => this.server.Host;
     internal UniversalServerOptions ServerOptions => this.serverOptions;
@@ -243,9 +243,44 @@ public sealed class HttpHostTransport : IHubTransport, IDynamicHubTransport, IHt
     /// A WebSocket for <c>{BasePath}/{hub}</c>. Through a tunnel, a hub that doesn't allow tunnels (or isn't served over
     /// HTTP) doesn't exist as far as the caller can tell; otherwise the session's handshake says whether the hub is running.
     /// </summary>
-    internal async ValueTask Accept(HttpContext ctx)
+    internal ValueTask Accept(HttpContext ctx)
     {
-        var hub = this.server.FindHub(ctx, this, x => x.GetSettings<HttpHubSettings>()?.AllowTunnel == true);
+        var key = ctx.Request.RouteValues.TryGetValue("hub", out var value) ? value?.ToString() : null;
+        return new ValueTask(this.Serve(ctx, key, null, CancellationToken.None));
+    }
+
+
+    /// <summary>
+    /// Serves a hub's WebSocket from a request on an HttpServer the app runs itself - after the app's own checks (a token,
+    /// the Origin), at whatever path it routes. Pair it with <see cref="HttpTransportOptions.ExternalServer"/> so the
+    /// transport registers, routes and advertises no server of its own; it works on the transport's own server too. The
+    /// returned task lasts as long as the WebSocket does - await it from the route's handler.
+    /// <list type="bullet">
+    /// <item>404 when no hub of that name is served over HTTP (or the request came through a tunnel and the hub doesn't
+    /// allow tunnels), 400 when the request isn't a WebSocket upgrade. A hub that isn't running is refused in the
+    /// handshake, as on the transport's own route.</item>
+    /// <item><paramref name="properties"/> become the connection's <see cref="HubConnectedClient.HostProperties"/>: trusted
+    /// values the client can't forge (eg. the device the app authenticated), seen by ValidateClient
+    /// (<c>HandshakeInfo.HostProperties</c>), GetUserId and OnConnectedAsync before the client is told it is in. A
+    /// browser's WebSocket can't set headers, so a browser client's credentials go in its handshake properties instead
+    /// (<c>HubConnectOptions.Properties</c>) - check them in ValidateClient.</item>
+    /// </list>
+    /// </summary>
+    /// <param name="context">The upgrade request</param>
+    /// <param name="hubName">The hub to connect it to - its name, as given to AddHub (case-insensitive)</param>
+    /// <param name="properties">What the app knows about the client, for the hub to trust - null for nothing</param>
+    /// <param name="cancellationToken">Ends the connection (as the request aborting does)</param>
+    public Task AcceptAsync(HttpContext context, string hubName, IReadOnlyDictionary<string, string>? properties = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentException.ThrowIfNullOrWhiteSpace(hubName);
+        return this.Serve(context, hubName, properties, cancellationToken);
+    }
+
+
+    async Task Serve(HttpContext ctx, string? hubName, IReadOnlyDictionary<string, string>? properties, CancellationToken cancellationToken)
+    {
+        var hub = this.server.FindHub(hubName, ctx, this, x => x.GetSettings<HttpHubSettings>()?.AllowTunnel == true);
         if (hub == null)
         {
             ctx.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -267,7 +302,9 @@ public sealed class HttpHostTransport : IHubTransport, IDynamicHubTransport, IHt
         var remote = ctx.Connection.ConnectionId.ToString();
         PeerHostSession? session = null;
         var connection = new WebSocketPeerConnection(remote, new ServerFrames(socket), this.logger, HttpHubServer.CreateFileLimits(this.serverOptions, () => session));
-        session = new PeerHostSession(new SessionTransport(this, hub, ctx), connection);
+        // copied, so the app changing its dictionary later changes nothing here
+        var hostProperties = properties is { Count: > 0 } ? new Dictionary<string, string>(properties) : null;
+        session = new PeerHostSession(new SessionTransport(this, hub, ctx, hostProperties), connection);
         lock (this.sessions)
             this.sessions.Add(session);
 
@@ -275,9 +312,10 @@ public sealed class HttpHostTransport : IHubTransport, IDynamicHubTransport, IHt
         connection.Start(session);
 
         // the WebSocket lives as long as this request does
+        using var ending = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted, cancellationToken);
         try
         {
-            await connection.Completion.WaitAsync(ctx.RequestAborted);
+            await connection.Completion.WaitAsync(ending.Token);
         }
         catch (OperationCanceledException)
         {
@@ -296,7 +334,10 @@ public sealed class HttpHostTransport : IHubTransport, IDynamicHubTransport, IHt
         }
 
         await this.server.Readvertise(cancellationToken).ConfigureAwait(false);
-        this.logger?.LogInformation("HTTP hosting {Hubs} on {Urls}", String.Join(", ", hubs.Select(x => x.Name)), String.Join(", ", this.server.Server.ListenUrls));
+        if (this.server.IsExternal)
+            this.logger?.LogInformation("HTTP hosting {Hubs} on the app's own server", String.Join(", ", hubs.Select(x => x.Name)));
+        else
+            this.logger?.LogInformation("HTTP hosting {Hubs} on {Urls}", String.Join(", ", hubs.Select(x => x.Name)), String.Join(", ", this.server.Server.ListenUrls));
     }
 
 
@@ -354,8 +395,9 @@ public sealed class HttpHostTransport : IHubTransport, IDynamicHubTransport, IHt
     /// <summary>
     /// What one HTTP session needs from the transport: the hub its URL named, and the request it came in on
     /// </summary>
-    sealed class SessionTransport(HttpHostTransport http, IHubBinding hub, HttpContext context) : IHttpSessionTransport
+    sealed class SessionTransport(HttpHostTransport http, IHubBinding hub, HttpContext context, IReadOnlyDictionary<string, string>? hostProperties) : IHttpSessionTransport
     {
+        public IReadOnlyDictionary<string, string>? HostProperties => hostProperties;
         public IHubTransport HubTransport => http;
         public string ConnectionPrefix => HubConnection.HttpPrefix;
         public UniversalHubHost Host => http.Host;
