@@ -245,6 +245,25 @@ public class ExternalTransportTests : IAsyncLifetime
     }
 
 
+    // the transport fails the call before it reports the close: still a lost connection, not "no reply" - the call
+    // used to be reported as a TimeoutException the moment the host dropped it
+    [Fact]
+    public async Task ACallTheTransportEndsBeforeItsCloseIsADisconnectNotATimeout()
+    {
+        var (hub, client, transport) = await this.Connect();
+        var slow = hub.Slow(5000, CancellationToken.None);
+        await Task.Delay(100, TestContext.Current.CancellationToken);
+
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        transport.Lose("Wi-Fi dropped", TimeSpan.FromMilliseconds(300));
+
+        var ex = await Assert.ThrowsAsync<HubDisconnectedException>(() => slow);
+        Assert.Equal("Wi-Fi dropped", ex.Reason);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(3), $"took {watch.Elapsed}");
+        await WaitFor(() => client.Status == HubClientStatus.Disconnected);
+    }
+
+
     [Fact]
     public async Task LostConnectionFailsPendingCalls()
     {
@@ -556,11 +575,20 @@ public class ExternalTransportTests : IAsyncLifetime
         }
 
 
-        public void Lose(string reason)
+        public void Lose(string reason) => this.Lose(reason, TimeSpan.Zero);
+
+        // closeAfter: how long the host's side of the drop (which fails the peer's calls) comes before the transport
+        // reports the close - real links do it in either order
+        public void Lose(string reason, TimeSpan closeAfter)
         {
             var disconnect = new HubDisconnect(HubDisconnectReason.ClientTimeout, reason);
             runtime.Disconnected(connectionId, disconnect);
-            events.Closed(disconnect);
+            if (closeAfter <= TimeSpan.Zero)
+            {
+                events.Closed(disconnect);
+                return;
+            }
+            _ = Task.Delay(closeAfter).ContinueWith(_ => events.Closed(disconnect), TaskScheduler.Default);
         }
 
 

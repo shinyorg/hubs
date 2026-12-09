@@ -156,17 +156,15 @@ public abstract class HubProxy : IHubConnection, IDisposable
         var conn = this.connection ?? throw new HubDisconnectedException("Not connected to a host");
         var external = conn.External ?? throw new HubDisconnectedException("Not connected to a host");
         {
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, conn.Lifetime.Token);
-            cts.CancelAfter(this.services.Options.RequestTimeout);
+            using var timeout = new CancellationTokenSource(this.services.Options.RequestTimeout);
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, conn.Lifetime.Token, timeout.Token);
             try
             {
                 await external.Rename(name, cts.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                throw conn.Lifetime.IsCancellationRequested
-                    ? new HubDisconnectedException("The connection to the host was closed", conn.CloseReason)
-                    : new TimeoutException($"No reply from the host within {this.services.Options.RequestTimeout}");
+                throw await this.CallEnded(conn, timeout).ConfigureAwait(false);
             }
         }
         conn.ClientName = name;
@@ -386,18 +384,39 @@ public abstract class HubProxy : IHubConnection, IDisposable
     {
         this.AssertPayload(arguments);
         var conn = this.connection ?? throw new HubDisconnectedException("Not connected to a host");
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, conn.Lifetime.Token);
-        cts.CancelAfter(this.services.Options.RequestTimeout);
+        using var timeout = new CancellationTokenSource(this.services.Options.RequestTimeout);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, conn.Lifetime.Token, timeout.Token);
         try
         {
             return await external.Invoke(method, arguments, cts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            throw conn.Lifetime.IsCancellationRequested
-                ? new HubDisconnectedException("The connection to the host was closed", conn.CloseReason)
-                : new TimeoutException($"No reply from the host within {this.services.Options.RequestTimeout}");
+            throw await this.CallEnded(conn, timeout).ConfigureAwait(false);
         }
+    }
+
+
+    // How long a call the transport ended waits for the transport's close to follow, so it can say why
+    static readonly TimeSpan CloseGrace = TimeSpan.FromSeconds(2);
+
+    // A call cancelled without the caller asking: a timeout only when the request timeout really ran out. Otherwise the
+    // transport ended it because its link went - a transport may fail its calls before it reports the close (the host
+    // cancels the call as it drops the peer), so wait briefly for the close and report that instead of a false timeout
+    async Task<Exception> CallEnded(Connection conn, CancellationTokenSource timeout)
+    {
+        if (timeout.IsCancellationRequested && !conn.Lifetime.IsCancellationRequested)
+            return new TimeoutException($"No reply from the host within {this.services.Options.RequestTimeout}");
+
+        try
+        {
+            await Task.Delay(CloseGrace, conn.Lifetime.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // the close arrived
+        }
+        return new HubDisconnectedException("The connection to the host was closed", conn.CloseReason);
     }
 
 
