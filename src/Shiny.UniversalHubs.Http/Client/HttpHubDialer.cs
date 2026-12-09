@@ -25,7 +25,9 @@ internal sealed class HttpHubDialer(
 {
     public IObservable<HubHostSighting> Discover(HubClientContext client) => Observable.Create<HubHostSighting>(async (observer, ct) =>
     {
-        if (locator.Value is not { } wifi)
+        // a browser (Blazor WebAssembly) has no UDP, so no mDNS: it connects by address only (HttpHubHost.FromUrl), and the
+        // mDNS stack is never even resolved
+        if (OperatingSystem.IsBrowser() || locator.Value is not { } wifi)
             return;
 
         await LocalNetworkAccess.Ensure(services).ConfigureAwait(false);
@@ -74,7 +76,7 @@ internal sealed class HttpHubDialer(
     async Task<DiscoveredHttpServer?> Rediscover(string hubName, DiscoveredHttpServer stale, CancellationToken cancellationToken)
     {
         // an address the app was given (HttpHubHost.FromUrl) has no advertisement to look up again
-        if (stale.TxtRecords.Count == 0 || options.RediscoverTimeout <= TimeSpan.Zero || locator.Value is not { } wifi)
+        if (stale.TxtRecords.Count == 0 || options.RediscoverTimeout <= TimeSpan.Zero || OperatingSystem.IsBrowser() || locator.Value is not { } wifi)
             return null;
 
         try

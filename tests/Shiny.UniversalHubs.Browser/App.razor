@@ -1,0 +1,14 @@
+@inject BrowserCheck Check
+
+<h1>UniversalHubs browser check</h1>
+<pre id="result">@(this.result ?? "running...")</pre>
+
+@code {
+    string? result;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await this.Check.Run();
+        this.result = this.Check.Log;
+    }
+}

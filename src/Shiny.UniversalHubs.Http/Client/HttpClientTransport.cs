@@ -182,12 +182,18 @@ public sealed class HttpClientTransport : IHubClientTransport
     {
         var uri = ToWebSocket(hubUri);
         var socket = new ClientWebSocket();
-        socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(15);
-        // the transport's HTTP stack when it has a custom one (tests); otherwise the WebSocket's own sockets
+        // a browser's WebSocket (Blazor WebAssembly) has no keep-alive setting - it throws - and the browser pings itself
+        if (!OperatingSystem.IsBrowser())
+            socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(15);
+
+        // the transport's HTTP stack when it has a custom one (tests); otherwise the WebSocket's own sockets, or the browser's
         var invoker = this.options.MessageHandlerFactory is { } factory ? new HttpMessageInvoker(factory()) : null;
         try
         {
-            await socket.ConnectAsync(uri, invoker, cancellationToken).ConfigureAwait(false);
+            if (invoker == null)
+                await socket.ConnectAsync(uri, cancellationToken).ConfigureAwait(false);
+            else
+                await socket.ConnectAsync(uri, invoker, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex)
         {

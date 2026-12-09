@@ -24,4 +24,6 @@
   <Project Path="tests/Shiny.UniversalHubs.DeviceTests/Shiny.UniversalHubs.DeviceTests.csproj" />
   <Project Path="tests/Shiny.UniversalHubs.DeviceTests.MacOS/Shiny.UniversalHubs.DeviceTests.MacOS.csproj" />
   <Project Path="tests/Shiny.UniversalHubs.DeviceTests.Runner/Shiny.UniversalHubs.DeviceTests.Runner.csproj" />
+  <Project Path="tests/Shiny.UniversalHubs.Browser/Shiny.UniversalHubs.Browser.csproj" />
+  <Project Path="tests/Shiny.UniversalHubs.Browser.Host/Shiny.UniversalHubs.Browser.Host.csproj" />
 </Solution>
