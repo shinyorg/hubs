@@ -66,6 +66,23 @@ triggers:
   - mount hub on existing server
   - revoke device hub connection
   - hub client in Blazor WebAssembly
+  - IHubAcceptor
+  - HubAcceptContext
+  - HubAcceptResult
+  - server.Accept
+  - AcceptTimeout
+  - accept or reject hub client
+  - hub authentication
+  - authenticate before connect
+  - Nearby authentication digits
+  - Multipeer invitation context
+  - Multipeer certificate verification
+  - VerifyCertificates
+  - InvitationContext
+  - BleAcceptEvidence
+  - NearbyAcceptEvidence
+  - MultipeerAcceptEvidence
+  - BLE bonded central
   - browser hub client
   - hub users
   - ExportHubContract
@@ -269,6 +286,46 @@ public class GameHub(IGameStore store) : UniversalHub<IGameHub>   // new instanc
 - `Clients.User(id)`, `Clients.Users(a, b)` (case-sensitive, every transport), `Context.UserId`,
   `HubConnection.UserId`, `HubConnectedClient.UserId`, `IHubContext.DisconnectUser(id, reason)` (returns the count).
 - `IHubContext.Disconnect(c => ..., reason)` closes every connection a predicate picks (returns the count).
+
+### Who gets in (accept / authentication)
+
+One acceptor per server, called by every transport **before a hub session exists**, with what that transport can vouch
+for. Accept with the identity the app decided on (becomes `HostProperties`) or refuse:
+
+```csharp
+server
+    .Configure(o => o.GetUserId = c => c.HostProperties.GetValueOrDefault("device"))
+    .Accept(async (ctx, ct) => ctx switch
+    {
+        _ when ctx.HttpContext() is { } http => Auth(http) is { } id ? HubAcceptResult.Accept(new Dictionary<string, string> { ["device"] = id }) : HubAcceptResult.Unauthenticated("Sign in"),
+        _ when ctx.Nearby() is { } nb => await ConfirmDigits(nb.AuthenticationDigits, ct) ? HubAcceptResult.Accept() : HubAcceptResult.Reject("Declined"),
+        _ when ctx.Multipeer() is { } mc => Paired(mc.Context) ? HubAcceptResult.Accept() : HubAcceptResult.Reject("Unpaired"),
+        _ when ctx.BluetoothLE() is { Bonded: false } => HubAcceptResult.Reject("Pair first"),
+        _ => HubAcceptResult.Accept()
+    });
+// or server.Accept<MyAcceptor>() - an IHubAcceptor from DI: ValueTask<HubAcceptResult> AcceptAsync(HubAcceptContext, CancellationToken)
+```
+
+- `HubAcceptContext(Transport, RemoteId)` + `Hub` (IHubBinding, null when unknown - always on Nearby), `HubName`,
+  `RemoteName`, `Properties` (the client's handshake properties - BLE only, the others decide before the handshake),
+  `Evidence` / `Get<T>()`. `HubAcceptResult.Accept(hostProperties?)`, `.Reject(reason)` (HTTP 403),
+  `.Unauthenticated(reason)` (HTTP 401), `.Accepted`.
+- Where each decides: **HTTP/SSE** on the request before the upgrade, also for `AcceptAsync` (404 → acceptor → 400;
+  AcceptAsync's own properties win over the acceptor's on a key clash); evidence `ctx.HttpContext()` (headers,
+  `Connection.ClientCertificate`, remote address). **Multipeer** before the invitation is answered (the client's
+  invitation names the hub); `ctx.Multipeer()`: `DisplayName`, `Context` (`MultipeerClientOptions.InvitationContext`),
+  `CertificateChain` (DER; only with `MultipeerHostOptions.VerifyCertificates`, which decides in MCSession's certificate
+  check; empty = none presented; `SecurityIdentity` = [SecIdentity, SecCertificate...] on either side). **Nearby** per
+  device, before its connection is accepted (or its first hub session over a connection this device made; asked again
+  once its sessions here have all closed); `ctx.Nearby()`: `EndpointId`, `EndpointName`, `AuthenticationDigits`,
+  `RawAuthenticationToken` (Android), `Incoming`. **BLE** at each hub handshake (GATT and the L2CAP link);
+  `ctx.BluetoothLE()`: `CentralId`, `Central`, `L2CapLink`, `Bonded` (Android only, else null), `Encrypted` (true only
+  for an Android L2CAP link with `SecureL2CapLink`, else null).
+- Waits up to `UniversalServerOptions.AcceptTimeout` (30 s) - then, or on an exception, refused ("Not accepted in time" /
+  "Not accepted"). A resume asks again but keeps the first HostProperties. `ValidateClient` still runs after.
+- Revoke: refuse in the acceptor, then `hubContext.Disconnect(c => c.HostProperties.GetValueOrDefault("device") == id)`.
+- No acceptor: nothing changes. Custom transports ask `IUniversalHubHost.Accept(context, ct)` before a session and put
+  `HostProperties` on `HandshakeInfo`.
 
 ### Contract export (no shared assembly)
 

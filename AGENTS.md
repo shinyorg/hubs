@@ -20,7 +20,9 @@ exists on its own: its hubs, generator, files and media channels are the core he
   - `Host/`: `HubRuntime` (the transport-free hub core), `HubContext`, `IHubEndpoint` / `IHubPeerChannel`, dispatchers.
   - `Client/`: `HubProxy` (base of the generated proxies), `HubClientProtocol`, `IHubConnectionTransport`.
   - `Universal/Host/`: `UniversalHubHost`, `IHubTransport`, `AddUniversalServer` builders, `UniversalHub<T>`,
-    `HubConnection`, dynamic hubs, `PeerHostSession` (the peer-link session HTTP, Multipeer and Nearby share).
+    `HubConnection`, dynamic hubs, `PeerHostSession` (the peer-link session HTTP, Multipeer and Nearby share),
+    `HubAccept.cs` (the acceptor: `IHubAcceptor`, `HubAcceptContext`, `HubAcceptResult`, and `HubAcceptance`, which
+    runs it for the transports with its timeout).
   - `Universal/Client/`: `UniversalHubClient`, `IHubClientTransport`, priority / prefer / allow, runtime enable/disable,
     dynamic hub clients, `PeerHubTransport`.
   - Root: `PeerProtocol`, `PeerLink` (`IPeerConnection`), `PeerMediaChannel`, `UniversalHubProtocol`,
@@ -105,7 +107,9 @@ exists on its own: its hubs, generator, files and media channels are the core he
   fields don't bump. Hub methods and events travel by name, so renaming one breaks deployed clients.
   - BLE: `FrameCodec.ProtocolVersion` and the `FrameKind` values. Never renumber a `FrameKind`.
   - Peer links (HTTP, Multipeer, Nearby, the Bluetooth L2CAP link): `PeerProtocol.Version` - the message layout,
-    `PeerMessageKind` values (never renumber), the control records, Multipeer's advertisement keys, Nearby's endpoint
+    `PeerMessageKind` values (never renumber), the control records, Multipeer's advertisement keys and invitation context
+    (`MultipeerProtocol.EncodeInvitation`: the hub name, then the app's bytes - additive: older hosts ignore it, older
+    clients send none), Nearby's endpoint
     info and frames (`NearbyFrameKind`, never renumber), and `WebSocketPeerConnection`'s frame kinds. The L2CAP link's
     own framing (`BleLinkFrameKind`, never renumber) and its GATT record (`BleLinkProtocol.CharacteristicUuid`) carry
     `BleLinkProtocol.Version`: a client only uses a link record of its version, and the host refuses an `Open` of
@@ -117,6 +121,18 @@ exists on its own: its hubs, generator, files and media channels are the core he
   - Serializers: `IHubSerializer.Name` travels in the handshake; a mismatch is refused.
 - **Transport-free cores.** `HubRuntime` (host) and `HubClientProtocol` / `HubProxy.ConnectExternal` (client) don't know
   about any transport. Keep logic in the cores, testable without hardware.
+- **Who gets in is decided before a session exists, by one acceptor** (`server.Accept(...)` / `IHubAcceptor`). Every
+  transport asks it (through `UniversalHubHost.Acceptance`) at the earliest point it can still say no, with what it can
+  vouch for as typed evidence (`HttpContext`, `MultipeerAcceptEvidence`, `NearbyAcceptEvidence`, `BleAcceptEvidence`,
+  read with `context.HttpContext()` / `.Multipeer()` / `.Nearby()` / `.BluetoothLE()`): HTTP and SSE on the request
+  before the upgrade (also for `AcceptAsync`, whose own properties win on a clash), Multipeer before answering the
+  invitation (or in MCSession's certificate check with `VerifyCertificates`), Nearby per device before accepting its
+  connection (Apple: at the bridge's verification step, where the code is known) and again once its sessions here have
+  closed, BLE at each hub handshake (GATT and the L2CAP link). A resume asks again. Accepted `HostProperties` reach the
+  handshake (`HandshakeInfo.HostProperties`); `ValidateClient` still runs after. Without an acceptor nothing may change -
+  keep the no-acceptor path synchronous where it was. Report only what a platform really knows (BLE `Bonded` is
+  Android-only, `Encrypted` only for a secure Android L2CAP link; the rest is null). A new transport asks the acceptor
+  too. `Host/BleSecurity.cs` is the one BLE platform `#if` outside the registration blocks (Android bond state).
 - **Disconnect is cooperative** (iOS peripherals can't drop a central). Host-side disconnects send a `Disconnect` frame
   over BLE and a `Disconnect` message over the peer link (HTTP, Multipeer, Nearby).
 - **Ordering:** whole messages per peer under a lock; client pushes raised one at a time in order; a client is

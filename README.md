@@ -242,9 +242,11 @@ app.MapRoute(HttpMethods.Get, "/api/p/{id}", async ctx =>
 await hubContext.Disconnect(c => c.HostProperties.GetValueOrDefault("device") == deviceId, "Revoked");
 ```
 
-- `AcceptAsync(context, hubName, properties, cancellationToken)` answers 404 for a hub not served over HTTP, 400 for a
-  request that isn't a WebSocket upgrade, and lets the handshake refuse a hub that isn't running. Its task lasts as long
-  as the WebSocket. It works on the transport's own server too.
+- `AcceptAsync(context, hubName, properties, cancellationToken)` answers 404 for a hub not served over HTTP, then asks
+  the app's acceptor if there is one ([Who gets in](#who-gets-in)) - 403 / 401 when it refuses - then 400 for a request
+  that isn't a WebSocket upgrade, and lets the handshake refuse a hub that isn't running. Its task lasts as long as the
+  WebSocket. It works on the transport's own server too.
+- With an acceptor, `properties` go over what it attached: a key in both takes the value passed to `AcceptAsync`.
 - **`properties` are trusted**: they become `HubConnectedClient.HostProperties` (and `HubConnection.HostProperties`),
   seen by `ValidateClient` (`HandshakeInfo.HostProperties`), `GetUserId` and `OnConnectedAsync` before the client is told
   it is in. They never go over the wire and a client can't set them; what the client sends stays in `Properties`.
@@ -311,6 +313,60 @@ Android needs Google Play services; on iOS / macOS the package carries Google's 
 Info.plist needs `NearbyProtocol.BonjourServices(serviceId)` in `NSBonjourServices`, `NSLocalNetworkUsageDescription`
 and `NSBluetoothAlwaysUsageDescription`. Building from source: run `native/ShinyNearbyBridge/build.sh` first.
 
+### Who gets in
+
+One acceptor decides who gets in on every transport, at the earliest point each one can still say no - **before a hub
+session exists** - from what that transport can vouch for. It accepts with the identity the app decided on (which
+becomes `HostProperties`) or refuses:
+
+```csharp
+services.AddUniversalServer(server => server
+    .Configure(o => o.GetUserId = c => c.HostProperties.GetValueOrDefault("device"))
+    .Accept(async (ctx, ct) =>
+    {
+        if (ctx.HttpContext() is { } http)            // HTTP / SSE: the request, before its upgrade
+            return devices.Authenticate(http.Request.Headers.Authorization) is { } id
+                ? HubAcceptResult.Accept(new Dictionary<string, string> { ["device"] = id })
+                : HubAcceptResult.Unauthenticated("Sign in first");   // 401 (Reject is 403)
+
+        if (ctx.Nearby() is { } nearby)               // Nearby: before the connection is accepted
+            return await pairing.Confirm(nearby.EndpointName, nearby.AuthenticationDigits, ct)   // show the digits, wait for a tap
+                ? HubAcceptResult.Accept(new Dictionary<string, string> { ["device"] = nearby.EndpointName })
+                : HubAcceptResult.Reject("Declined");
+
+        if (ctx.Multipeer() is { } mc)                // Multipeer: before the invitation is answered
+            return devices.Verify(mc.Context) is { } id ? HubAcceptResult.Accept(new Dictionary<string, string> { ["device"] = id }) : HubAcceptResult.Reject("Unpaired");
+
+        if (ctx.BluetoothLE() is { Bonded: false })   // BLE: at the handshake, before the hub hears of it
+            return HubAcceptResult.Reject("Pair first");
+
+        return HubAcceptResult.Accept();
+    })
+    .AddHub<DeckHub>("deck", hub => hub.UseHttp().UseNearby().UseMultipeer().UseBluetoothLE(ServiceUuid, CharUuid)));
+```
+
+`server.Accept<TAcceptor>()` takes an `IHubAcceptor` the container creates (so it can take your services); one acceptor
+per server. `HubAcceptContext` has the `Transport` (its type is its identity), the `Hub` asked for (null when the
+transport accepts a device before it knows which hub - Nearby), a `RemoteId` / `RemoteName`, the client's handshake
+`Properties` where the transport has them by then (BLE), and the transport's `Evidence`:
+
+| Transport | Decided | Evidence | Limits |
+|---|---|---|---|
+| HTTP, SSE | on the request, before the upgrade (403 / 401 with the reason) | `ctx.HttpContext()`: headers, `Connection.ClientCertificate` (with client-certificate TLS), remote address, `User` | a browser's WebSocket sends no custom headers - use a cookie, the URL, or the handshake token in `ValidateClient` |
+| Multipeer | on the invitation, before it is answered (refused, there is never a session) | `ctx.Multipeer()`: `DisplayName`, the client's invitation bytes (`MultipeerClientOptions.InvitationContext`); with `MultipeerHostOptions.VerifyCertificates`, the peer's `CertificateChain` (DER) - decided in MCSession's certificate check instead | the display name and context are the client's word and travel before encryption; a certificate is only as good as your check of it (`MultipeerClientOptions.SecurityIdentity`) |
+| Nearby | per device, before its connection is accepted - or when it first opens a hub session over a connection this device made, and again once all its sessions have closed | `ctx.Nearby()`: `EndpointId`, `EndpointName`, `AuthenticationDigits` (both devices show them - have the person compare), `RawAuthenticationToken` (Android), `Incoming` | no hub yet (`ctx.Hub` is null); the client's connect timeout must outlast a person deciding |
+| Bluetooth LE | at each hub handshake (GATT frames and the L2CAP link), before the hub hears of the client | `ctx.BluetoothLE()`: `CentralId`, `Central`, `L2CapLink`, `Bonded` (Android; null on iOS / macOS, which never say), `Encrypted` (true only for an Android L2CAP link with `SecureL2CapLink`; null otherwise - no platform reports a GATT link's encryption) | a central connects and subscribes without asking; refusing ends its hub session, not its Bluetooth connection |
+
+- The acceptor may wait (for a person, a server) up to `UniversalServerOptions.AcceptTimeout` (30 s); after that, or if
+  it throws, the peer is refused - "Not accepted in time" / "Not accepted" (an exception's message isn't passed on).
+- `ValidateClient` still runs afterwards, at the handshake, seeing `HostProperties` - for apps that check a handshake
+  token instead.
+- A resume asks again (a refused peer can't come back), and keeps the `HostProperties` it was first accepted with.
+- **Revoking**: refuse the identity in the acceptor (or `ValidateClient`) first, then close what it has open, held
+  connections too: `await hubContext.Disconnect(c => c.HostProperties.GetValueOrDefault("device") == id, "Revoked")` -
+  the same on every transport.
+- Without an acceptor nothing changes: every transport accepts as it did.
+
 ### A transport of your own
 
 A transport is a class, and its type is its identity:
@@ -329,7 +385,9 @@ server.AddHub<GameHub>("game", hub => hub.UseTransport<LoraHostTransport>(new Lo
 ```
 
 It reaches each hub through `IHubBinding.Endpoint` (`IHubEndpoint`: `Connect`, `Invoke`, `StartStream`,
-`Disconnected`, `Resume`), handing it an `IHubPeerChannel` per client. The client side is an `IHubClientTransport`
+`Disconnected`, `Resume`), handing it an `IHubPeerChannel` per client. Before it sets up a session it asks the app's
+acceptor with `IUniversalHubHost.Accept(new HubAcceptContext(this, remoteId) { Hub = hub, Evidence = ... })`, and puts what
+was accepted on the handshake (`HandshakeInfo.HostProperties`). The client side is an `IHubClientTransport`
 (`Discover`, `Connect` through `HubClientContext.Connect`), added with `o.UseTransport(sp => new LoraClientTransport(...))`.
 
 ### Serializers
