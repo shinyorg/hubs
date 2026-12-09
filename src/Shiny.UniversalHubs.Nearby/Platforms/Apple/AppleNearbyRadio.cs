@@ -141,7 +141,10 @@ internal sealed unsafe partial class AppleNearbyRadio : INearbyRadio
                 break;
 
             case Event.ConnectionInitiated:
-                this.listener.ConnectionInitiated(id, data.ToArray(), status == 1);
+                // data = the request's info, then the verification code: a = the info's length
+                var infoLength = (int)Math.Clamp(a, 0, data.Length);
+                var code = data[infoLength..];
+                this.listener.ConnectionInitiated(id, data[..infoLength].ToArray(), status == 1, code.IsEmpty ? null : Encoding.UTF8.GetString(code));
                 break;
 
             case Event.ConnectionResult:

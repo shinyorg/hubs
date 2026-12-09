@@ -150,13 +150,42 @@ public sealed class MultipeerHostTransport : IHubTransport, IPeerHostTransport
             [MultipeerProtocol.InfoName] = serverOptions.LocalName ?? this.AdvertisedName,
             [MultipeerProtocol.InfoHubs] = hubs
         };
-        this.advertisement = link.Advertise(options.ServiceType, this.AdvertisedName, info, this.Accepted);
+        this.advertisement = link.Advertise(
+            options.ServiceType,
+            this.AdvertisedName,
+            info,
+            new MultipeerAdvertising(this.Decide, this.Accepted, options.VerifyCertificates, options.SecurityIdentity)
+        );
     }
 
 
-    void Accepted(IPeerConnection connection)
+    /// <summary>
+    /// The app's acceptor on an invitation - its context names the hub (a client older than this sends none) and carries the
+    /// app's own bytes; with VerifyCertificates it comes with the peer's certificate chain
+    /// </summary>
+    Task<HubAcceptResult> Decide(MultipeerInvitation invitation)
     {
-        var session = new PeerHostSession(this, connection);
+        var acceptance = services.GetRequiredService<UniversalHubHost>().Acceptance;
+        if (!acceptance.Enabled)
+            return Task.FromResult(HubAcceptResult.Accepted);
+
+        var (hubName, context) = MultipeerProtocol.DecodeInvitation(invitation.Context);
+        return acceptance.Accept(
+            new HubAcceptContext(this, invitation.DisplayName)
+            {
+                Hub = ((IPeerHostTransport)this).FindRunning(hubName),
+                HubName = hubName,
+                RemoteName = invitation.DisplayName,
+                Evidence = new MultipeerAcceptEvidence(invitation.DisplayName, context, invitation.Certificates)
+            },
+            CancellationToken.None
+        );
+    }
+
+
+    void Accepted(IPeerConnection connection, HubAcceptResult accepted)
+    {
+        var session = new PeerHostSession(this, connection, accepted.HostProperties);
         this.sessions[session] = 0;
         logger?.LogDebug("Multipeer session {Id} with {Peer}", session.ConnectionId, connection.RemoteName);
         connection.Start(session);

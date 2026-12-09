@@ -186,6 +186,37 @@ internal sealed class HttpHubServer(
 
 
     /// <summary>
+    /// Asks the app's acceptor about a request before it becomes a session, with the request as its evidence. Refused, the
+    /// request is answered (403, or 401 when the acceptor couldn't tell who it is) and null comes back.
+    /// </summary>
+    public static async Task<HubAcceptResult?> Accept(UniversalHubHost host, IHubTransport transport, IHubBinding hub, string hubName, HttpContext ctx, CancellationToken cancellationToken)
+    {
+        if (!host.Acceptance.Enabled)
+            return HubAcceptResult.Accepted;
+
+        using var ending = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted, cancellationToken);
+        var result = await host.Acceptance.Accept(
+            new HubAcceptContext(transport, ctx.Connection.ConnectionId.ToString())
+            {
+                Hub = hub,
+                HubName = hubName,
+                RemoteName = ctx.Connection.RemoteIpAddress?.ToString(),
+                Evidence = ctx
+            },
+            ending.Token
+        ).ConfigureAwait(false);
+
+        if (result.IsAccepted)
+            return result;
+
+        ctx.Response.StatusCode = result.IsUnauthenticated ? StatusCodes.Status401Unauthorized : StatusCodes.Status403Forbidden;
+        if (result.Reason != null)
+            await ctx.Response.WriteTextAsync(result.Reason).ConfigureAwait(false);
+        return null;
+    }
+
+
+    /// <summary>
     /// The running hub a request names, served over <paramref name="transport"/> - null when there's none, or when the
     /// request came through a tunnel and the hub doesn't allow tunnels: either way it doesn't exist as far as the caller
     /// can tell

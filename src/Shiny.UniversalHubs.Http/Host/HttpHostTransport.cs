@@ -11,6 +11,12 @@ public static class HttpConnectionExtensions
     /// (HttpSseHostTransport): its User, headers and connection. Null on the other transports.
     /// </summary>
     public static HttpContext? HttpContext(this HubConnection connection) => connection.Get<HttpContext>();
+
+    /// <summary>
+    /// The HTTP request that wants in, for the app's acceptor - its headers, client certificate
+    /// (<c>Connection.ClientCertificate</c>), remote address and User - before it is upgraded. Null on the other transports.
+    /// </summary>
+    public static HttpContext? HttpContext(this HubAcceptContext context) => context.Get<HttpContext>();
 }
 
 
@@ -257,9 +263,13 @@ public sealed class HttpHostTransport : IHubTransport, IDynamicHubTransport, IHt
     /// returned task lasts as long as the WebSocket does - await it from the route's handler.
     /// <list type="bullet">
     /// <item>404 when no hub of that name is served over HTTP (or the request came through a tunnel and the hub doesn't
-    /// allow tunnels), 400 when the request isn't a WebSocket upgrade. A hub that isn't running is refused in the
+    /// allow tunnels), then the acceptor (below), then 400 when the request isn't a WebSocket upgrade. A hub that isn't running is refused in the
     /// handshake, as on the transport's own route.</item>
-    /// <item><paramref name="properties"/> become the connection's <see cref="HubConnectedClient.HostProperties"/>: trusted
+    /// <item>The app's acceptor (<see cref="IHubAcceptor"/>, <c>server.Accept(...)</c>) runs first, as on the transport's own
+    /// route: refused, the request is answered 403 (401 for <see cref="HubAcceptResult.Unauthenticated"/>) and never
+    /// upgraded. Without one, nothing changes.</item>
+    /// <item><paramref name="properties"/> become the connection's <see cref="HubConnectedClient.HostProperties"/>, over the
+    /// acceptor's (a key in both takes the value passed here - the app's explicit word on this request wins): trusted
     /// values the client can't forge (eg. the device the app authenticated), seen by ValidateClient
     /// (<c>HandshakeInfo.HostProperties</c>), GetUserId and OnConnectedAsync before the client is told it is in. A
     /// browser's WebSocket can't set headers, so a browser client's credentials go in its handshake properties instead
@@ -286,6 +296,12 @@ public sealed class HttpHostTransport : IHubTransport, IDynamicHubTransport, IHt
             ctx.Response.StatusCode = StatusCodes.Status404NotFound;
             return;
         }
+
+        // the app's acceptor first: a request it refuses learns nothing more about the hub
+        var accepted = await HttpHubServer.Accept(this.Host, this, hub, hubName ?? hub.Key, ctx, cancellationToken).ConfigureAwait(false);
+        if (accepted == null)
+            return;
+
         if (!ctx.Request.IsWebSocketRequest())
         {
             ctx.Response.StatusCode = StatusCodes.Status400BadRequest;
@@ -302,8 +318,9 @@ public sealed class HttpHostTransport : IHubTransport, IDynamicHubTransport, IHt
         var remote = ctx.Connection.ConnectionId.ToString();
         PeerHostSession? session = null;
         var connection = new WebSocketPeerConnection(remote, new ServerFrames(socket), this.logger, HttpHubServer.CreateFileLimits(this.serverOptions, () => session));
-        // copied, so the app changing its dictionary later changes nothing here
-        var hostProperties = properties is { Count: > 0 } ? new Dictionary<string, string>(properties) : null;
+        // the acceptor's, then the app's own (AcceptAsync) over them - copied, so the app changing its dictionary later
+        // changes nothing here
+        var hostProperties = HubAcceptResult.Merge(accepted.HostProperties, properties is { Count: > 0 } ? new Dictionary<string, string>(properties) : null);
         session = new PeerHostSession(new SessionTransport(this, hub, ctx, hostProperties), connection);
         lock (this.sessions)
             this.sessions.Add(session);

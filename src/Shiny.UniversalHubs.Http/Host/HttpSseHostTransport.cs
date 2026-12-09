@@ -135,6 +135,10 @@ public sealed class HttpSseHostTransport : IHubTransport, IDynamicHubTransport, 
             return;
         }
 
+        var accepted = await HttpHubServer.Accept(this.Host, this, hub, hub.Key, ctx, CancellationToken.None).ConfigureAwait(false);
+        if (accepted == null)
+            return;
+
         var stream = await ServerSentEventStream.StartAsync(ctx, cancellationToken: ctx.RequestAborted).ConfigureAwait(false);
         var id = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
         var line = new SseLine(id, hub, stream, ctx.User, ctx.RequestAborted);
@@ -146,7 +150,7 @@ public sealed class HttpSseHostTransport : IHubTransport, IDynamicHubTransport, 
             var remote = ctx.Connection.ConnectionId.ToString();
             PeerHostSession? session = null;
             var connection = new WebSocketPeerConnection(remote, line, this.logger, HttpHubServer.CreateFileLimits(this.serverOptions, () => session));
-            session = new PeerHostSession(new SessionTransport(this, hub, ctx), connection);
+            session = new PeerHostSession(new SessionTransport(this, hub, ctx), connection, accepted.HostProperties);
             lock (this.sessions)
                 this.sessions.Add(session);
 

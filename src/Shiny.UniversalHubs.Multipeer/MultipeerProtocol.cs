@@ -32,6 +32,44 @@ public static partial class MultipeerProtocol
     /// </summary>
     public static IReadOnlyList<string> BonjourServices(string serviceType) => [$"_{serviceType}._tcp", $"_{serviceType}._udp"];
 
+    /// <summary>
+    /// The invitation's context: which hub the client wants, so the host's acceptor knows before it answers, and the app's own
+    /// bytes. A host older than this ignores it; a client older than this sends none.
+    /// <code>
+    /// [0]     PeerProtocol.Version
+    /// [1]     hub name length, then the hub name (ASCII)
+    /// [..]    the app's context bytes (MultipeerClientOptions.InvitationContext), to the end
+    /// </code>
+    /// </summary>
+    internal static byte[] EncodeInvitation(string hubName, byte[]? context)
+    {
+        var name = Encoding.UTF8.GetBytes(hubName);
+        if (name.Length > byte.MaxValue)
+            throw new ArgumentException("The hub name is too long for a Multipeer invitation", nameof(hubName));
+
+        var buffer = new byte[2 + name.Length + (context?.Length ?? 0)];
+        buffer[0] = PeerProtocol.Version;
+        buffer[1] = (byte)name.Length;
+        name.CopyTo(buffer, 2);
+        context?.CopyTo(buffer, 2 + name.Length);
+        return buffer;
+    }
+
+
+    /// <summary>
+    /// The hub and the app's bytes from an invitation's context - both null when there is none, or it isn't one of ours
+    /// </summary>
+    internal static (string? HubName, byte[]? Context) DecodeInvitation(byte[]? data)
+    {
+        if (data == null || data.Length < 2 || data[0] != PeerProtocol.Version || data.Length < 2 + data[1])
+            return (null, null);
+
+        var name = Encoding.UTF8.GetString(data, 2, data[1]);
+        var rest = data.Length - 2 - data[1];
+        return (name.Length == 0 ? null : name, rest == 0 ? null : data[(2 + data[1])..]);
+    }
+
+
     [GeneratedRegex("^[a-z0-9](?:[a-z0-9-]{0,13}[a-z0-9])?$")]
     private static partial Regex ServiceTypeRegex();
 }

@@ -13,6 +13,9 @@ public interface IScenarioHub
     Task<string> Echo(string value);
     Task<string?> WhoAmI();
     Task<string> HostId();
+
+    /// <summary>The transport the host's acceptor accepted the caller on (its "accepted-by" host property) - null when it had no acceptor</summary>
+    Task<string?> AcceptedBy();
     Task Fail(string message);
 
     Task PushSequence(int count);

@@ -171,7 +171,8 @@ public sealed class NearbyHostTransport : IHubTransport, IPeerHostTransport
                 options.ServiceId,
                 options.Strategy,
                 new NearbyEndpointInfo(serverOptions.HostId, this.EndpointName, hubs),
-                this.Accepted
+                this.Accepted,
+                this.Acceptance.Enabled ? this.Decide : null
             ).ConfigureAwait(false);
         }
         catch
@@ -182,9 +183,26 @@ public sealed class NearbyHostTransport : IHubTransport, IPeerHostTransport
     }
 
 
-    void Accepted(IPeerConnection connection)
+    HubAcceptance Acceptance => services.GetRequiredService<UniversalHubHost>().Acceptance;
+
+
+    /// <summary>
+    /// The app's acceptor on a device: Nearby connects devices, not hubs, so it doesn't know which hub yet - it has the
+    /// connection's authentication digits for the app to show
+    /// </summary>
+    Task<HubAcceptResult> Decide(NearbyAcceptRequest request) => this.Acceptance.Accept(
+        new HubAcceptContext(this, request.EndpointId)
+        {
+            RemoteName = request.EndpointName,
+            Evidence = new NearbyAcceptEvidence(request.EndpointId, request.EndpointName, request.AuthenticationDigits, request.RawAuthenticationToken, request.Incoming)
+        },
+        CancellationToken.None
+    );
+
+
+    void Accepted(IPeerConnection connection, HubAcceptResult accepted)
     {
-        var session = new PeerHostSession(this, connection);
+        var session = new PeerHostSession(this, connection, accepted.HostProperties);
         this.sessions[session] = 0;
         logger?.LogDebug("Nearby session {Id} with {Peer}", session.ConnectionId, connection.RemoteName);
         connection.Start(session);

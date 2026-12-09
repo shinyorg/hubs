@@ -318,12 +318,14 @@ sealed class ScenarioTransportFixture : IAsyncDisposable
     }
 
 
-    UniversalServerBuilder Server(UniversalServerBuilder server) => server.Configure(o =>
-    {
-        o.LocalName = "ScenarioHost";
-        o.HostId = HostId;
-        o.ConfigureForScenarios(this.filesDirectory);
-    });
+    UniversalServerBuilder Server(UniversalServerBuilder server) => server
+        .Configure(o =>
+        {
+            o.LocalName = "ScenarioHost";
+            o.HostId = HostId;
+            o.ConfigureForScenarios(this.filesDirectory);
+        })
+        .AcceptForScenarios();
 
 
     public async ValueTask DisposeAsync()

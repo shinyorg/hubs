@@ -166,8 +166,30 @@ internal sealed record NearbyHubSettings;
 public sealed record NearbyPeer(string EndpointName);
 
 
+/// <summary>
+/// What a Nearby connection brings to the app's acceptor - <c>context.Nearby()</c>. Nearby connects devices, not hubs, so
+/// the acceptor decides a device: before its connection is accepted (<see cref="Incoming"/>), or when it first opens a hub
+/// session over a connection this device made as a client - and again once all its hub sessions here have closed.
+/// </summary>
+/// <param name="EndpointId">Nearby's id for the device, for as long as this connection lasts</param>
+/// <param name="EndpointName">The name it asked to connect under - anyone can pick any name, so it identifies nothing on its own</param>
+/// <param name="AuthenticationDigits">
+/// The short code both devices see for this connection (Android's authentication digits, the iOS / macOS verification
+/// code): show it, have the person check the other device shows the same, and accept only then - that is what stops a
+/// device in the middle. Null when the platform gave none.
+/// </param>
+/// <param name="RawAuthenticationToken">The token the digits come from - Android only, null elsewhere</param>
+/// <param name="Incoming">Whether the device asked this one for the connection - false when this device asked (as a client of its hubs) and the device is now opening a hub session back over it</param>
+public sealed record NearbyAcceptEvidence(string EndpointId, string EndpointName, string? AuthenticationDigits, byte[]? RawAuthenticationToken, bool Incoming);
+
+
 public static class NearbyPeerConnectionExtensions
 {
+    /// <summary>
+    /// The Nearby connection that wants in, for the app's acceptor - null on the other transports
+    /// </summary>
+    public static NearbyAcceptEvidence? Nearby(this HubAcceptContext context) => context.Get<NearbyAcceptEvidence>();
+
     /// <summary>
     /// The Nearby Connections endpoint the client is connected through - null on the other transports
     /// </summary>

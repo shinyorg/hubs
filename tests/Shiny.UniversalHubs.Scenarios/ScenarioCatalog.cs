@@ -35,6 +35,8 @@ public static class ScenarioCatalog
         new("Calls.Rename", Short, Rename),
         new("Calls.ClientCall", Short, ClientCall),
 
+        new("Accept.HostProperties", Short, AcceptedHostProperties),
+
         new("Files.Upload10KB", Short, c => Upload(c, 10 * 1024)),
         new("Files.Upload1MB", Long, c => Upload(c, 1024 * 1024)),
         new("Files.Upload5MB", Long, c => Upload(c, 5 * 1024 * 1024)),
@@ -109,6 +111,17 @@ public static class ScenarioCatalog
 
         var hostId = await c.Hub.HostId();
         Check(c.Target.HostId == null || hostId == c.Target.HostId, $"connected to {hostId}, expected {c.Target.HostId}");
+    }
+
+
+    // the host's acceptor ran on this transport's own accept point, and what it attached reached the hub
+    static async Task AcceptedHostProperties(ScenarioContext c)
+    {
+        await c.Connected();
+        var by = await c.Hub.AcceptedBy();
+        var expected = c.Client.Transport?.DisplayName;
+        Check(by != null, "the host's acceptor attached nothing - it didn't run, or its host properties were lost");
+        Check(by == expected, $"accepted on {by}, connected over {expected}");
     }
 
 

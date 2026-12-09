@@ -72,6 +72,13 @@ public class UniversalServerOptions
     public TimeSpan ClientCallTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
     /// <summary>
+    /// How long the app's acceptor (<see cref="IHubAcceptor"/>, <c>server.Accept(...)</c>) gets to answer before the peer is
+    /// refused - long enough for a person to compare Nearby's digits, short enough that a peer isn't left hanging. The
+    /// client's own connect timeout has to cover it too. Zero or less waits for as long as the peer does.
+    /// </summary>
+    public TimeSpan AcceptTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
     /// Gate for file transfers, on every transport - return false to refuse. The rest of the rules are the
     /// <see cref="EnableFileTransfers"/> settings: directory, uploads/downloads allowed, overwrite and MaxUploadSize.
     /// </summary>

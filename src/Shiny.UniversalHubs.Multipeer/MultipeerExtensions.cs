@@ -115,6 +115,21 @@ public sealed class MultipeerHostOptions
     /// The host's Multipeer display name - the BLE local name unless set. At most 63 UTF-8 bytes; longer is cut.
     /// </summary>
     public string? DisplayName { get; set; }
+
+    /// <summary>
+    /// Ask the app's acceptor when the inviting peer presents its certificate (MCSession's certificate check) rather than at
+    /// the invitation, so it can decide on the chain (<see cref="MultipeerAcceptEvidence.CertificateChain"/>; empty when
+    /// the peer presented none). The invitation is accepted into a session first, but no hub session exists until the
+    /// acceptor says yes, and refusing the certificate ends the MCSession before it connects. Off, the acceptor decides at
+    /// the invitation and refuses it outright.
+    /// </summary>
+    public bool VerifyCertificates { get; set; }
+
+    /// <summary>
+    /// The host's own MCSession identity, for peers that verify it: a <c>SecIdentity</c>, then any intermediate
+    /// <c>SecCertificate</c>s (Apple's securityIdentity array). Null for none.
+    /// </summary>
+    public IReadOnlyList<object>? SecurityIdentity { get; set; }
 }
 
 
@@ -137,6 +152,20 @@ public sealed class MultipeerClientOptions
     /// name travels in the handshake as usual - this is only the radio's. "Hub client" unless set.
     /// </summary>
     public string? DisplayName { get; set; }
+
+    /// <summary>
+    /// Bytes sent with every invitation, for the host's acceptor (<see cref="MultipeerAcceptEvidence.Context"/>) - a pairing
+    /// code, a signed token. They travel before the session is encrypted, so don't put a secret in them that a signature or
+    /// the hub handshake couldn't stand in for. Keep them small. Null for none.
+    /// </summary>
+    public byte[]? InvitationContext { get; set; }
+
+    /// <summary>
+    /// This device's MCSession identity, which a host with <see cref="MultipeerHostOptions.VerifyCertificates"/> sees as
+    /// <see cref="MultipeerAcceptEvidence.CertificateChain"/>: a <c>SecIdentity</c>, then any intermediate
+    /// <c>SecCertificate</c>s (Apple's securityIdentity array). Null for none.
+    /// </summary>
+    public IReadOnlyList<object>? SecurityIdentity { get; set; }
 }
 
 
@@ -181,8 +210,26 @@ internal sealed record MultipeerHubSettings;
 public sealed record MultipeerPeer(string DisplayName);
 
 
+/// <summary>
+/// What a Multipeer invitation brings to the app's acceptor - <c>context.Multipeer()</c>
+/// </summary>
+/// <param name="DisplayName">The inviting peer's display name - anyone can pick any name, so it identifies nothing on its own</param>
+/// <param name="Context">The client's own invitation bytes (<see cref="MultipeerClientOptions.InvitationContext"/>) - null for none</param>
+/// <param name="CertificateChain">
+/// The certificates the peer presented (DER, leaf first - <c>X509CertificateLoader.LoadCertificate</c> reads one) when the
+/// host verifies certificates (<see cref="MultipeerHostOptions.VerifyCertificates"/>): empty when it presented none, null
+/// when the host didn't ask
+/// </param>
+public sealed record MultipeerAcceptEvidence(string DisplayName, byte[]? Context, IReadOnlyList<byte[]>? CertificateChain);
+
+
 public static class MultipeerPeerConnectionExtensions
 {
+    /// <summary>
+    /// The Multipeer invitation that wants in, for the app's acceptor - null on the other transports
+    /// </summary>
+    public static MultipeerAcceptEvidence? Multipeer(this HubAcceptContext context) => context.Get<MultipeerAcceptEvidence>();
+
     /// <summary>
     /// The MultipeerConnectivity peer the client is connected through - null on the other transports
     /// </summary>

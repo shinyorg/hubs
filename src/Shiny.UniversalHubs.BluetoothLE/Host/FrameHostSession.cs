@@ -48,6 +48,12 @@ internal sealed class FrameHostSession
     /// </summary>
     public IHubTransport? Transport { get; init; }
 
+    /// <summary>
+    /// The app's acceptor, asked at each handshake and resume before the hub hears of the client - the link and the
+    /// client's handshake properties (null on a resume). Null accepts everyone.
+    /// </summary>
+    public Func<FrameHostLink, IReadOnlyDictionary<string, string>?, CancellationToken, Task<HubAcceptResult>>? Accept { get; set; }
+
     bool Running => this.IsRunning?.Invoke() ?? this.endpoint.IsRunning;
 
     public ushort FileTransferPsm { get; set; }
@@ -271,8 +277,10 @@ internal sealed class FrameHostSession
             rejection = $"Unsupported protocol version {info.ProtocolVersion}";
         else if (link.ConnectionId == null)
         {
+            var accepted = await this.AskAcceptor(link, info.Properties ?? new()).ConfigureAwait(false);
+
             // the link is the connection id - a client that resumes later keeps it on its new link
-            rejection = await this.endpoint.Connect(link.LinkId, info, link.Channel, client =>
+            rejection = !accepted.IsAccepted ? accepted.Reason : await this.endpoint.Connect(link.LinkId, info with { HostProperties = accepted.HostProperties }, link.Channel, client =>
             {
                 client.Mtu = link.Mtu;
             }).ConfigureAwait(false);
@@ -303,6 +311,23 @@ internal sealed class FrameHostSession
         {
             this.logger?.LogInformation("Rejected client {Peer}: {Reason}", link.LinkId, rejection);
             this.links.TryRemove(new KeyValuePair<string, FrameHostLink>(link.LinkId, link));
+        }
+    }
+
+
+    async Task<HubAcceptResult> AskAcceptor(FrameHostLink link, IReadOnlyDictionary<string, string>? properties)
+    {
+        if (this.Accept == null)
+            return HubAcceptResult.Accepted;
+
+        try
+        {
+            return await this.Accept(link, properties, this.lifetime.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            this.logger?.LogWarning(ex, "Could not decide {Peer}", link.LinkId);
+            return HubAcceptResult.Reject("Not accepted");
         }
     }
 
@@ -370,6 +395,9 @@ internal sealed class FrameHostSession
             rejection = $"Unsupported protocol version {info.ProtocolVersion}";
         else if (link.ConnectionId != null)
             rejection = "Already connected";
+        else if (await this.AskAcceptor(link, null).ConfigureAwait(false) is { IsAccepted: false } refused)
+            // asked again on a resume, so a client refused since can't come back
+            rejection = refused.Reason;
         else
         {
             rejection = await this.endpoint.Resume(

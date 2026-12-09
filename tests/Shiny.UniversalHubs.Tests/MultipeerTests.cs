@@ -821,7 +821,7 @@ public class MultipeerTests : IAsyncLifetime
         public static async Task<RawSession> Open(FakeMultipeerNetwork network)
         {
             var session = new RawSession();
-            session.connection = await network.Connect(new FakePeer(network.Advertisements.Single().DisplayName), TimeSpan.FromSeconds(5), CancellationToken.None);
+            session.connection = await network.Connect(new FakePeer(network.Advertisements.Single().DisplayName), new MultipeerInvite(null), TimeSpan.FromSeconds(5), CancellationToken.None);
             session.connection.Start(session);
             return session;
         }

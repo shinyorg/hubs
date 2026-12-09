@@ -57,6 +57,9 @@ public static partial class UniversalServerExtensions
             services.TryAddSingleton<IDynamicHubs>(sp => sp.GetRequiredService<DynamicHubRegistry>());
         }
 
+        if (server.AcceptorRegistration != null)
+            server.AcceptorRegistration(services);
+
         foreach (var setup in server.TransportSetups.Values)
             setup(services, server);
 
@@ -96,6 +99,7 @@ public sealed class UniversalServerBuilder
     internal List<Action<HubProtocolOptions>> ProtocolActions { get; } = new();
     internal List<UniversalHubBuilder> Hubs { get; } = new();
     internal DynamicHubOptions? DynamicHubs { get; private set; }
+    internal Action<IServiceCollection>? AcceptorRegistration { get; private set; }
 
     /// <summary>
     /// Each transport the hubs use, by its type, and how it registers itself
@@ -163,6 +167,46 @@ public sealed class UniversalServerBuilder
         configure(hub);
         this.Hubs.Add(hub);
         return this;
+    }
+
+
+    /// <summary>
+    /// The app's say over who gets in, on every transport and every hub: called before a session exists - the HTTP request
+    /// before its upgrade, the Multipeer invitation, the Nearby connection request, the BLE handshake - with what that
+    /// transport can vouch for. Accept with the identity the app decided on (it becomes HostProperties) or refuse.
+    /// ValidateClient still runs afterwards. Without an acceptor every transport accepts as before.
+    /// <code>
+    /// server.Accept(async (ctx, ct) =&gt; ctx.Nearby() is { } nearby
+    ///     ? await ConfirmDigits(nearby.AuthenticationDigits, ct) ? HubAcceptResult.Accept() : HubAcceptResult.Reject("Declined")
+    ///     : HubAcceptResult.Accept());
+    /// </code>
+    /// </summary>
+    public UniversalServerBuilder Accept(Func<HubAcceptContext, CancellationToken, ValueTask<HubAcceptResult>> accept)
+    {
+        ArgumentNullException.ThrowIfNull(accept);
+        this.SetAcceptor(services => services.AddSingleton<IHubAcceptor>(new DelegateHubAcceptor(accept)));
+        return this;
+    }
+
+
+    /// <summary>
+    /// The app's say over who gets in (see <see cref="Accept(Func{HubAcceptContext, CancellationToken, ValueTask{HubAcceptResult}})"/>),
+    /// as a class the container creates once - so it can take services (a device store, a pairing UI)
+    /// </summary>
+    public UniversalServerBuilder Accept<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TAcceptor>()
+        where TAcceptor : class, IHubAcceptor
+    {
+        this.SetAcceptor(services => services.AddSingleton<IHubAcceptor, TAcceptor>());
+        return this;
+    }
+
+
+    void SetAcceptor(Action<IServiceCollection> register)
+    {
+        if (this.AcceptorRegistration != null)
+            throw new InvalidOperationException("A universal server has one acceptor - decide every transport and hub in it (HubAcceptContext.Transport, .Hub)");
+
+        this.AcceptorRegistration = register;
     }
 
 

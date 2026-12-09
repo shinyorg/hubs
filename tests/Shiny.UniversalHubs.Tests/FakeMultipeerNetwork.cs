@@ -43,9 +43,15 @@ internal sealed class FakeMultipeerNetwork : IMultipeerLink
     }
 
 
-    public IDisposable Advertise(string serviceType, string displayName, IReadOnlyDictionary<string, string> info, Action<IPeerConnection> accepted)
+    /// <summary>
+    /// The invitations hosts were sent, as they decided them
+    /// </summary>
+    public List<MultipeerInvitation> Invitations { get; } = new();
+
+
+    public IDisposable Advertise(string serviceType, string displayName, IReadOnlyDictionary<string, string> info, MultipeerAdvertising advertising)
     {
-        var ad = new FakeAdvertisement(serviceType, displayName, info, accepted);
+        var ad = new FakeAdvertisement(serviceType, displayName, info, advertising);
         List<IObserver<MultipeerSighting>> watching;
         lock (this.gate)
         {
@@ -89,7 +95,7 @@ internal sealed class FakeMultipeerNetwork : IMultipeerLink
     });
 
 
-    public Task<IPeerConnection> Connect(object peer, TimeSpan timeout, CancellationToken cancellationToken)
+    public async Task<IPeerConnection> Connect(object peer, MultipeerInvite invite, TimeSpan timeout, CancellationToken cancellationToken)
     {
         // like a persisted MCPeerID, a host is the same peer across re-advertisements
         var name = ((FakePeer)peer).DisplayName;
@@ -100,6 +106,27 @@ internal sealed class FakeMultipeerNetwork : IMultipeerLink
         lock (this.gate)
             ad = this.advertisements.LastOrDefault(x => x.DisplayName == name) ?? throw new HubException($"{name} did not answer the invitation");
 
+        // a fake identity is the DER bytes themselves; a host that verifies certificates gets the chain (empty for none)
+        var certificates = ad.Advertising.VerifyCertificates
+            ? (invite.SecurityIdentity ?? []).OfType<byte[]>().ToList()
+            : null;
+        var invitation = new MultipeerInvitation("Phone", invite.Context, certificates);
+        lock (this.gate)
+            this.Invitations.Add(invitation);
+
+        // Multipeer gives up on an invitation nobody answers in time
+        HubAcceptResult result;
+        try
+        {
+            result = await ad.Advertising.Accept(invitation).WaitAsync(timeout, cancellationToken);
+        }
+        catch (TimeoutException)
+        {
+            throw new HubException($"{name} did not answer the invitation");
+        }
+        if (!result.IsAccepted)
+            throw new HubException($"{name} declined the invitation");
+
         var client = new FakeMultipeerConnection(ad.DisplayName);
         var host = new FakeMultipeerConnection("Phone");
         client.Other = host;
@@ -107,8 +134,8 @@ internal sealed class FakeMultipeerNetwork : IMultipeerLink
         lock (this.gate)
             this.sessions.Add((client, host));
 
-        ad.Accepted(host);
-        return Task.FromResult<IPeerConnection>(client);
+        ad.Advertising.Accepted(host, result);
+        return client;
     }
 }
 
@@ -116,7 +143,7 @@ internal sealed class FakeMultipeerNetwork : IMultipeerLink
 internal sealed record FakePeer(string DisplayName);
 
 
-internal sealed record FakeAdvertisement(string ServiceType, string DisplayName, IReadOnlyDictionary<string, string> Info, Action<IPeerConnection> Accepted);
+internal sealed record FakeAdvertisement(string ServiceType, string DisplayName, IReadOnlyDictionary<string, string> Info, MultipeerAdvertising Advertising);
 
 
 internal sealed class FakeMultipeerConnection : PeerConnectionBase

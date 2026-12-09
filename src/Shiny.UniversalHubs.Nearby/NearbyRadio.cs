@@ -57,9 +57,12 @@ internal interface INearbyRadioListener
     void EndpointLost(string endpointId);
 
     /// <summary>
-    /// Either end asked for a connection - it goes ahead once both accept
+    /// Either end asked for a connection - it goes ahead once both accept. <paramref name="authenticationDigits"/> are the
+    /// short code both ends see for this connection (Android's authentication digits, the bridge's verification code), and
+    /// <paramref name="rawAuthenticationToken"/> the token they come from where the platform gives it (Android) - null
+    /// where it doesn't.
     /// </summary>
-    void ConnectionInitiated(string endpointId, byte[] info, bool incoming);
+    void ConnectionInitiated(string endpointId, byte[] info, bool incoming, string? authenticationDigits = null, byte[]? rawAuthenticationToken = null);
 
     void ConnectionResult(string endpointId, bool connected, string? error);
     void Disconnected(string endpointId);

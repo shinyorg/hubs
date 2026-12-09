@@ -25,6 +25,7 @@ public class ScenarioHub(ScenarioHostState state, UniversalServerOptions server)
     public Task<string> Echo(string value) => Task.FromResult(value);
     public Task<string?> WhoAmI() => Task.FromResult(this.Context.Client.Name);
     public Task<string> HostId() => Task.FromResult(server.HostId);
+    public Task<string?> AcceptedBy() => Task.FromResult(this.Connection.HostProperties.GetValueOrDefault(ScenarioHostExtensions.AcceptedBy));
     public Task Fail(string message) => throw new InvalidOperationException(message);
 
     public async Task PushSequence(int count)
@@ -230,6 +231,20 @@ public static class ScenarioHostExtensions
     /// </summary>
     public static ScenarioHostState StartScenarioHost(this IServiceProvider services)
         => services.GetRequiredService<ScenarioHostState>();
+
+    /// <summary>
+    /// The host property the scenario acceptor attaches: the transport it accepted the client on
+    /// </summary>
+    public const string AcceptedBy = "accepted-by";
+
+    /// <summary>
+    /// The scenario host's acceptor (server.Accept): lets everyone in, as "accepted-by" = the transport it was asked on -
+    /// so <c>Accept.HostProperties</c> proves each transport's native accept point ran (the Multipeer invitation handler,
+    /// Nearby's verification, the BLE handshake, the HTTP request) and its identity reached the hub
+    /// </summary>
+    public static UniversalServerBuilder AcceptForScenarios(this UniversalServerBuilder server) => server.Accept((ctx, _) =>
+        ValueTask.FromResult(HubAcceptResult.Accept(new Dictionary<string, string> { [AcceptedBy] = ctx.Transport.DisplayName }))
+    );
 
     /// <summary>
     /// The server settings the scenarios need: file transfers into <paramref name="filesDirectory"/> (large enough for

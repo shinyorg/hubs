@@ -95,8 +95,11 @@ internal sealed class FakeNearbyNetwork
                 throw new InvalidOperationException("Endpoint info is too long");
             this.pending[Key(from, to)] = (false, false);
         }
-        from.Post(l => l.ConnectionInitiated(to.EndpointId, to.AdvertisedInfo ?? [], false));
-        to.Post(l => l.ConnectionInitiated(from.EndpointId, info, true));
+        // both ends see the same digits and token, as Nearby's would
+        var token = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(from.EndpointId + "|" + to.EndpointId))[..8];
+        var digits = (BitConverter.ToUInt32(token) % 10000).ToString("0000");
+        from.Post(l => l.ConnectionInitiated(to.EndpointId, to.AdvertisedInfo ?? [], false, digits, token));
+        to.Post(l => l.ConnectionInitiated(from.EndpointId, info, true, digits, token));
     }
 
 

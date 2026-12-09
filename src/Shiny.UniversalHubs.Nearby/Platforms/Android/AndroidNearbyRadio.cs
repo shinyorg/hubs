@@ -277,8 +277,15 @@ internal sealed class AndroidNearbyRadio(AndroidPlatform platform, ILogger<Andro
 
     sealed class Lifecycle(INearbyRadioListener listener) : ConnectionLifecycleCallback
     {
+        // the authentication digits and raw token come before either end accepts - the host's acceptor can show them
         public override void OnConnectionInitiated(string endpointId, ConnectionInfo info)
-            => listener.ConnectionInitiated(endpointId, info.GetEndpointInfo() ?? [], info.IsIncomingConnection);
+            => listener.ConnectionInitiated(
+                endpointId,
+                info.GetEndpointInfo() ?? [],
+                info.IsIncomingConnection,
+                info.AuthenticationDigits,
+                info.GetRawAuthenticationToken()
+            );
 
         public override void OnConnectionResult(string endpointId, ConnectionResolution resolution)
             => listener.ConnectionResult(

@@ -184,8 +184,47 @@ public sealed class BleHostTransport : IDynamicHubTransport, IPeerHostTransport,
             Transport = this
         };
         session.Notify = (link, frame, ct) => this.Notify(h, link, frame, ct);
+        session.Accept = (link, properties, ct) => this.Decide(h, link.LinkId, link.Native, false, properties, ct);
         return session;
     });
+
+
+    /// <summary>
+    /// Reads whether a central is bonded - the platform's answer unless a test says otherwise
+    /// </summary>
+    internal Func<object?, string, bool?> ReadBonded { get; set; } = BleSecurity.IsBonded;
+
+
+    /// <summary>
+    /// The app's acceptor on a client's handshake (or resume), before the hub hears of it - with what BLE can say about
+    /// the central
+    /// </summary>
+    Task<HubAcceptResult> Decide(IHubBinding hub, string centralId, object? central, bool l2capLink, IReadOnlyDictionary<string, string>? properties, CancellationToken cancellationToken)
+    {
+        var acceptance = this.Host.Acceptance;
+        if (!acceptance.Enabled)
+            return Task.FromResult(HubAcceptResult.Accepted);
+
+        var evidence = new BleAcceptEvidence(
+            centralId,
+            central as HostedPeripheral,
+            l2capLink,
+            this.ReadBonded(central, centralId),
+            // an encrypted L2CAP channel is what Android's secure listener gives; nothing reports a GATT link's encryption
+            l2capLink && this.options.SecureL2CapLink && OperatingSystem.IsAndroid() ? true : null
+        );
+        return acceptance.Accept(
+            new HubAcceptContext(this, centralId)
+            {
+                Hub = hub,
+                HubName = hub.Key,
+                RemoteName = centralId,
+                Properties = properties,
+                Evidence = evidence
+            },
+            cancellationToken
+        );
+    }
 
 
     public async Task Start(IReadOnlyList<IHubBinding> hubs, CancellationToken cancellationToken)
@@ -779,7 +818,12 @@ public sealed class BleHostTransport : IDynamicHubTransport, IPeerHostTransport,
     {
         PeerHostSession? session = null;
         var connection = new WebSocketPeerConnection(link.RemoteName, channel, this.logger, this.CreateLinkFileLimits(() => session));
-        session = new PeerHostSession(this, connection);
+        // the link carries every hub, so the acceptor is asked at each session's handshake, once its hub is known
+        session = new PeerHostSession(
+            this,
+            connection,
+            accept: (hub, properties, ct) => this.Decide(hub, link.RemoteName, new LinkCentral(link.RemoteName), true, properties, ct)
+        );
         this.linkSessions[session] = 0;
         this.logger?.LogDebug("L2CAP link session {Id} from {Peer}", session.ConnectionId, link.RemoteName);
         connection.Start(session);

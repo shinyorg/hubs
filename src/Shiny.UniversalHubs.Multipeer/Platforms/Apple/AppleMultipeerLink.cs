@@ -5,12 +5,14 @@ using Foundation;
 using Microsoft.Extensions.Logging;
 using MultipeerConnectivity;
 using ObjCRuntime;
+using Security;
 
 namespace Shiny.UniversalHubs;
 
 /// <summary>
 /// The Multipeer radio on iOS, Mac Catalyst and macOS. Hosts advertise with a persisted MCPeerID (a new one each launch
-/// shows up twice in browsers), accept every invitation into a session of its own, and both ends require encryption.
+/// shows up twice in browsers), put every invitation to the app's acceptor - before answering it, or when the peer
+/// presents its certificate - into a session of its own, and both ends require encryption.
 /// </summary>
 internal sealed class AppleMultipeerLink(ILogger<AppleMultipeerLink>? logger = null) : IMultipeerLink
 {
@@ -21,13 +23,13 @@ internal sealed class AppleMultipeerLink(ILogger<AppleMultipeerLink>? logger = n
     public bool IsSupported => true;
 
 
-    public IDisposable Advertise(string serviceType, string displayName, IReadOnlyDictionary<string, string> info, Action<IPeerConnection> accepted)
+    public IDisposable Advertise(string serviceType, string displayName, IReadOnlyDictionary<string, string> info, MultipeerAdvertising advertising)
     {
         this.CheckPlist(serviceType);
 
         var me = HostPeer(displayName);
         var advertiser = new MCNearbyServiceAdvertiser(me, ToDictionary(info), serviceType);
-        var handler = new AdvertiserDelegate(me, accepted, logger);
+        var handler = new AdvertiserDelegate(me, advertising, logger);
         advertiser.Delegate = handler;
         advertiser.StartAdvertisingPeer();
 
@@ -60,14 +62,14 @@ internal sealed class AppleMultipeerLink(ILogger<AppleMultipeerLink>? logger = n
     });
 
 
-    public async Task<IPeerConnection> Connect(object peer, TimeSpan timeout, CancellationToken cancellationToken)
+    public async Task<IPeerConnection> Connect(object peer, MultipeerInvite invite, TimeSpan timeout, CancellationToken cancellationToken)
     {
         var found = peer as BrowsedPeer ?? throw new ArgumentException("Not a peer this link browsed", nameof(peer));
 
-        // no identity - the binding passes a null one through as nil (only the certificate overload rejects it)
-        var session = new MCSession(found.Me, null!, MCEncryptionPreference.Required);
+        var session = CreateSession(found.Me, invite.SecurityIdentity);
         var connection = new AppleMultipeerConnection(session, found.Peer, logger);
-        found.Browser.InvitePeer(found.Peer, session, null, timeout.TotalSeconds);
+        using var context = invite.Context is { Length: > 0 } bytes ? NSData.FromArray(bytes) : null;
+        found.Browser.InvitePeer(found.Peer, session, context, timeout.TotalSeconds);
         try
         {
             await connection.Connected.WaitAsync(timeout + TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
@@ -80,6 +82,25 @@ internal sealed class AppleMultipeerLink(ILogger<AppleMultipeerLink>? logger = n
                 ? ex
                 : new HubException($"Could not connect to {found.Peer.DisplayName} over Multipeer: {ex.Message}", ex);
         }
+    }
+
+
+    /// <summary>
+    /// A session that requires encryption, under <paramref name="identity"/> when there is one: a SecIdentity, then any
+    /// intermediate SecCertificates
+    /// </summary>
+    static MCSession CreateSession(MCPeerID me, IReadOnlyList<object>? identity)
+    {
+        // no identity - the binding passes a null one through as nil (only the certificate overload rejects it)
+        if (identity is not { Count: > 0 })
+            return new MCSession(me, null!, MCEncryptionPreference.Required);
+
+        var secIdentity = identity[0] as SecIdentity
+            ?? throw new ArgumentException("A Multipeer SecurityIdentity starts with a SecIdentity");
+        var chain = identity.Skip(1).Select(x => x as SecCertificate ?? throw new ArgumentException("A Multipeer SecurityIdentity is a SecIdentity followed by SecCertificates")).ToArray();
+        return chain.Length == 0
+            ? new MCSession(me, secIdentity, MCEncryptionPreference.Required)
+            : new MCSession(me, secIdentity, chain, MCEncryptionPreference.Required);
     }
 
 
@@ -166,15 +187,71 @@ internal sealed class AppleMultipeerLink(ILogger<AppleMultipeerLink>? logger = n
     }
 
 
-    sealed class AdvertiserDelegate(MCPeerID me, Action<IPeerConnection> accepted, ILogger? logger) : MCNearbyServiceAdvertiserDelegate
+    sealed class AdvertiserDelegate(MCPeerID me, MultipeerAdvertising advertising, ILogger? logger) : MCNearbyServiceAdvertiserDelegate
     {
         public override void DidReceiveInvitationFromPeer(MCNearbyServiceAdvertiser advertiser, MCPeerID peerID, NSData? context, MCNearbyServiceAdvertiserInvitationHandler invitationHandler)
         {
+            var bytes = context is { Length: > 0 } ? context.ToArray() : null;
+            if (advertising.VerifyCertificates)
+            {
+                // decided when the peer presents its certificate: the session exists, but no hub session until then
+                var session = CreateSession(me, advertising.SecurityIdentity);
+                AppleMultipeerConnection? connection = null;
+                connection = new AppleMultipeerConnection(session, peerID, logger, certificates => this.Decide(connection!, new MultipeerInvitation(peerID.DisplayName, bytes, certificates)));
+                invitationHandler(true, session);
+                return;
+            }
+            _ = this.Answer(peerID, bytes, invitationHandler);
+        }
+
+
+        /// <summary>
+        /// The acceptor decides before the invitation is answered - refused, there is never a session. The handler may be
+        /// called later, from any thread.
+        /// </summary>
+        async Task Answer(MCPeerID peerID, byte[]? context, MCNearbyServiceAdvertiserInvitationHandler invitationHandler)
+        {
+            var result = await Ask(new MultipeerInvitation(peerID.DisplayName, context, null)).ConfigureAwait(false);
+            if (!result.IsAccepted)
+            {
+                logger?.LogInformation("Declined a Multipeer invitation from {Peer}: {Reason}", peerID.DisplayName, result.Reason);
+                invitationHandler(false, null!);
+                return;
+            }
+
             // a session per client: no 8-peer cap, and clients never mesh with each other
-            var session = new MCSession(me, null!, MCEncryptionPreference.Required);
+            var session = CreateSession(me, advertising.SecurityIdentity);
             var connection = new AppleMultipeerConnection(session, peerID, logger);
             invitationHandler(true, session);
-            accepted(connection);
+            advertising.Accepted(connection, result);
+        }
+
+
+        /// <summary>
+        /// The peer presented its certificate (or none): the acceptor's answer is the certificate check's
+        /// </summary>
+        async Task<bool> Decide(AppleMultipeerConnection connection, MultipeerInvitation invitation)
+        {
+            var result = await Ask(invitation).ConfigureAwait(false);
+            if (result.IsAccepted)
+                advertising.Accepted(connection, result);
+            else
+                logger?.LogInformation("Refused {Peer}'s Multipeer certificate: {Reason}", invitation.DisplayName, result.Reason);
+            return result.IsAccepted;
+        }
+
+
+        async Task<HubAcceptResult> Ask(MultipeerInvitation invitation)
+        {
+            try
+            {
+                return await advertising.Accept(invitation).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                logger?.LogWarning(ex, "Could not decide a Multipeer invitation from {Peer}", invitation.DisplayName);
+                return HubAcceptResult.Reject("Not accepted");
+            }
         }
 
         public override void DidNotStartAdvertisingPeer(MCNearbyServiceAdvertiser advertiser, NSError error)
@@ -227,11 +304,20 @@ internal sealed class AppleMultipeerConnection : PeerConnectionBase
     int disposed;
 
 
-    public AppleMultipeerConnection(MCSession session, MCPeerID remote, ILogger? logger)
+    readonly Func<IReadOnlyList<byte[]>, Task<bool>>? verify;
+    int verified;
+
+
+    /// <param name="verify">
+    /// Decides the peer's certificate chain (DER; empty when it presented none) - null accepts any. Called once, when the peer
+    /// presents it - or, should the platform connect without asking, when it connects.
+    /// </param>
+    public AppleMultipeerConnection(MCSession session, MCPeerID remote, ILogger? logger, Func<IReadOnlyList<byte[]>, Task<bool>>? verify = null)
     {
         this.session = session;
         this.remote = remote;
         this.logger = logger;
+        this.verify = verify;
         this.handler = new SessionDelegate(this);
         session.Delegate = this.handler;
     }
@@ -310,6 +396,9 @@ internal sealed class AppleMultipeerConnection : PeerConnectionBase
         switch (state)
         {
             case MCSessionState.Connected:
+                // a peer is decided before it's in - if no certificate check came, it is decided now, with no chain
+                if (this.verify != null && Interlocked.Exchange(ref this.verified, 1) == 0)
+                    _ = this.VerifyLate();
                 this.connected.TrySetResult();
                 break;
 
@@ -318,6 +407,45 @@ internal sealed class AppleMultipeerConnection : PeerConnectionBase
                 this.Gone();
                 break;
         }
+    }
+
+
+    async Task VerifyLate()
+    {
+        if (!await this.Verify([]).ConfigureAwait(false))
+            this.Dispose();
+    }
+
+
+    async Task<bool> Verify(IReadOnlyList<byte[]> chain)
+    {
+        try
+        {
+            return await this.verify!(chain).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            this.logger?.LogWarning(ex, "Could not decide {Peer}'s certificate", this.remote.DisplayName);
+            return false;
+        }
+    }
+
+
+    void CertificateReceived(SecCertificate[]? certificate, MCPeerID peer, Action<bool> certificateHandler)
+    {
+        if (this.verify == null || !peer.IsEqual(this.remote))
+        {
+            certificateHandler(true);
+            return;
+        }
+        if (Interlocked.Exchange(ref this.verified, 1) == 1)
+        {
+            certificateHandler(true);
+            return;
+        }
+
+        var chain = (certificate ?? []).Select(x => x.DerData.ToArray()).ToList();
+        _ = Task.Run(async () => certificateHandler(await this.Verify(chain).ConfigureAwait(false)));
     }
 
 
@@ -374,5 +502,14 @@ internal sealed class AppleMultipeerConnection : PeerConnectionBase
 
         public override void DidFinishReceivingResource(MCSession session, string resourceName, MCPeerID fromPeer, NSUrl? localUrl, NSError? error)
             => connection.ResourceFinished(resourceName, localUrl, error);
+
+        // the host's acceptor decides here when it verifies certificates; every other session accepts the peer's, as
+        // Multipeer does with no handler. The answer goes through the handler - the binding's bool return (the native
+        // method returns nothing) is ignored.
+        public override bool DidReceiveCertificate(MCSession session, SecCertificate[]? certificate, MCPeerID peerID, Action<bool> certificateHandler)
+        {
+            connection.CertificateReceived(certificate, peerID, certificateHandler);
+            return true;
+        }
     }
 }

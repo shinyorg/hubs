@@ -15,7 +15,7 @@ public typealias SnbCallback = @convention(c) (
 private let evCompleted: Int32 = 1          // a = request id, data = error (UTF-8) or none
 private let evEndpointFound: Int32 = 2      // data = endpoint info
 private let evEndpointLost: Int32 = 3
-private let evConnectionInitiated: Int32 = 4  // data = info, status = 1 when incoming
+private let evConnectionInitiated: Int32 = 4  // data = info + verification code, a = info length, status = 1 when incoming
 private let evConnectionResult: Int32 = 5   // status = 1 when connected, data = error
 private let evDisconnected: Int32 = 6
 private let evBytesReceived: Int32 = 7      // data = the payload
@@ -36,7 +36,10 @@ private final class Bridge: NSObject, ConnectionManagerDelegate, AdvertiserDeleg
   var manager: ConnectionManager?
   var advertiser: Advertiser?
   var discoverer: Discoverer?
-  var pendingRequests: [EndpointID: (Bool) -> Void] = [:]
+  // an incoming request's context, from the advertiser until the connection is verified
+  var requestContexts: [EndpointID: Data] = [:]
+  // connections waiting for .NET to accept or reject them (snb_accept / snb_reject) - answered at verification
+  var pendingVerifications: [EndpointID: (Bool) -> Void] = [:]
   var connected: Set<EndpointID> = []
   var incomingFiles: [PayloadID: URL] = [:]
   var outgoingFiles: Set<PayloadID> = []
@@ -88,8 +91,10 @@ private final class Bridge: NSObject, ConnectionManagerDelegate, AdvertiserDeleg
     _ advertiser: Advertiser, didReceiveConnectionRequestFrom endpointID: EndpointID,
     with context: Data, connectionRequestHandler: @escaping (Bool) -> Void
   ) {
-    pendingRequests[endpointID] = connectionRequestHandler
-    emit(evConnectionInitiated, endpointID, context, status: 1)
+    // the request goes ahead to verification, where the verification code is known: .NET decides there (the host's
+    // acceptor sees the code), so nothing reaches a hub before it does
+    requestContexts[endpointID] = context
+    connectionRequestHandler(true)
   }
 
   // ---- DiscovererDelegate ----
@@ -108,11 +113,13 @@ private final class Bridge: NSObject, ConnectionManagerDelegate, AdvertiserDeleg
     _ connectionManager: ConnectionManager, didReceive verificationCode: String,
     from endpointID: EndpointID, verificationHandler: @escaping (Bool) -> Void
   ) {
-    // the hub handshake decides who gets in - and the requesting side hears its connection begin here
-    verificationHandler(true)
-    if pendingRequests[endpointID] == nil {
-      emit(evConnectionInitiated, endpointID, nil, status: 0)
-    }
+    // both sides hear the connection begin here, with the code both devices show - .NET answers with snb_accept or
+    // snb_reject (the host's acceptor may ask the user to compare the code first)
+    pendingVerifications[endpointID] = verificationHandler
+    let context = requestContexts.removeValue(forKey: endpointID)
+    var data = context ?? Data()
+    data.append(Data(verificationCode.utf8))
+    emit(evConnectionInitiated, endpointID, data, a: Int64(context?.count ?? 0), status: context != nil ? 1 : 0)
   }
 
   func connectionManager(
@@ -187,16 +194,19 @@ private final class Bridge: NSObject, ConnectionManagerDelegate, AdvertiserDeleg
       break
 
     case .connected:
-      pendingRequests.removeValue(forKey: endpointID)
+      requestContexts.removeValue(forKey: endpointID)
+      pendingVerifications.removeValue(forKey: endpointID)
       connected.insert(endpointID)
       emit(evConnectionResult, endpointID, status: 1)
 
     case .rejected:
-      pendingRequests.removeValue(forKey: endpointID)
+      requestContexts.removeValue(forKey: endpointID)
+      pendingVerifications.removeValue(forKey: endpointID)
       emit(evConnectionResult, endpointID, Data("rejected".utf8), status: 0)
 
     case .disconnected:
-      pendingRequests.removeValue(forKey: endpointID)
+      requestContexts.removeValue(forKey: endpointID)
+      pendingVerifications.removeValue(forKey: endpointID)
       if connected.remove(endpointID) != nil {
         emit(evDisconnected, endpointID)
       } else {
@@ -293,15 +303,15 @@ public func snb_request_connection(
 public func snb_accept(_ endpointId: UnsafePointer<CChar>?) {
   let endpoint = string(endpointId)
   let bridge = Bridge.shared
-  // a connection this device asked for was accepted when it was verified
-  bridge.queue.async { bridge.pendingRequests.removeValue(forKey: endpoint)?(true) }
+  // either direction: the connection is verified now
+  bridge.queue.async { bridge.pendingVerifications.removeValue(forKey: endpoint)?(true) }
 }
 
 @_cdecl("snb_reject")
 public func snb_reject(_ endpointId: UnsafePointer<CChar>?) {
   let endpoint = string(endpointId)
   let bridge = Bridge.shared
-  bridge.queue.async { bridge.pendingRequests.removeValue(forKey: endpoint)?(false) }
+  bridge.queue.async { bridge.pendingVerifications.removeValue(forKey: endpoint)?(false) }
 }
 
 @_cdecl("snb_send_bytes")

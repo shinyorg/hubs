@@ -18,8 +18,34 @@ public static class BleConnectionExtensions
 }
 
 
+/// <summary>
+/// What a BLE client brings to the app's acceptor - <c>context.BluetoothLE()</c>. BLE has no earlier point to say no than
+/// the client's handshake (a central can connect and subscribe without asking), so the acceptor runs there, before the
+/// hub hears of the client - with the handshake's properties in <see cref="HubAcceptContext.Properties"/>.
+/// </summary>
+/// <param name="CentralId">The platform's id for the central - Android derives it from the Bluetooth address, iOS / macOS make one up per app</param>
+/// <param name="Central">The central (Shiny's hosted IPeripheral; on Android its <c>Native</c> is the BluetoothDevice)</param>
+/// <param name="L2CapLink">Whether the client came over the L2CAP link rather than GATT frames</param>
+/// <param name="Bonded">
+/// Whether the central is bonded (paired) with this device: Android knows (the device's bond state); iOS and macOS never
+/// say, so it is null there - require pairing there with an encrypted characteristic instead
+/// </param>
+/// <param name="Encrypted">
+/// True when the link is known to be encrypted - an L2CAP link client on Android with
+/// <see cref="BluetoothLETransportOptions.SecureL2CapLink"/>. Null when nobody can tell: no platform reports a GATT
+/// connection's encryption to the peripheral.
+/// </param>
+public sealed record BleAcceptEvidence(string CentralId, IPeripheral? Central, bool L2CapLink, bool? Bonded, bool? Encrypted);
+
+
 public static class BleHostExtensions
 {
+    /// <summary>
+    /// The BLE central that wants in, for the app's acceptor - null on the other transports
+    /// </summary>
+    public static BleAcceptEvidence? BluetoothLE(this HubAcceptContext context) => context.Get<BleAcceptEvidence>();
+
+
     /// <summary>
     /// Serves this dynamic hub over Bluetooth LE too, as <paramref name="characteristicUuid"/> - without it, a dynamic hub
     /// isn't served over BLE

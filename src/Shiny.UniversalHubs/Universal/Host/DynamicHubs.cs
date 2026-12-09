@@ -195,9 +195,20 @@ public interface IDynamicHub
     Task<int> DisconnectUser(string userId, string? reason = null);
 
     /// <summary>
-    /// Ends every connection <paramref name="predicate"/> picks (held ones too) - returns how many
+    /// Ends every connection <paramref name="predicate"/> picks (held ones too) - returns how many. Refuse the identity
+    /// first (in your acceptor or ValidateClient) so it can't come straight back.
     /// </summary>
-    Task<int> Disconnect(Func<HubConnectedClient, bool> predicate, string? reason = null);
+    /// <remarks>
+    /// Implemented here for implementations written before it existed: it disconnects each of <see cref="Connections"/>
+    /// it picks. The library's own hubs also reach held clients.
+    /// </remarks>
+    async Task<int> Disconnect(Func<HubConnectedClient, bool> predicate, string? reason = null)
+    {
+        ArgumentNullException.ThrowIfNull(predicate);
+        var picked = this.Connections.Select(x => x.Client).Where(predicate).ToList();
+        await Task.WhenAll(picked.Select(x => this.Disconnect(x.Id, reason))).ConfigureAwait(false);
+        return picked.Count;
+    }
 }
 
 

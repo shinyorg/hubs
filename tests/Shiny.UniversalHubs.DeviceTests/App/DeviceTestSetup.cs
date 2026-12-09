@@ -35,6 +35,8 @@ public static class DeviceTestSetup
                 o.HostId = hostId;
                 o.ConfigureForScenarios(filesDirectory);
             })
+            // every transport's accept point, on real radios (Accept.HostProperties)
+            .AcceptForScenarios()
             .Multipeer(ScenarioConstants.MultipeerServiceType)
             // Nearby is off here. The sample keeps it on Android (Android to Android, offline, at Wi-Fi Direct speed), but in
             // the device tests a Nearby cell needs two Android phones, and Nearby collides with the Bluetooth hub on both

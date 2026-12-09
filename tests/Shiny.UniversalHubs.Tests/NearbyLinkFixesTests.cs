@@ -437,7 +437,8 @@ public class NearbyLinkFixesTests : IAsyncDisposable
         // what the fake network reports, passed on
         public void EndpointFound(string endpointId, byte[] info) => this.listener.EndpointFound(endpointId, info);
         public void EndpointLost(string endpointId) => this.listener.EndpointLost(endpointId);
-        public void ConnectionInitiated(string endpointId, byte[] info, bool incoming) => this.listener.ConnectionInitiated(endpointId, info, incoming);
+        public void ConnectionInitiated(string endpointId, byte[] info, bool incoming, string? authenticationDigits = null, byte[]? rawAuthenticationToken = null)
+            => this.listener.ConnectionInitiated(endpointId, info, incoming, authenticationDigits, rawAuthenticationToken);
 
         public void ConnectionResult(string endpointId, bool connected, string? error)
         {

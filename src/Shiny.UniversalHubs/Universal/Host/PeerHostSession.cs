@@ -57,9 +57,23 @@ internal interface IPeerHostTransport
 
 
 /// <summary>
+/// Runs the app's acceptor at a session's handshake, for a transport that has nowhere earlier to ask (the Bluetooth L2CAP
+/// link): the hub asked for and the client's handshake properties, or null properties for a resume
+/// </summary>
+internal delegate Task<HubAcceptResult> PeerSessionAccept(IHubBinding hub, IReadOnlyDictionary<string, string>? properties, CancellationToken cancellationToken);
+
+
+/// <summary>
 /// One client's peer-link session on the host (Multipeer, Nearby): runs its calls through the hub and carries the hub's pushes back
 /// </summary>
-internal sealed class PeerHostSession(IPeerHostTransport transport, IPeerConnection connection) : IPeerConnectionHandler, IHubPeerChannel
+/// <param name="hostProperties">What the app's acceptor attached when the transport accepted this peer - over the transport's own</param>
+/// <param name="accept">Asks the app's acceptor at the handshake - null when the transport asked before the session existed</param>
+internal sealed class PeerHostSession(
+    IPeerHostTransport transport,
+    IPeerConnection connection,
+    IReadOnlyDictionary<string, string>? hostProperties = null,
+    PeerSessionAccept? accept = null
+) : IPeerConnectionHandler, IHubPeerChannel
 {
     readonly object sendLock = new();
     readonly ConcurrentDictionary<uint, CancellationTokenSource> calls = new();
@@ -370,16 +384,10 @@ internal sealed class PeerHostSession(IPeerHostTransport transport, IPeerConnect
             this.Binding = hub;
             try
             {
-                rejection = await hub.Endpoint.Connect(
-                    this.ConnectionId,
-                    new HandshakeInfo(FrameCodec.ProtocolVersion, handshake.Name, handshake.AppVersion, handshake.Properties, Serializer: handshake.Serializer)
-                    {
-                        ClientCalls = handshake.ClientCalls,
-                        HostProperties = transport.HostProperties
-                    },
-                    this,
-                    this.lifetime.Token
-                ).ConfigureAwait(false);
+                var accepted = await this.Accept(hub, handshake.Properties).ConfigureAwait(false);
+                rejection = accepted.IsAccepted ? null : accepted.Reason;
+                if (accepted.IsAccepted)
+                    rejection = await this.Connect(hub, handshake, accepted).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -401,6 +409,26 @@ internal sealed class PeerHostSession(IPeerHostTransport transport, IPeerConnect
             _ = Task.Delay(TimeSpan.FromSeconds(2)).ContinueWith(_ => this.Close(), TaskScheduler.Default);
         }
     }
+
+
+    /// <summary>
+    /// The app's acceptor, when this transport asks it at the handshake - accepted when it asked earlier (or has none)
+    /// </summary>
+    Task<HubAcceptResult> Accept(IHubBinding hub, IReadOnlyDictionary<string, string>? properties)
+        => accept == null ? Task.FromResult(HubAcceptResult.Accepted) : accept(hub, properties, this.lifetime.Token);
+
+
+    Task<string?> Connect(IHubBinding hub, HubHandshake handshake, HubAcceptResult accepted) => hub.Endpoint.Connect(
+        this.ConnectionId,
+        new HandshakeInfo(FrameCodec.ProtocolVersion, handshake.Name, handshake.AppVersion, handshake.Properties, Serializer: handshake.Serializer)
+        {
+            ClientCalls = handshake.ClientCalls,
+            // what the acceptor said, then what the transport itself was handed (eg. AcceptAsync's properties) over it
+            HostProperties = HubAcceptResult.Merge(accepted.HostProperties, hostProperties ?? transport.HostProperties)
+        },
+        this,
+        this.lifetime.Token
+    );
 
 
     /// <summary>
@@ -435,15 +463,20 @@ internal sealed class PeerHostSession(IPeerHostTransport transport, IPeerConnect
         {
             try
             {
-                rejection = await hub.Endpoint.Resume(resume.Token, transport.ConnectionPrefix, this, connectionId =>
-                {
-                    // under the hub's send lock: this session is the connection now, and its reply goes ahead of the replay
-                    this.ConnectionId = connectionId;
-                    this.Binding = hub;
-                    this.peer = transport.CreatePeer(connection);
-                    this.Reply(message.Id, null, resume.Token, hub);
-                    return Task.CompletedTask;
-                }, this.lifetime.Token).ConfigureAwait(false);
+                // asked again on a resume, so a peer refused since can't come back - the connection keeps the host
+                // properties it was first accepted with
+                var accepted = await this.Accept(hub, null).ConfigureAwait(false);
+                rejection = accepted.IsAccepted ? null : accepted.Reason;
+                if (accepted.IsAccepted)
+                    rejection = await hub.Endpoint.Resume(resume.Token, transport.ConnectionPrefix, this, connectionId =>
+                    {
+                        // under the hub's send lock: this session is the connection now, and its reply goes ahead of the replay
+                        this.ConnectionId = connectionId;
+                        this.Binding = hub;
+                        this.peer = transport.CreatePeer(connection);
+                        this.Reply(message.Id, null, resume.Token, hub);
+                        return Task.CompletedTask;
+                    }, this.lifetime.Token).ConfigureAwait(false);
             }
             catch (Exception ex)
             {

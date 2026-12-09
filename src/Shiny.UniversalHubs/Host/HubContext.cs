@@ -52,9 +52,20 @@ public interface IHubContext<THub> where THub : class
     /// <summary>
     /// Ends every connection <paramref name="predicate"/> picks, on every transport - held ones (waiting to resume) too -
     /// and returns how many. Revoking a device: <c>Disconnect(c =&gt; c.HostProperties.GetValueOrDefault("device") == id)</c>.
-    /// Refuse the identity first (in your own checks or ValidateClient), so it can't connect again straight away.
+    /// Refuse the identity first - in your acceptor (<see cref="IHubAcceptor"/>), your own checks or ValidateClient - so it
+    /// can't connect (or resume) again straight away.
     /// </summary>
-    Task<int> Disconnect(Func<HubConnectedClient, bool> predicate, string? reason = null);
+    /// <remarks>
+    /// Implemented here for implementations written before it existed: it disconnects each of
+    /// <see cref="ConnectedClients"/> it picks, one by one. The library's own context also reaches held clients.
+    /// </remarks>
+    async Task<int> Disconnect(Func<HubConnectedClient, bool> predicate, string? reason = null)
+    {
+        ArgumentNullException.ThrowIfNull(predicate);
+        var picked = this.ConnectedClients.Where(predicate).ToList();
+        await Task.WhenAll(picked.Select(x => this.Disconnect(x.Id, reason))).ConfigureAwait(false);
+        return picked.Count;
+    }
 
     /// <summary>
     /// A connected client opened its media channel (<see cref="UniversalServerOptions.EnableMediaChannels"/>), over any

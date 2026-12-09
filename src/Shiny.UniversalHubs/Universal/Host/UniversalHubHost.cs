@@ -87,6 +87,14 @@ public interface IUniversalHubHost
     Task Rename(string? localName, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Runs the app's acceptor (<see cref="IHubAcceptor"/>) for a peer that wants in, with its timeout - for a transport of
+    /// your own to call before it sets up a session, the way the first-party transports do. Accepted when the app has none.
+    /// Put the accepted <see cref="HubAcceptResult.HostProperties"/> on the handshake (<c>HandshakeInfo.HostProperties</c>).
+    /// </summary>
+    Task<HubAcceptResult> Accept(HubAcceptContext context, CancellationToken cancellationToken = default)
+        => Task.FromResult(HubAcceptResult.Accepted);
+
+    /// <summary>
     /// A file finished moving, over any transport
     /// </summary>
     event EventHandler<HubFileTransferredEventArgs>? FileTransferred;
@@ -192,6 +200,22 @@ internal sealed class UniversalHubHost : IUniversalHubHost
 
 
     public UniversalServerOptions Options => this.options;
+
+    /// <summary>
+    /// The app's acceptor, as the transports run it
+    /// </summary>
+    public HubAcceptance Acceptance => this.acceptance ??= new HubAcceptance(
+        this.services.GetService<IHubAcceptor>(),
+        this.options,
+        this.loggerFactory?.CreateLogger<HubAcceptance>()
+    );
+    HubAcceptance? acceptance;
+
+    public Task<HubAcceptResult> Accept(HubAcceptContext context, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        return this.Acceptance.Accept(context, cancellationToken);
+    }
     public bool FilesEnabled => this.options.FileTransfers != null;
 
     /// <summary>

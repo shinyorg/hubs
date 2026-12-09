@@ -82,11 +82,27 @@ internal sealed class NearbyLink : INearbyRadioListener
     /// Advertises <paramref name="info"/> and hands every channel a client opens to <paramref name="accepted"/>. Calling
     /// it again replaces the advertisement; dispose to stop. Channels already open carry on.
     /// </summary>
-    public async Task<IDisposable> Advertise(string serviceId, NearbyStrategy strategy, NearbyEndpointInfo info, Action<IPeerConnection> accepted)
+    public Task<IDisposable> Advertise(string serviceId, NearbyStrategy strategy, NearbyEndpointInfo info, Action<IPeerConnection> accepted)
+        => this.Advertise(serviceId, strategy, info, (connection, _) => accepted(connection), null);
+
+
+    /// <summary>
+    /// Advertises <paramref name="info"/>, puts every device that wants in to <paramref name="accept"/> - before its
+    /// connection is accepted, or when it first opens a channel over a connection this device made, and again once all its
+    /// channels have closed - and hands every channel an accepted device opens to <paramref name="accepted"/>, with what
+    /// the acceptor said. Calling it again replaces the advertisement; dispose to stop. Channels already open carry on.
+    /// </summary>
+    public async Task<IDisposable> Advertise(
+        string serviceId,
+        NearbyStrategy strategy,
+        NearbyEndpointInfo info,
+        Action<IPeerConnection, HubAcceptResult> accepted,
+        Func<NearbyAcceptRequest, Task<HubAcceptResult>>? accept
+    )
     {
         this.UseService(serviceId, strategy);
         var bytes = NearbyProtocol.EncodeEndpointInfo(info);
-        var ad = new Advertisement(accepted);
+        var ad = new Advertisement(accepted, accept);
 
         Advertisement? previous;
         lock (this.gate)
@@ -265,14 +281,16 @@ internal sealed class NearbyLink : INearbyRadioListener
     });
 
 
-    public void ConnectionInitiated(string endpointId, byte[] info, bool incoming) => this.Post(() =>
+    public void ConnectionInitiated(string endpointId, byte[] info, bool incoming, string? authenticationDigits = null, byte[]? rawAuthenticationToken = null) => this.Post(() =>
     {
         NearbyRemote? remote;
+        Advertisement? ad;
         bool accept;
         lock (this.gate)
         {
             this.remotes.TryGetValue(endpointId, out remote);
-            accept = !incoming ? remote != null : this.advertisement != null;
+            ad = this.advertisement;
+            accept = !incoming ? remote != null : ad != null;
             if (incoming && accept && remote == null)
             {
                 remote = new NearbyRemote(endpointId);
@@ -288,7 +306,34 @@ internal sealed class NearbyLink : INearbyRadioListener
         }
 
         remote!.Name = incoming ? NearbyProtocol.DecodeRequestInfo(info) : remote.Name;
-        _ = this.Accept(remote);
+        remote.Incoming = incoming;
+        remote.AuthenticationDigits = authenticationDigits;
+        remote.RawAuthenticationToken = rawAuthenticationToken;
+        if (!incoming || ad?.Accept == null)
+        {
+            _ = this.Accept(remote);
+            return;
+        }
+
+        // the host's acceptor decides before the connection is accepted - it may take a while (a person comparing the
+        // digits), so it is waited for off this queue
+        var decision = this.Decide(ad, remote);
+        lock (this.gate)
+            remote.HostAcceptance = decision;
+        this.WhenDecided(decision, result =>
+        {
+            if (!this.IsCurrent(remote))
+                return;
+
+            if (result.IsAccepted)
+            {
+                _ = this.Accept(remote);
+                return;
+            }
+            this.logger?.LogInformation("Refusing a Nearby connection from {Endpoint}: {Reason}", endpointId, result.Reason);
+            this.radio.RejectConnection(endpointId);
+            this.Forget(remote, new HubException($"Refused: {result.Reason}"));
+        });
     });
 
 
@@ -486,7 +531,10 @@ internal sealed class NearbyLink : INearbyRadioListener
         var remote = channel.Remote;
         bool wasOpen;
         lock (this.gate)
+        {
             wasOpen = remote.Channels.Remove(channel.Key);
+            this.ForgetAcceptance(remote);
+        }
         if (!wasOpen)
             return;
 
@@ -526,7 +574,22 @@ internal sealed class NearbyLink : INearbyRadioListener
                     this.Send(remote, NearbyProtocol.Frame(NearbyFrameKind.Close, false, id, []));
                     return;
                 }
-                ad.Accepted(this.OpenChannel(remote, mine: false, id));
+
+                // asked once per device (on its connection request, or here over a connection this device made), and
+                // again after its channels have all closed - so a device refused since can't open a new one
+                Task<HubAcceptResult> decision;
+                lock (this.gate)
+                    decision = remote.HostAcceptance ??= ad.Accept == null ? Task.FromResult(HubAcceptResult.Accepted) : this.Decide(ad, remote);
+
+                // open from here, so what it sends while the acceptor decides waits in it
+                var opened = this.OpenChannel(remote, mine: false, id);
+                this.WhenDecided(decision, result =>
+                {
+                    if (result.IsAccepted)
+                        ad.Accepted(opened, result);
+                    else
+                        this.Refuse(opened, result.Reason);
+                });
                 break;
 
             case NearbyFrameKind.Message:
@@ -557,7 +620,10 @@ internal sealed class NearbyLink : INearbyRadioListener
                 if (channel == null)
                     return;
                 lock (this.gate)
+                {
                     remote.Channels.Remove(key);
+                    this.ForgetAcceptance(remote);
+                }
                 channel.Closed();
                 this.LingerOrHangUp(remote);
                 break;
@@ -586,6 +652,67 @@ internal sealed class NearbyLink : INearbyRadioListener
                 this.logger?.LogDebug("Ignoring Nearby frame {Kind} from {Endpoint}", kind, remote.EndpointId);
                 break;
         }
+    }
+
+
+    /// <summary>
+    /// The host's acceptor on a device - with what Nearby says about its connection
+    /// </summary>
+    Task<HubAcceptResult> Decide(Advertisement ad, NearbyRemote remote)
+    {
+        try
+        {
+            return ad.Accept!(new NearbyAcceptRequest(remote.EndpointId, remote.Name, remote.AuthenticationDigits, remote.RawAuthenticationToken, remote.Incoming));
+        }
+        catch (Exception ex)
+        {
+            return Task.FromException<HubAcceptResult>(ex);
+        }
+    }
+
+
+    /// <summary>
+    /// Runs <paramref name="then"/> with the decision - here and now when it's made already (no acceptor: nothing changes),
+    /// otherwise back on the queue once it is. A failed decision refuses.
+    /// </summary>
+    void WhenDecided(Task<HubAcceptResult> decision, Action<HubAcceptResult> then)
+    {
+        if (decision.IsCompletedSuccessfully)
+        {
+            then(decision.Result);
+            return;
+        }
+        _ = decision.ContinueWith(
+            t => this.Post(() => then(t.IsCompletedSuccessfully ? t.Result : HubAcceptResult.Reject("Not accepted"))),
+            TaskScheduler.Default
+        );
+    }
+
+
+    /// <summary>
+    /// A channel the host's acceptor refused: closed at both ends
+    /// </summary>
+    void Refuse(NearbyChannel channel, string? reason)
+    {
+        this.logger?.LogInformation("Refusing a Nearby hub session from {Endpoint}: {Reason}", channel.Remote.EndpointId, reason);
+        this.Close(channel);
+    }
+
+
+    /// <summary>
+    /// The device has no channel open to this host any more - its next one is decided afresh. Under the gate.
+    /// </summary>
+    void ForgetAcceptance(NearbyRemote remote)
+    {
+        if (!remote.Channels.Keys.Any(x => !x.Mine))
+            remote.HostAcceptance = null;
+    }
+
+
+    bool IsCurrent(NearbyRemote remote)
+    {
+        lock (this.gate)
+            return this.remotes.TryGetValue(remote.EndpointId, out var current) && current == remote;
     }
 
 
@@ -752,7 +879,7 @@ internal sealed class NearbyLink : INearbyRadioListener
     void Post(Action action) => this.inbox.Writer.TryWrite(action);
 
 
-    sealed record Advertisement(Action<IPeerConnection> Accepted);
+    sealed record Advertisement(Action<IPeerConnection, HubAcceptResult> Accepted, Func<NearbyAcceptRequest, Task<HubAcceptResult>>? Accept);
 
     sealed class OutgoingFile(NearbyRemote remote, Action<double>? progress)
     {
@@ -787,12 +914,31 @@ internal sealed record NearbySighting(string EndpointId, NearbyEndpointInfo? Inf
 
 
 /// <summary>
+/// A device that wants in, as the link knows it
+/// </summary>
+internal sealed record NearbyAcceptRequest(string EndpointId, string EndpointName, string? AuthenticationDigits, byte[]? RawAuthenticationToken, bool Incoming);
+
+
+/// <summary>
 /// One remote device and the channels open to it
 /// </summary>
 internal sealed class NearbyRemote(string endpointId)
 {
     public string EndpointId => endpointId;
     public string Name { get; set; } = "Hub peer";
+
+    /// <summary>
+    /// Whether it asked this device for the connection
+    /// </summary>
+    public bool Incoming { get; set; }
+    public string? AuthenticationDigits { get; set; }
+    public byte[]? RawAuthenticationToken { get; set; }
+
+    /// <summary>
+    /// What the host's acceptor said about it - null until asked, and again once its channels to the host have closed.
+    /// Under the link's gate.
+    /// </summary>
+    public Task<HubAcceptResult>? HostAcceptance { get; set; }
     public TaskCompletionSource Connected { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public Dictionary<(bool Mine, uint Id), NearbyChannel> Channels { get; } = new();
     public CancellationTokenSource? Idle { get; set; }

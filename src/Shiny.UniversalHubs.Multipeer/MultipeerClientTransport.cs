@@ -80,7 +80,9 @@ public sealed class MultipeerClientTransport : IHubClientTransport
     {
         var connectOptions = client.ConnectOptions;
         var peer = host.Endpoint<MultipeerHubEndpoint>()?.Peer ?? throw new HubException($"{host.Name} was not seen over Multipeer");
-        var connection = await link.Connect(peer, options.InviteTimeout, cancellationToken).ConfigureAwait(false);
+        // the invitation names the hub, so the host's acceptor knows what it is deciding before it answers
+        var invite = new MultipeerInvite(MultipeerProtocol.EncodeInvitation(client.HubName, options.InvitationContext), options.SecurityIdentity);
+        var connection = await link.Connect(peer, invite, options.InviteTimeout, cancellationToken).ConfigureAwait(false);
         try
         {
             await client.Connect(
@@ -91,7 +93,7 @@ public sealed class MultipeerClientTransport : IHubClientTransport
                     client.HubName,
                     loggerFactory?.CreateLogger<PeerHubTransport>(),
                     // a resume invites the same peer again - its MCPeerID lasts as long as the host's process
-                    connectOptions.AutomaticReconnect ? ct => link.Connect(peer, options.InviteTimeout, ct) : null
+                    connectOptions.AutomaticReconnect ? ct => link.Connect(peer, invite, options.InviteTimeout, ct) : null
                 ),
                 cancellationToken
             ).ConfigureAwait(false);
