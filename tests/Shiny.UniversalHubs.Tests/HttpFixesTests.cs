@@ -187,6 +187,8 @@ public class HttpFixesTests
     public async Task ClosingSendsWhatIsQueuedThenTheCloseFrame()
     {
         var (connection, frames, _) = Open();
+        // a receive must be waiting for there to be one to cancel - on a slow runner the loop could start after the close
+        await WaitFor(() => frames.Receiving > 0);
         frames.SendGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         connection.Send([1, 2, 3]);
         connection.Send([4, 5, 6]);
@@ -339,6 +341,10 @@ public class HttpFixesTests
         public TaskCompletionSource? SendGate { get; set; }
         public int Waiting => Volatile.Read(ref this.waiting);
 
+        int receiving;
+        // receives started - the connection's receive loop runs on the thread pool, so a test can wait for it to be listening
+        public int Receiving => Volatile.Read(ref this.receiving);
+
         public List<byte[]> Sent
         {
             get
@@ -379,6 +385,7 @@ public class HttpFixesTests
 
         public async ValueTask<byte[]?> Receive(CancellationToken cancellationToken)
         {
+            Interlocked.Increment(ref this.receiving);
             try
             {
                 return await this.inbound.Reader.ReadAsync(cancellationToken);
