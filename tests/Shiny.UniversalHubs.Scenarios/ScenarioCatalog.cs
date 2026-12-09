@@ -467,9 +467,10 @@ public static class ScenarioCatalog
 
         // ask the host how we left, over a new connection
         await c.Connected();
-        var deadline = DateTimeOffset.UtcNow + c.Timeout(Short);
+        var timeout = c.Timeout(Short);
+        var waited = System.Diagnostics.Stopwatch.StartNew();
         var how = await c.Hub.LastDisconnect(c.ClientName);
-        while (how == null && DateTimeOffset.UtcNow < deadline)
+        while (how == null && waited.Elapsed < timeout)
         {
             await Task.Delay(100, c.CancellationToken);
             how = await c.Hub.LastDisconnect(c.ClientName);

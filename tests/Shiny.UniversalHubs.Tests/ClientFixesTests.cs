@@ -22,10 +22,11 @@ public class ClientFixesTests : IDisposable
 
     static async Task WaitFor(Func<bool> condition, int timeoutMs = 10000)
     {
-        var until = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+        // the process clock, as Task.Delay keeps - not the wall clock, which jumps ahead when the machine sleeps mid-test
+        var waited = System.Diagnostics.Stopwatch.StartNew();
         while (!condition())
         {
-            if (DateTime.UtcNow > until)
+            if (waited.ElapsedMilliseconds > timeoutMs)
                 throw new TimeoutException("Condition was not met in time");
             await Task.Delay(20);
         }

@@ -30,8 +30,9 @@ public class BleLinkMuxTests
 
     static async Task WaitFor(Func<bool> condition, int timeoutMs = 3000)
     {
-        var until = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-        while (!condition() && DateTime.UtcNow < until)
+        // the process clock, as Task.Delay keeps - not the wall clock, which jumps ahead when the machine sleeps mid-test
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        while (!condition() && waited.ElapsedMilliseconds < timeoutMs)
             await Task.Delay(10);
         Assert.True(condition(), "timed out");
     }
@@ -221,8 +222,9 @@ public class BleLinkTests : IAsyncLifetime
 
     static async Task WaitFor(Func<bool> condition, int timeoutMs = 5000)
     {
-        var until = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-        while (!condition() && DateTime.UtcNow < until)
+        // the process clock, as Task.Delay keeps - not the wall clock, which jumps ahead when the machine sleeps mid-test
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        while (!condition() && waited.ElapsedMilliseconds < timeoutMs)
             await Task.Delay(10);
         Assert.True(condition(), "timed out");
     }

@@ -337,10 +337,12 @@ public sealed class ScenarioContext
     /// </summary>
     public async Task WaitFor(Func<bool> condition, TimeSpan baseline, string what)
     {
-        var deadline = DateTimeOffset.UtcNow + this.Timeout(baseline);
+        // the process clock, as Task.Delay keeps - not the wall clock, which jumps ahead when the machine sleeps mid-run
+        var timeout = this.Timeout(baseline);
+        var waited = System.Diagnostics.Stopwatch.StartNew();
         while (!condition())
         {
-            if (DateTimeOffset.UtcNow > deadline)
+            if (waited.Elapsed > timeout)
                 throw new ScenarioException($"Timed out waiting for {what}");
 
             await Task.Delay(50, this.CancellationToken).ConfigureAwait(false);
