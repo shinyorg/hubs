@@ -44,6 +44,7 @@ public sealed record HubConnection(string Id, IHubTransport? Transport, HubConne
 {
     public IDictionary<string, object> Properties { get; }             // = Client.Items
     public string? UserId { get; }                                     // = Client.UserId
+    public IReadOnlyDictionary<string, string> HostProperties { get; } // = Client.HostProperties
     public T? Get<T>() where T : class;                                // transport context by type (HttpContext, ClaimsPrincipal, IPeripheral...)
     public static HubConnection From(HubConnectedClient client);
 }
@@ -54,7 +55,8 @@ public sealed class HubConnectedClient
     public string? Name { get; }
     public string? AppVersion { get; }
     public string? UserId { get; }                                     // UniversalServerOptions.GetUserId, set once at connect
-    public IReadOnlyDictionary<string, string> Properties { get; }     // from the handshake
+    public IReadOnlyDictionary<string, string> Properties { get; }     // from the handshake - the client's word
+    public IReadOnlyDictionary<string, string> HostProperties { get; } // attached by the host app at accept (AcceptAsync) - trusted, never on the wire
     public int Mtu { get; }                                            // BLE only
     public DateTimeOffset ConnectedAt { get; }
     public ConcurrentDictionary<string, object> Items { get; }
@@ -95,6 +97,7 @@ public interface IHubContext<THub> where THub : class
     event EventHandler<HubClientRenamedEventArgs>? ClientRenamed;
     Task Disconnect(string connectionId, string? reason = null);
     Task<int> DisconnectUser(string userId, string? reason = null);    // every connection of the user
+    Task<int> Disconnect(Func<HubConnectedClient, bool> predicate, string? reason = null);   // every connection it picks, held ones too (revoke a device)
     event EventHandler<HubMediaChannelEventArgs>? MediaChannelOpened;
     IHubMediaChannel? GetMediaChannel(string connectionId);
     // generated: context.Clients => IHubClients<HubPush<TContract>>
@@ -451,6 +454,7 @@ public class HttpTransportOptions
     public bool Advertise { get; set; } = true;                 // mDNS
     public string ServiceType { get; set; } = "_shinyhub._tcp";
     public bool ManageHttpServer { get; set; } = true;
+    public bool ExternalServer { get; set; }                    // the app's own HttpServer + AcceptAsync: no server, routes or mDNS here
     public IList<string> DynamicServiceTypes { get; }
 }
 public sealed class HttpClientTransportOptions
@@ -465,12 +469,17 @@ public sealed class HttpClientTransportOptions
 public sealed record HttpHubSettings(string? ServiceType, bool AllowTunnel);
 public sealed record HttpSseHubSettings(string? ServiceType, bool AllowTunnel);
 
-public sealed class HttpHostTransport : IDynamicHubTransport;       // DisplayName "HTTP", ListenUrls
+public sealed class HttpHostTransport : IDynamicHubTransport       // DisplayName "HTTP", ListenUrls (empty with ExternalServer)
+{
+    // a hub's WebSocket from a request on the app's own server, after the app's checks: 404 unknown hub, 400 not an upgrade;
+    // properties -> HubConnectedClient.HostProperties (ValidateClient sees HandshakeInfo.HostProperties). Lasts as long as the socket.
+    public Task AcceptAsync(HttpContext context, string hubName, IReadOnlyDictionary<string, string>? properties = null, CancellationToken cancellationToken = default);
+}
 public sealed class HttpClientTransport : IHubClientTransport;
 public sealed class HttpSseHostTransport : IDynamicHubTransport;    // DisplayName "HTTP (SSE)"; GET {BasePath}/{hub}/sse, POST/DELETE .../sse/{line}
 public sealed class HttpSseClientTransport : IHubClientTransport;
 public sealed record HttpHubEndpoint(DiscoveredHttpServer Server) : HubEndpoint;
-public static class HttpHubHost { public static HubHostInfo FromUrl(Uri serverUrl, string basePath = "/hubs"); }
+public static class HttpHubHost { public static HubHostInfo FromUrl(Uri serverUrl, string basePath = "/hubs"); }   // the only way in from Blazor WebAssembly (no mDNS in a browser)
 connection.HttpContext();                                         // the WebSocket's (or event stream's) request
 connection.Get<ClaimsPrincipal>();                                // its User - the default UserId
 ```
@@ -522,6 +531,7 @@ public interface IDynamicHub
     IHubClients<DynamicHubPush> Clients { get; }        // .Send(eventName, serializedArguments), .Call(name, serializedArguments) -> serialized answer
     Task Disconnect(string connectionId, string? reason = null);
     Task<int> DisconnectUser(string userId, string? reason = null);
+    Task<int> Disconnect(Func<HubConnectedClient, bool> predicate, string? reason = null);
 }
 public interface IDynamicHubHandler
 {

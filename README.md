@@ -211,6 +211,63 @@ server.HttpServer(http => http.AddQuickTunnel());   // the HttpServer itself: po
 - Clients connect to an address you have with `HttpHubHost.FromUrl(new Uri("https://abc.a.pinggy.link"))`.
 - **`connection.HttpContext()`** is the request the client connected with (its `User`, headers), on both HTTP transports.
 
+#### On your own HttpServer
+
+An app that already runs a Shiny.Net.HttpServer - its own port, TLS, rebuilt when settings change, its own client
+authentication and Origin checks - mounts hubs on it at paths it chooses. The transport then creates, routes, starts
+and advertises nothing; the app hands each upgrade request to `HttpHostTransport.AcceptAsync` after its own checks:
+
+```csharp
+// registration: HTTP only, no HttpServer of the transport's own (no mDNS, no routes, no server lifetime)
+services.AddUniversalServer(server => server
+    .Configure(o => o.GetUserId = c => c.HostProperties.GetValueOrDefault("device"))
+    .Http(o => o.ExternalServer = true)
+    .AddHub<DeckHub>("teleprompter", hub => hub
+        .ValidateClient(info => info.HostProperties?.ContainsKey("device") == true ? null : "Unknown device")
+        .UseHttp()));
+
+// the app's own server - built, torn down and rebuilt whenever the app likes; several endpoints are fine
+var hubs = services.GetRequiredService<HttpHostTransport>();
+app.MapRoute(HttpMethods.Get, "/api/p/{id}", async ctx =>
+{
+    if (!SameOrigin(ctx) || Authenticate(ctx) is not { } deviceId)
+    {
+        ctx.Response.StatusCode = 401;
+        return;
+    }
+    await hubs.AcceptAsync(ctx, ctx.Request.RouteValues["id"]!.ToString()!, new Dictionary<string, string> { ["device"] = deviceId });
+}, new DisableRequestTimeoutAttribute());   // the request lasts as long as the WebSocket
+
+// revoking a device: refuse it in your checks, then close what it has open (held connections too)
+await hubContext.Disconnect(c => c.HostProperties.GetValueOrDefault("device") == deviceId, "Revoked");
+```
+
+- `AcceptAsync(context, hubName, properties, cancellationToken)` answers 404 for a hub not served over HTTP, 400 for a
+  request that isn't a WebSocket upgrade, and lets the handshake refuse a hub that isn't running. Its task lasts as long
+  as the WebSocket. It works on the transport's own server too.
+- **`properties` are trusted**: they become `HubConnectedClient.HostProperties` (and `HubConnection.HostProperties`),
+  seen by `ValidateClient` (`HandshakeInfo.HostProperties`), `GetUserId` and `OnConnectedAsync` before the client is told
+  it is in. They never go over the wire and a client can't set them; what the client sends stays in `Properties`.
+- **Credentials from a browser**: a browser's WebSocket can't set headers. Put the token in the handshake -
+  `new HubConnectOptions("Phone", Properties: new() { ["token"] = token })` - and check it in `ValidateClient`
+  (`info.Properties`), or authenticate the request yourself and pass the identity in `properties`.
+- `IHubContext<THub>.Disconnect(predicate)` closes every connection it picks and returns how many;
+  `IHubContext<THub>.Stop()` stops one hub while the others run.
+- `ExternalServer` serves WebSocket hubs only: `UseHttpSse` or `server.HttpServer(...)` with it throws at registration.
+
+#### In the browser (Blazor WebAssembly)
+
+`HttpClientTransport` runs in Blazor WebAssembly, connecting by address only - a browser has no UDP, so it never browses
+mDNS - over the browser's own WebSocket:
+
+```csharp
+builder.Services.AddUniversalHubClient<IDeckHub>("teleprompter", o => o.UseHttp());
+await client.Connect(HttpHubHost.FromUrl(new Uri(baseAddress), "/api/p"), new HubConnectOptions("Phone", Properties: new() { ["token"] = token }));
+```
+
+It is trim-safe: `tests/browser-test.sh` publishes a trimmed Blazor WebAssembly app (trim warnings as errors, about
+3 MB brotli in all) and runs it in a headless browser against a hub mounted with `AcceptAsync`.
+
 #### Without WebSockets
 
 Some proxies, firewalls and tunnels won't pass a WebSocket upgrade. The SSE transport carries the same session over plain

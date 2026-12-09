@@ -58,6 +58,15 @@ triggers:
   - GetUserId
   - UserId
   - DisconnectUser
+  - AcceptAsync
+  - HttpHostTransport.AcceptAsync
+  - ExternalServer
+  - HostProperties
+  - hub on my own HttpServer
+  - mount hub on existing server
+  - revoke device hub connection
+  - hub client in Blazor WebAssembly
+  - browser hub client
   - hub users
   - ExportHubContract
   - ExportHubContractAttribute
@@ -259,6 +268,7 @@ public class GameHub(IGameStore store) : UniversalHub<IGameHub>   // new instanc
   there from `c.Client.Properties` (handshake properties). Throwing refuses the client.
 - `Clients.User(id)`, `Clients.Users(a, b)` (case-sensitive, every transport), `Context.UserId`,
   `HubConnection.UserId`, `HubConnectedClient.UserId`, `IHubContext.DisconnectUser(id, reason)` (returns the count).
+- `IHubContext.Disconnect(c => ..., reason)` closes every connection a predicate picks (returns the count).
 
 ### Contract export (no shared assembly)
 
@@ -322,6 +332,18 @@ Rules:
   Same HttpServer and mDNS advertisement (TXT `sse=`), connection ids `sse:`. `HttpSseHostTransport` /
   `HttpSseClientTransport` are their own types (priority, Prefer, Disable). `server.HttpSse()` for dynamic hubs.
 - Clients reach a known address with `HttpHubHost.FromUrl(uri)`.
+- **On the app's own HttpServer** (one it builds/rebuilds, its own auth and Origin checks): `server.Http(o => o.ExternalServer = true)`
+  (no HttpServer registered, no route, no mDNS, no server start/stop; WebSocket hubs only - `UseHttpSse` /
+  `server.HttpServer(...)` with it throw), then in the app's route, after its checks:
+  `await sp.GetRequiredService<HttpHostTransport>().AcceptAsync(ctx, hubName, new Dictionary<string, string> { ["device"] = id })`
+  (map it with `new DisableRequestTimeoutAttribute()`). 404 unknown hub, 400 not an upgrade, a stopped hub refused in the
+  handshake. The properties become `HubConnectedClient.HostProperties` / `HubConnection.HostProperties` - trusted, never
+  on the wire - seen by `ValidateClient` (`info.HostProperties`), `GetUserId` (`c => c.HostProperties["device"]`) and
+  `OnConnectedAsync`. Revoke: `hubContext.Disconnect(c => c.HostProperties.GetValueOrDefault("device") == id, "Revoked")`
+  (returns the count, held connections too) after refusing the identity in your checks.
+- **Browser (Blazor WebAssembly) clients:** `o.UseHttp()` + `HttpHubHost.FromUrl(...)` works trimmed over the browser's
+  WebSocket (no mDNS there). A browser WebSocket can't set headers: send credentials in the handshake
+  (`new HubConnectOptions("Phone", Properties: new() { ["token"] = t })`) and check `info.Properties` in `ValidateClient`.
 
 ### Custom transports
 

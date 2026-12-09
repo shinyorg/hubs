@@ -37,6 +37,9 @@ exists on its own: its hubs, generator, files and media channels are the core he
   per hub connection) and `HttpSseHostTransport` / `HttpSseClientTransport` (no WebSockets: Server-Sent Events down,
   POSTs up), all over the core's `WebSocketPeerConnection`. `HttpHubServer` is what the two host transports share (the
   HttpServer's routes and lifetime, one mDNS advertisement per service type), `HttpHubDialer` what the clients share.
+  With `HttpTransportOptions.ExternalServer` the app owns the server: no HttpServer, routes or mDNS are registered, and
+  the app hands requests to the public `HttpHostTransport.AcceptAsync` (its properties become `HostProperties`). The
+  client must stay browser-safe (Blazor WebAssembly): no mDNS, keep-alive setting or custom invoker in a browser.
   The WebSocket client falls back to SSE with `FallbackToServerSentEvents`. This replaces the HttpServer Switchboard.
 - `src/Shiny.UniversalHubs.Multipeer`: Multipeer, host and client. Everything but `Platforms/Apple/AppleMultipeerLink.cs`
   is plain .NET behind `IMultipeerLink`.
@@ -52,6 +55,11 @@ exists on its own: its hubs, generator, files and media channels are the core he
   (HTTP / WebSocket), over `FakeMultipeerNetwork` and `FakeNearbyNetwork`, custom transports, priority, serializers,
   dynamic hubs, and `ScenarioTests` (every shared scenario against each transport's fake - Bluetooth too, through the
   BLE tests' `FakeHostingManager` and `FakeBlePeripheral`, linked in).
+- `tests/Shiny.UniversalHubs.Browser` (Blazor WebAssembly) and `.Browser.Host`: the browser check, HTTP only. The app
+  connects by URL with `HttpClientTransport` and is published trimmed (trim warnings and CA1416 are errors); the host
+  builds its own HttpServer, serves the app and mounts the hub with `HttpHostTransport.AcceptAsync`
+  (`HttpTransportOptions.ExternalServer`), then runs the page in a headless Chromium browser. `tests/browser-test.sh`
+  runs it all. Not in `Build.slnf` (it needs a browser); run it after changing the HTTP client or the core client.
 - `tests/Shiny.UniversalHubs.Scenarios`: the transport-agnostic scenarios - `ScenarioHub` and the client checks in
   `ScenarioCatalog` - run in CI against the fakes and on devices by the device tests.
 - `tests/Shiny.UniversalHubs.DeviceTests` (iOS, Android), `.MacOS` (AppKit), `.Runner`, `.Shared`: the device-test app
@@ -164,6 +172,8 @@ dotnet test --project tests/Shiny.UniversalHubs.Tests
 
 xunit v3 4.x runs on Microsoft.Testing.Platform: `global.json` opts `dotnet test` into it, so a project is named with
 `--project` (a bare path is refused), and options go straight after it (`-c Release --no-build`).
+
+The browser check (`tests/browser-test.sh`) needs Chrome, Edge or Chromium; it isn't part of CI.
 
 Run timing-sensitive tests a few times before calling them done (`--no-build` loop). Use `WaitFor` polling, never
 fixed sleeps.
