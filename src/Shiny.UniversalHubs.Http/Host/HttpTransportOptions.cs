@@ -31,8 +31,11 @@ public class HttpTransportOptions
     /// The app serves the hubs from an HttpServer of its own - one it builds, rebuilds and routes itself - by handing each
     /// upgrade request to <see cref="HttpHostTransport.AcceptAsync"/> after its own checks. The transport then registers no
     /// HttpServer, maps no route, never starts or stops a server and doesn't advertise over mDNS (<see cref="Advertise"/>,
-    /// <see cref="BasePath"/> and <see cref="ManageHttpServer"/> don't apply). Only WebSocket hubs (UseHttp) can be served
-    /// this way: setting this with UseHttpSse or <c>server.HttpServer(...)</c> throws at registration.
+    /// <see cref="BasePath"/> and <see cref="ManageHttpServer"/> don't apply). A hub also served without WebSockets
+    /// (<c>UseHttp(..., serverSentEvents: true)</c> or UseHttpSse) is handed its event stream's GET with
+    /// <see cref="HttpSseHostTransport.OpenAsync"/> and its line's POSTs and DELETEs with
+    /// <see cref="HttpSseHostTransport.PostAsync"/> and <see cref="HttpSseHostTransport.HangUpAsync"/>. Setting this with
+    /// <c>server.HttpServer(...)</c> throws at registration.
     /// </summary>
     public bool ExternalServer { get; set; }
 

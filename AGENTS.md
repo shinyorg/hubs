@@ -40,7 +40,8 @@ exists on its own: its hubs, generator, files and media channels are the core he
   POSTs up), all over the core's `WebSocketPeerConnection`. `HttpHubServer` is what the two host transports share (the
   HttpServer's routes and lifetime, one mDNS advertisement per service type), `HttpHubDialer` what the clients share.
   With `HttpTransportOptions.ExternalServer` the app owns the server: no HttpServer, routes or mDNS are registered, and
-  the app hands requests to the public `HttpHostTransport.AcceptAsync` (its properties become `HostProperties`). The
+  the app hands requests to the public `HttpHostTransport.AcceptAsync` (its properties become `HostProperties`), and,
+  for hubs served without WebSockets too, to `HttpSseHostTransport.OpenAsync` / `PostAsync` / `HangUpAsync`. The
   client must stay browser-safe (Blazor WebAssembly): no mDNS, keep-alive setting or custom invoker in a browser.
   The WebSocket client falls back to SSE with `FallbackToServerSentEvents`. This replaces the HttpServer Switchboard.
 - `src/Shiny.UniversalHubs.Multipeer`: Multipeer, host and client. Everything but `Platforms/Apple/AppleMultipeerLink.cs`

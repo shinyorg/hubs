@@ -255,7 +255,14 @@ await hubContext.Disconnect(c => c.HostProperties.GetValueOrDefault("device") ==
   (`info.Properties`), or authenticate the request yourself and pass the identity in `properties`.
 - `IHubContext<THub>.Disconnect(predicate)` closes every connection it picks and returns how many;
   `IHubContext<THub>.Stop()` stops one hub while the others run.
-- `ExternalServer` serves WebSocket hubs only: `UseHttpSse` or `server.HttpServer(...)` with it throws at registration.
+- **Without WebSockets too**: give the hub `UseHttp(serverSentEvents: true)` and route its event stream and line to
+  `HttpSseHostTransport` after the same checks - `OpenAsync(ctx, hubName, properties)` for `GET {hub path}/sse` (its
+  task lasts as long as the stream), `PostAsync(ctx, hubName, line)` and `HangUpAsync(ctx, hubName, line)` for `POST`
+  and `DELETE {hub path}/sse/{line}`. A client with `FallbackToServerSentEvents` uses it when the WebSocket won't open: a
+  proxy that strips upgrades, or a browser that accepted the host's certificate for the page but not for a WebSocket
+  (Safari on iOS, with a self-signed certificate that isn't installed). The POSTs carry no credentials of their own: the
+  line id is what names them, so check what you can (the Origin) and pass nothing new.
+- `server.HttpServer(...)` with `ExternalServer` throws at registration: configure the app's own server.
 
 #### In the browser (Blazor WebAssembly)
 

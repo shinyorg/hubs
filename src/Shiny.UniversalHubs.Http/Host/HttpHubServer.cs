@@ -143,13 +143,11 @@ internal sealed class HttpHubServer(
 
     /// <summary>
     /// The app serves the hubs on its own HttpServer (HttpTransportOptions.ExternalServer), handing requests to
-    /// HttpHostTransport.AcceptAsync: the transport and what it shares, in the app's container - no HttpServer, no routes,
-    /// no mDNS
+    /// HttpHostTransport.AcceptAsync (and, for hubs served without WebSockets too, HttpSseHostTransport.OpenAsync, PostAsync
+    /// and HangUpAsync): the transports and what they share, in the app's container - no HttpServer, no routes, no mDNS
     /// </summary>
     static void RegisterExternal(IServiceCollection services, UniversalServerBuilder server, HttpTransportOptions options, bool events)
     {
-        if (events)
-            throw new InvalidOperationException("HttpTransportOptions.ExternalServer serves WebSocket hubs only (UseHttp) - HTTP without WebSockets (UseHttpSse) needs the transport's own routes");
         if (server.GetConfigurations<HttpHostTransport, ShinyHttpServerBuilder>().Any())
             throw new InvalidOperationException("HttpTransportOptions.ExternalServer uses the app's own HttpServer - configure that server, not server.HttpServer(...)");
 
@@ -169,6 +167,17 @@ internal sealed class HttpHubServer(
             sp.GetService<ILogger<HttpHostTransport>>()
         ));
         services.AddSingleton<IHubTransport>(sp => sp.GetRequiredService<HttpHostTransport>());
+
+        if (events)
+        {
+            services.TryAddSingleton(sp => new HttpSseHostTransport(
+                sp.GetRequiredService<HttpHubServer>(),
+                sp.GetRequiredService<UniversalServerOptions>(),
+                sp.GetRequiredService<HubProtocolOptions>(),
+                sp.GetService<ILogger<HttpSseHostTransport>>()
+            ));
+            services.AddSingleton<IHubTransport>(sp => sp.GetRequiredService<HttpSseHostTransport>());
+        }
     }
 
 

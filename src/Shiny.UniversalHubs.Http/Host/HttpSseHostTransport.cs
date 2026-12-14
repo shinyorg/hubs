@@ -119,38 +119,100 @@ public sealed class HttpSseHostTransport : IHubTransport, IDynamicHubTransport, 
 
     int MaxMessageLength => HttpHubServer.MaxMessageLength(this.serverOptions, this.protocolOptions);
 
-    IHubBinding? FindHub(HttpContext ctx) => this.server.FindHub(ctx, this, x => x.GetSettings<HttpSseHubSettings>()?.AllowTunnel == true);
+    IHubBinding? FindHub(string? key, HttpContext ctx) => this.server.FindHub(key, ctx, this, x => x.GetSettings<HttpSseHubSettings>()?.AllowTunnel == true);
+
+    static string? RouteValue(HttpContext ctx, string name) => ctx.Request.RouteValues.TryGetValue(name, out var value) ? value?.ToString() : null;
 
 
     /// <summary>
     /// <c>GET {BasePath}/{hub}/sse</c>: opens a line - its event stream lives as long as this request, and carries the
     /// host's side of one hub session
     /// </summary>
-    internal async ValueTask Open(HttpContext ctx)
+    internal ValueTask Open(HttpContext ctx) => new(this.Serve(ctx, RouteValue(ctx, "hub"), null, CancellationToken.None));
+
+
+    /// <summary>
+    /// Serves a hub's event stream (opens a line) from a request on an HttpServer the app runs itself - after the app's own
+    /// checks, at whatever path it routes: the counterpart of <see cref="HttpHostTransport.AcceptAsync"/> for clients that
+    /// can't open a WebSocket (a proxy strips the upgrade, or a browser won't open one to a host whose certificate it was
+    /// only told to accept for the page). Pair it with <see cref="HttpTransportOptions.ExternalServer"/> and the hub's
+    /// <c>UseHttp(..., serverSentEvents: true)</c>, and route the line's POSTs and DELETEs (<c>{the same path}/{line}</c>,
+    /// where the client sends them) to <see cref="PostAsync"/> and <see cref="HangUpAsync"/>. The returned task lasts as long
+    /// as the event stream does - await it from the route's handler.
+    /// <list type="bullet">
+    /// <item>404 when no hub of that name is served without WebSockets (or the request came through a tunnel and the hub
+    /// doesn't allow tunnels), then the acceptor, as <see cref="HttpHostTransport.AcceptAsync"/>.</item>
+    /// <item><paramref name="properties"/> become the connection's <see cref="HubConnectedClient.HostProperties"/>, over the
+    /// acceptor's, as <see cref="HttpHostTransport.AcceptAsync"/>'s do.</item>
+    /// </list>
+    /// </summary>
+    /// <param name="context">The event stream's GET</param>
+    /// <param name="hubName">The hub to connect it to - its name, as given to AddHub (case-insensitive)</param>
+    /// <param name="properties">What the app knows about the client, for the hub to trust - null for nothing</param>
+    /// <param name="cancellationToken">Ends the line (as the request aborting does)</param>
+    public Task OpenAsync(HttpContext context, string hubName, IReadOnlyDictionary<string, string>? properties = null, CancellationToken cancellationToken = default)
     {
-        var hub = this.FindHub(ctx);
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentException.ThrowIfNullOrWhiteSpace(hubName);
+        return this.Serve(context, hubName, properties, cancellationToken);
+    }
+
+
+    /// <summary>
+    /// A line's next frames from a request on the app's own server (<see cref="OpenAsync"/>): 204 once they're taken in, 404
+    /// when there's no such line on that hub, 413 for a body over the largest message, 400 (and the line hung up) for one
+    /// that isn't length-prefixed frames
+    /// </summary>
+    /// <param name="context">The POST</param>
+    /// <param name="hubName">The hub the line was opened on</param>
+    /// <param name="line">The line's id, as the client has it (the last segment of the URL it POSTs to)</param>
+    public Task PostAsync(HttpContext context, string hubName, string line)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        return this.Deliver(context, hubName, line).AsTask();
+    }
+
+
+    /// <summary>
+    /// A line's client hanging up, from a request on the app's own server (<see cref="OpenAsync"/>): 204, or 404 when there's
+    /// no such line on that hub
+    /// </summary>
+    public Task HangUpAsync(HttpContext context, string hubName, string line)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        return this.HangUp(context, hubName, line).AsTask();
+    }
+
+
+    async Task Serve(HttpContext ctx, string? hubName, IReadOnlyDictionary<string, string>? properties, CancellationToken cancellationToken)
+    {
+        var hub = this.FindHub(hubName, ctx);
         if (hub == null)
         {
             ctx.Response.StatusCode = StatusCodes.Status404NotFound;
             return;
         }
 
-        var accepted = await HttpHubServer.Accept(this.Host, this, hub, hub.Key, ctx, CancellationToken.None).ConfigureAwait(false);
+        var accepted = await HttpHubServer.Accept(this.Host, this, hub, hubName ?? hub.Key, ctx, cancellationToken).ConfigureAwait(false);
         if (accepted == null)
             return;
 
-        var stream = await ServerSentEventStream.StartAsync(ctx, cancellationToken: ctx.RequestAborted).ConfigureAwait(false);
+        // the line lives as long as this request does, or until the app's token ends it
+        using var ending = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted, cancellationToken);
+        var stream = await ServerSentEventStream.StartAsync(ctx, cancellationToken: ending.Token).ConfigureAwait(false);
         var id = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
-        var line = new SseLine(id, hub, stream, ctx.User, ctx.RequestAborted);
+        var line = new SseLine(id, hub, stream, ctx.User, ending.Token);
         this.lines[id] = line;
         try
         {
-            await stream.SendAsync(ServerSentEvent.Named(LineEvent, id), ctx.RequestAborted).ConfigureAwait(false);
+            await stream.SendAsync(ServerSentEvent.Named(LineEvent, id), ending.Token).ConfigureAwait(false);
 
             var remote = ctx.Connection.ConnectionId.ToString();
             PeerHostSession? session = null;
             var connection = new WebSocketPeerConnection(remote, line, this.logger, HttpHubServer.CreateFileLimits(this.serverOptions, () => session));
-            session = new PeerHostSession(new SessionTransport(this, hub, ctx), connection, accepted.HostProperties);
+            // the acceptor's, then the app's own (OpenAsync) over them - copied, as AcceptAsync does
+            var hostProperties = HubAcceptResult.Merge(accepted.HostProperties, properties is { Count: > 0 } ? new Dictionary<string, string>(properties) : null);
+            session = new PeerHostSession(new SessionTransport(this, hub, ctx), connection, hostProperties);
             lock (this.sessions)
                 this.sessions.Add(session);
 
@@ -160,7 +222,7 @@ public sealed class HttpSseHostTransport : IHubTransport, IDynamicHubTransport, 
             var keepAlive = line.KeepAlive(KeepAliveInterval);
             try
             {
-                await connection.Completion.WaitAsync(ctx.RequestAborted).ConfigureAwait(false);
+                await connection.Completion.WaitAsync(ending.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -169,9 +231,9 @@ public sealed class HttpSseHostTransport : IHubTransport, IDynamicHubTransport, 
             line.Stop();
             await keepAlive.ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (ctx.RequestAborted.IsCancellationRequested)
+        catch (OperationCanceledException) when (ending.IsCancellationRequested)
         {
-            // the client went before its line was set up
+            // the client went (or the app ended it) before its line was set up
         }
         finally
         {
@@ -185,9 +247,12 @@ public sealed class HttpSseHostTransport : IHubTransport, IDynamicHubTransport, 
     /// <c>POST {BasePath}/{hub}/sse/{line}</c>: the client's next frames, in order - each a big-endian u32 length and the
     /// frame. 204 once they're taken in.
     /// </summary>
-    internal async ValueTask Post(HttpContext ctx)
+    internal ValueTask Post(HttpContext ctx) => this.Deliver(ctx, RouteValue(ctx, "hub"), RouteValue(ctx, "line"));
+
+
+    async ValueTask Deliver(HttpContext ctx, string? hubName, string? lineId)
     {
-        if (this.FindLine(ctx) is not { } line)
+        if (this.FindLine(ctx, hubName, lineId) is not { } line)
             return;
 
         var max = this.MaxMessageLength + sizeof(uint);
@@ -231,9 +296,12 @@ public sealed class HttpSseHostTransport : IHubTransport, IDynamicHubTransport, 
     /// <summary>
     /// <c>DELETE {BasePath}/{hub}/sse/{line}</c>: the client hangs up
     /// </summary>
-    internal ValueTask HangUp(HttpContext ctx)
+    internal ValueTask HangUp(HttpContext ctx) => this.HangUp(ctx, RouteValue(ctx, "hub"), RouteValue(ctx, "line"));
+
+
+    ValueTask HangUp(HttpContext ctx, string? hubName, string? lineId)
     {
-        if (this.FindLine(ctx) is { } line)
+        if (this.FindLine(ctx, hubName, lineId) is { } line)
         {
             line.HangUp();
             ctx.Response.StatusCode = StatusCodes.Status204NoContent;
@@ -246,10 +314,9 @@ public sealed class HttpSseHostTransport : IHubTransport, IDynamicHubTransport, 
     /// The line a POST or DELETE names, on the hub its URL names - or the refusal written: 404 when there's no such line
     /// (or the hub isn't reachable this way), 403 when the line was opened by a signed-in user and this request isn't theirs
     /// </summary>
-    SseLine? FindLine(HttpContext ctx)
+    SseLine? FindLine(HttpContext ctx, string? hubName, string? id)
     {
-        var id = ctx.Request.RouteValues.TryGetValue("line", out var value) ? value?.ToString() : null;
-        var hub = this.FindHub(ctx);
+        var hub = this.FindHub(hubName, ctx);
         SseLine? line = null;
         if (hub != null && id != null && this.lines.TryGetValue(id, out var found) && ReferenceEquals(found.Hub, hub))
             line = found;
@@ -316,7 +383,10 @@ public sealed class HttpSseHostTransport : IHubTransport, IDynamicHubTransport, 
         }
 
         await this.server.Readvertise(cancellationToken).ConfigureAwait(false);
-        this.logger?.LogInformation("HTTP SSE hosting {Hubs} on {Urls}", String.Join(", ", hubs.Select(x => x.Name)), String.Join(", ", this.server.Server.ListenUrls));
+        if (this.server.IsExternal)
+            this.logger?.LogInformation("HTTP SSE hosting {Hubs} on the app's own server", String.Join(", ", hubs.Select(x => x.Name)));
+        else
+            this.logger?.LogInformation("HTTP SSE hosting {Hubs} on {Urls}", String.Join(", ", hubs.Select(x => x.Name)), String.Join(", ", this.server.Server.ListenUrls));
     }
 
 

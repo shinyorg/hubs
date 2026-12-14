@@ -349,15 +349,9 @@ public class AppServerTests : IAsyncLifetime
 
 
     [Fact]
-    public void AnExternalServerServesWebSocketsOnly()
+    public void AnExternalServerIsTheAppsOwnToConfigure()
     {
         var ex = Assert.Throws<InvalidOperationException>(() => new ServiceCollection().AddUniversalServer(server => server
-            .Http(o => o.ExternalServer = true)
-            .AddHub<DeckHub>(HubName, h => h.UseHttp(serverSentEvents: true))
-        ));
-        Assert.Contains("ExternalServer", ex.Message);
-
-        ex = Assert.Throws<InvalidOperationException>(() => new ServiceCollection().AddUniversalServer(server => server
             .Http(o => o.ExternalServer = true)
             .HttpServer(http => http.Options.Port = 5000)
             .AddHub<DeckHub>(HubName, h => h.UseHttp())
