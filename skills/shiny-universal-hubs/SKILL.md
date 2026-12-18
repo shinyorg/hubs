@@ -1,6 +1,6 @@
 ---
 name: shiny-universal-hubs
-description: Generate code using Shiny.UniversalHubs - SignalR style hubs between nearby devices over any transport (Bluetooth LE, HTTP over WebSockets or Server-Sent Events + POST with mDNS and tunnels, Apple MultipeerConnectivity, Google Nearby Connections, or your own), with a source generated client proxy, typed pushes, client calls (the host awaits a client's answer), users, groups, streaming, contract export, per hub transports, serializers and BLE services, transport priority and runtime enable/disable, resume, file transfers, media channels (live audio/video packet pipes) and dynamic hubs
+description: Generate code using Shiny.UniversalHubs - SignalR style hubs between nearby devices over any transport (Bluetooth LE, HTTP over WebSockets or Server-Sent Events + POST with mDNS and tunnels, Apple MultipeerConnectivity, Google Nearby Connections, or your own), with a source generated client proxy, typed pushes, client calls (the host awaits a client's answer), users, groups, streaming, contract export, per hub transports, serializers and BLE services, transport priority and runtime enable/disable, resume, file transfers, media channels (live audio/video packet pipes), dynamic hubs, client factories (several connections to one hub contract) and a multi-hop mesh (Shiny.UniversalHubs.Mesh - signed broadcasts with catch-up, acked direct messages, requests, files and media channels across hops)
 auto_invoke: true
 triggers:
   - universal hubs
@@ -204,6 +204,29 @@ triggers:
   - SUH010
   - SUH011
   - MaxMessageSize
+  - AddUniversalHubClientFactory
+  - IUniversalHubClientFactory
+  - several connections to one hub
+  - Shiny.UniversalHubs.Mesh
+  - mesh
+  - mesh network
+  - multi-hop
+  - multi hop messaging
+  - off-grid messaging
+  - relay messages between devices
+  - IMesh
+  - MeshIdentity
+  - MeshBuilder
+  - MeshOptions
+  - IMeshHandler
+  - IMeshRequestHandler
+  - IMeshFileHandler
+  - IMeshTrust
+  - MeshMessage
+  - MeshDeliveryException
+  - MeshRequestException
+  - MeshProtocol
+  - server.Mesh
 ---
 
 # Shiny.UniversalHubs
@@ -230,6 +253,7 @@ full API.
 | `Shiny.UniversalHubs.Http` | `UseHttp` - a WebSocket per hub connection on Shiny.Net.HttpServer, mDNS, tunnels; `UseHttpSse` - the same over Server-Sent Events + POSTs (no WebSockets). Replaces the HttpServer Switchboard |
 | `Shiny.UniversalHubs.Multipeer` | `UseMultipeer` - Apple only (iOS, Mac Catalyst, macOS) |
 | `Shiny.UniversalHubs.Nearby` | `UseNearby` - Android, iOS, macOS |
+| `Shiny.UniversalHubs.Mesh` | `server.Mesh(...)` / `IMesh` - a multi-hop mesh over the transports above (net11.0) |
 
 Projects that declare contracts or hubs get the generator from the `Shiny.UniversalHubs` package.
 
@@ -432,6 +456,47 @@ await client.Disable<BleClientTransport>();       // Enable / Solo / IsEnabled /
 - `client.Transport` is the transport in use; `Status`, `StatusChanged`, `Disconnected`, `Rename`, `UploadFile`,
   `DownloadFile`, `OpenMediaChannel` work on every transport.
 - HTTP client options: `UseHttp(type, h => { h.ConnectTimeout; h.RediscoverTimeout; h.MessageHandlerFactory; h.MaxMessageSize; })`.
+- Several connections to one contract (one per host): `services.AddUniversalHubClientFactory<IGameHub>("game", o => ...)`,
+  then `IUniversalHubClientFactory<IGameHub>.Create()` - a new client with its own transports each call. Disconnect each
+  when done.
+
+## Mesh (Shiny.UniversalHubs.Mesh)
+
+Devices out of each other's range talk through the ones between them. Every node hosts the mesh's link hub and dials a
+few neighbours; messages hop from neighbour to neighbour, signed by their author.
+
+```csharp
+var identity = MeshIdentity.LoadOrCreate(Path.Combine(FileSystem.AppDataDirectory, "mesh.key"));   // keep across launches
+services.AddUniversalServer(server => server
+    .Multipeer("fieldnet")
+    .Mesh("fieldnet", identity, mesh => mesh                      // one mesh per server; HostId is left alone
+        .Hub(hub => hub.UseMultipeer().UseBluetoothLE(ServiceUuid, MeshCharacteristicUuid))     // required
+        .Links(o => o.UseMultipeer("fieldnet").UseBluetoothLE(ServiceUuid, MeshCharacteristicUuid))   // required
+        .Configure(o => { o.MaxNeighbors = 4; o.DefaultTtl = 8; })
+        .Topic<ChatPost, FieldChat>("chat", FieldJson.Default.ChatPost)       // handler: IMeshHandler<ChatPost>
+        .Topic<Position>("pos", FieldJson.Default.Position, ttl: 2)           // send-only topic
+        .Request<WhoIs, Profile, FieldChat>("whois", FieldJson.Default.WhoIs, FieldJson.Default.Profile)
+        .Files<FieldChat>(receivedDirectory)                                  // IMeshFileHandler: Accept, Received
+        .MediaChannels()                                                      // take media channels
+        .Trust<FieldTrust>()));                                               // IMeshTrust: whose messages to believe
+
+await mesh.Start();                                        // IMesh
+await mesh.Broadcast(new ChatPost(...));                   // everyone within ttl; stored for catch-up
+await mesh.SendTo(nodeId, new ChatPost(...));              // completes on ack; MeshDeliveryException after DeliveryTimeout
+var p = await mesh.Ask<WhoIs, Profile>(nodeId, new WhoIs());   // MeshRequestException when the handler throws
+await mesh.SendFile(nodeId, path, progress: p);            // acked pieces, SHA-256 checked
+await using var ch = await mesh.OpenMediaChannel(nodeId); // IHubMediaChannel, best effort
+mesh.Neighbors / mesh.Nodes / NeighborsChanged / MediaChannelOpened
+```
+
+- Handlers get `MeshMessage<T>(Body, From, Sequence, Hops, Sent, IsBroadcast)`; each author's broadcasts (and direct
+  messages) arrive in order, gaps waiting up to `OrderingWindow`.
+- Messages types use source-generated `JsonTypeInfo<T>` (AOT); one topic per type; names may not start with `mesh.`.
+- Neighbours that link up later catch up on stored broadcasts (`StoreCapacity`, `StoreLifetime`). Direct messages,
+  requests and file pieces follow learned routes and flood on retry (`RetryInterval`, `DeliveryTimeout`).
+- A full node (`MaxNeighbors`) still takes a node with no links, dropping a neighbour that has others. Who may link is the
+  server's acceptor (the dialer's node id is in the `mesh.node` handshake property, proven after).
+- `MeshProtocol.Version` is the mesh's wire; a link between versions is refused.
 
 ## Serializers
 

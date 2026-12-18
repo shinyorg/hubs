@@ -48,6 +48,13 @@ exists on its own: its hubs, generator, files and media channels are the core he
   is plain .NET behind `IMultipeerLink`.
 - `src/Shiny.UniversalHubs.Nearby`: Nearby. `NearbyLink` (channels, framing, files) is plain .NET behind `INearbyRadio`;
   the radios are `Platforms/Android` (Google Play services) and `Platforms/Apple` (`[LibraryImport]` into the bridge).
+- `src/Shiny.UniversalHubs.Mesh` (net11.0, no platform code): the mesh on top of the hubs. `server.Mesh(name, identity,
+  ...)` adds the link hub (`MeshLinkHub` over the internal `IMeshLink` contract, its own `MeshHubSerializer`) and
+  registers `MeshNode` (`IMesh`); it leaves `HostId` to the app (a dialer learns the node id, proven, at Hello). Each link is an ordinary hub connection, dialed through
+  `IUniversalHubClientFactory<IMeshLink>` (`OutboundMeshLink`) or taken by the hub (`InboundMeshLink`); Hello / Join prove
+  both keys. `MeshNode.cs` is links and the receive pipeline, `.Delivery` acks / retries / requests, `.Files`, `.Media`;
+  `MeshState.cs` the dedup cache, catch-up store, per-author ordering and routes. Every envelope is signed
+  (`MeshIdentity`, ECDSA P-256; node id = start of the key's SHA-256); relays change only Ttl, Hops and Attempt.
 - `native/ShinyNearbyBridge`: Google's NearbyConnections Swift package behind `@_cdecl` C functions. `build.sh` makes
   `build/ios` and `build/macos` xcframeworks; run it before building the Nearby package or a sample for iOS / macOS.
   Its folder must not be named `nearby` (SwiftPM takes it for Google's package and reports a cycle).
@@ -56,7 +63,8 @@ exists on its own: its hubs, generator, files and media channels are the core he
   services and advertising, codecs and generator diagnostics.
 - `tests/Shiny.UniversalHubs.Tests`: the real host and client over `Shiny.Net.HttpServer.Testing`'s in-memory transport
   (HTTP / WebSocket), over `FakeMultipeerNetwork` and `FakeNearbyNetwork`, custom transports, priority, serializers,
-  dynamic hubs, and `ScenarioTests` (every shared scenario against each transport's fake - Bluetooth too, through the
+  dynamic hubs, the client factory, the mesh (`MeshTests` over `FakeMeshAir`: many Multipeer devices in one process,
+  with the test deciding who is in range of whom), and `ScenarioTests` (every shared scenario against each transport's fake - Bluetooth too, through the
   BLE tests' `FakeHostingManager` and `FakeBlePeripheral`, linked in).
 - `tests/Shiny.UniversalHubs.Browser` (Blazor WebAssembly) and `.Browser.Host`: the browser check, HTTP only. The app
   connects by URL with `HttpClientTransport` and is published trimmed (trim warnings and CA1416 are errors); the host
@@ -77,6 +85,9 @@ exists on its own: its hubs, generator, files and media channels are the core he
   compile for macOS too: no MAUI `MainThread` (inject Shiny's `IPlatform`). Only `MauiProgram` and the app delegate are
   Mac-only, and it registers Shiny's macOS BLE stacks itself. Build it with `--no-incremental` after editing
   `samples/Sample`: incremental builds can skip the linked files.
+- `samples/Sample.Mesh`: MAUI, iOS and Android - the mesh on its own. `Services/MeshApp.cs` is every topic's handler
+  (profile and post broadcasts, notes, ping requests, files) plus the media stream; pages are the room, the nodes and a
+  node.
 
 ## Rules
 
@@ -104,7 +115,7 @@ exists on its own: its hubs, generator, files and media channels are the core he
   31-byte advertisement (3 bytes of flags, a field per UUID size). Registration throws when it doesn't; never let it
   silently truncate.
 - **Hubs are foreground only.** No background BLE: no auto-connect, no state restoration.
-- **Four versioned wires.** A breaking change bumps the version and the handshake refuses mismatches; additive optional
+- **Five versioned wires.** A breaking change bumps the version and the handshake refuses mismatches; additive optional
   fields don't bump. Hub methods and events travel by name, so renaming one breaks deployed clients.
   - BLE: `FrameCodec.ProtocolVersion` and the `FrameKind` values. Never renumber a `FrameKind`.
   - Peer links (HTTP, Multipeer, Nearby, the Bluetooth L2CAP link): `PeerProtocol.Version` - the message layout,
@@ -120,6 +131,9 @@ exists on its own: its hubs, generator, files and media channels are the core he
     say the client answers client calls; the host never calls a client that didn't.
   - HTTP: `UniversalHubProtocol.Version` - the WebSocket and SSE routes and the mDNS TXT keys (`sse` lists the SSE hubs).
   - Serializers: `IHubSerializer.Name` travels in the handshake; a mismatch is refused.
+  - Mesh: `MeshProtocol.Version` - the link hub's contract (`IMeshLink`, methods by name), `MeshEnvelope`'s layout and
+    what its signature covers (`MeshProtocol.SignedBytes`, `ProofBytes`), `MeshKind` values (never renumber) and the
+    system topics (`mesh.*`). Checked at Hello / Join. App topics are names: renaming one breaks older nodes.
 - **Transport-free cores.** `HubRuntime` (host) and `HubClientProtocol` / `HubProxy.ConnectExternal` (client) don't know
   about any transport. Keep logic in the cores, testable without hardware.
 - **Who gets in is decided before a session exists, by one acceptor** (`server.Accept(...)` / `IHubAcceptor`). Every
@@ -232,7 +246,7 @@ doesn't".
 - **CI**: `ci.yml` builds and tests every push / PR to `main` the way a release does (macOS runner, Nearby bridge
   cached on its sources, `Build.slnf` in Release packing to `artifacts/`, both test suites) and publishes nothing. Its
   runner and toolchain pins (.NET SDK, Xcode) match `release.yml`: bump them together. **The samples are not built in
-  CI**, so build them locally after API changes (`-f net11.0-ios`, `-f net11.0-android`, and `Sample.MacOS`). Every
+  CI**, so build them locally after API changes (`-f net11.0-ios`, `-f net11.0-android`, `Sample.MacOS`, and `Sample.Mesh` for iOS and Android). Every
   package the libraries and tests use must be on nuget.org, or restore fails.
 - **Package icon**: `nuget.png` packs as `icon.png` for every package.
 - **Skill sync**: `skills/` syncs to `shinyorg/skills` only as the last job of a release (`release.yml` calls

@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+             xmlns:local="clr-namespace:MeshSample.Pages"
+             x:Class="MeshSample.Pages.NodesPage"
+             x:DataType="local:NodesViewModel"
+             x:Name="Root"
+             Title="Nodes">
+
+    <Grid RowDefinitions="Auto,*" Padding="12" RowSpacing="8">
+        <Label Text="{Binding Summary}" Style="{StaticResource Caption}" />
+
+        <CollectionView Grid.Row="1" ItemsSource="{Binding Nodes}">
+            <CollectionView.EmptyView>
+                <Label Text="Nobody yet - run the app on another phone nearby"
+                       HorizontalTextAlignment="Center"
+                       VerticalOptions="Center"
+                       Style="{StaticResource Caption}" />
+            </CollectionView.EmptyView>
+            <CollectionView.ItemTemplate>
+                <DataTemplate x:DataType="local:NodeItem">
+                    <VerticalStackLayout Padding="0,10">
+                        <VerticalStackLayout.GestureRecognizers>
+                            <TapGestureRecognizer Command="{Binding BindingContext.OpenCommand, Source={x:Reference Root}, x:DataType=ContentPage}"
+                                                  CommandParameter="{Binding .}" />
+                        </VerticalStackLayout.GestureRecognizers>
+                        <Label Text="{Binding Name}" FontAttributes="Bold" FontSize="16" />
+                        <Label Text="{Binding Detail}" Style="{StaticResource Caption}" />
+                    </VerticalStackLayout>
+                </DataTemplate>
+            </CollectionView.ItemTemplate>
+        </CollectionView>
+    </Grid>
+</ContentPage>

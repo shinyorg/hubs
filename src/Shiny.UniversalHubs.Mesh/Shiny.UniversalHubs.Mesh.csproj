@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <!-- no platform code: a mesh rides whichever transports the app gives its link hub -->
+        <TargetFramework>net11.0</TargetFramework>
+        <IsAotCompatible>true</IsAotCompatible>
+        <RootNamespace>Shiny.UniversalHubs</RootNamespace>
+        <Description>Shiny.UniversalHubs mesh - every device hosts and joins at once, and signed messages hop device to device across BLE, Multipeer, Nearby and HTTP: broadcasts with catch-up after a split, acked direct messages, requests and replies, files and media channels across hops</Description>
+        <PackageTags>$(PackageTags) mesh multi-hop flooding offline off-grid</PackageTags>
+    </PropertyGroup>
+    <ItemGroup>
+        <ProjectReference Include="..\Shiny.UniversalHubs\Shiny.UniversalHubs.csproj" />
+        <!-- the link hub's proxy and dispatcher: a project reference doesn't carry the generator the way the package does -->
+        <ProjectReference Include="..\Shiny.UniversalHubs.SourceGenerators\Shiny.UniversalHubs.SourceGenerators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" PrivateAssets="all" />
+        <InternalsVisibleTo Include="Shiny.UniversalHubs.Tests" />
+    </ItemGroup>
+</Project>
