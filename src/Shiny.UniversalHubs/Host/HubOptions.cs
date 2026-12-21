@@ -39,6 +39,13 @@ public class HubOptions
     public int? MaxConcurrentStreams { get; set; } = 16;
 
     /// <summary>
+    /// How many messages (calls, one-way calls and streams) one client may send each second, null (the default) for no
+    /// limit. It may send a second's worth at once. Past it a call or stream fails with
+    /// <see cref="HubRemoteException.TooManyCalls"/>, and a one-way call is dropped.
+    /// </summary>
+    public int? MaxMessagesPerSecond { get; set; }
+
+    /// <summary>
     /// Sends clients the type and message of every exception, not only a <see cref="HubException"/>'s - for development:
     /// they can hold file paths, database details and other things a client shouldn't see
     /// </summary>
@@ -117,6 +124,13 @@ public class UniversalServerOptions
     /// otherwise. One more drops the oldest of them, so idle connections can't keep real clients out.
     /// </summary>
     public int MaxPendingHandshakes { get; set; } = 32;
+
+    /// <summary>
+    /// How much may wait to be sent to one client before it is disconnected as <see cref="HubDisconnectReason.TooSlow"/>.
+    /// Only reliable messages count: a <see cref="HubDelivery.Latest"/> push replaces the one before it, so it never piles
+    /// up. Over HTTP and the Bluetooth L2CAP link; Multipeer and Nearby hand messages to the operating system at once.
+    /// </summary>
+    public long MaxQueuedBytes { get; set; } = PeerSendQueue.DefaultMaxQueuedBytes;
 
     /// <summary>
     /// Gate for file transfers, on every transport - return false to refuse. The rest of the rules are the

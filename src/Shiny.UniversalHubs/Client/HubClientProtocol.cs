@@ -193,11 +193,13 @@ internal sealed class HubClientProtocol(
     }
 
 
-    public async Task Ping(CancellationToken cancellationToken)
+    public async Task<TimeSpan?> Ping(CancellationToken cancellationToken)
     {
         var reply = await this.Call(FrameKind.Ping, null, [], cancellationToken).ConfigureAwait(false);
         if (reply.Kind != FrameKind.Pong)
             throw Unexpected(reply);
+
+        return HubClock.Read(reply.Payload.Span);
     }
 
 

@@ -46,6 +46,7 @@ public class OtherHub : UniversalHub<IOtherHub>
 [JsonSerializable(typeof(string))]
 [JsonSerializable(typeof(string[]))]
 [JsonSerializable(typeof(int))]
+[JsonSerializable(typeof(int[]))]
 public partial class TestJsonContext : JsonSerializerContext;
 
 

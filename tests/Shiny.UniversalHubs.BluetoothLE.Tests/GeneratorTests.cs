@@ -229,4 +229,77 @@ public class GeneratorTests
         Assert.Contains(diagnostics, x => x.Id == "SUH011" && x.Severity == DiagnosticSeverity.Warning);
         Assert.Contains(sources, x => x.Contains("#if SHINY_UNIVERSALHUBS_CONTRACT_EXPORT"));
     }
+
+
+    [Fact]
+    public void OneWayCallsAndLatestOnlyEventsCompileClean()
+    {
+        var (diagnostics, sources) = Run(Usings + """
+            namespace Demo;
+            [UniversalHubContract]
+            public interface IArena
+            {
+                [HubDelivery(HubDelivery.Latest)] void Steer(float x, float y);
+                [HubDelivery(HubDelivery.Unreliable, Key = 1)] void Look(float angle, int player);
+                void Fire(int tick);
+                [HubDelivery(HubDelivery.Reliable)] void Say(string text);
+                event Action<int> Scored;
+                [HubDelivery(HubDelivery.Latest, Key = 0)] event Action<Guid, float> Moved;
+            }
+            public class ArenaHub : UniversalHub<IArena>
+            {
+                public void Steer(float x, float y) { }
+                public void Look(float angle, int player) { }
+                public async Task Fire(int tick, CancellationToken ct) => await Task.Delay(tick, ct);
+                public void Say(string text) { }
+            }
+            """);
+
+        Assert.Empty(diagnostics);
+        var proxy = Assert.Single(sources, x => x.Contains("class ArenaClient"));
+        Assert.Contains("HubMessageDelivery(global::Shiny.UniversalHubs.HubDelivery.Latest))", proxy);
+        Assert.Contains("HubMessageDelivery(global::Shiny.UniversalHubs.HubDelivery.Unreliable, player))", proxy);
+        Assert.Contains("this.SendCore(\"Fire\", this.CreateArguments().Write<int>(tick));", proxy);
+        var dispatcher = Assert.Single(sources, x => x.Contains("Demo_ArenaHub_HubDispatcher"));
+        Assert.Contains("await hub.Fire(a0, cancellationToken)", dispatcher);
+        Assert.Contains("{ \"Steer\", \"Look\", \"Fire\", \"Say\", \"Scored\", \"Moved\" }", dispatcher);
+    }
+
+
+    [Theory]
+    [InlineData("[HubDelivery(HubDelivery.Latest)] Task Steer(float x);", "SUH012")]
+    [InlineData("[HubDelivery(HubDelivery.Latest)] IAsyncEnumerable<int> Steer(float x);", "SUH012")]
+    [InlineData("[HubDelivery(HubDelivery.Latest, Key = 1)] void Steer(int player);", "SUH012")]
+    [InlineData("[HubDelivery(HubDelivery.Latest, Key = -1)] void Steer(int player);", "SUH012")]
+    [InlineData("[HubDelivery(HubDelivery.Latest, Key = 0)] void Steer(int[] players);", "SUH012")]
+    [InlineData("[HubDelivery(HubDelivery.Latest, Key = 0)] event Action Steer;", "SUH012")]
+    [InlineData("[HubDelivery(HubDelivery.Reliable, Key = 0)] void Steer(int player);", "SUH012")]
+    [InlineData("void Steer(int player, CancellationToken ct);", "SUH006")]
+    public void DeliveryThatMakesNoSenseIsReported(string member, string id)
+    {
+        var (diagnostics, _) = Run(Usings + $"namespace Demo; [UniversalHubContract] public interface IArena {{ {member} }}");
+        Assert.Contains(diagnostics, x => x.Id == id);
+    }
+
+
+    [Fact]
+    public void AnExportedContractKeepsItsDelivery()
+    {
+        var (diagnostics, sources) = Run(Usings + """
+            namespace Demo;
+            [UniversalHubContract, ExportHubContract]
+            public interface IArena
+            {
+                [HubDelivery(HubDelivery.Latest, Key = 0)] void Steer(int player, float x);
+                [HubDelivery(HubDelivery.Latest)] event Action<int> World;
+            }
+            """);
+
+        Assert.DoesNotContain(diagnostics, IsRealError);
+        var export = Assert.Single(sources, x => x.Contains("#if SHINY_UNIVERSALHUBS_CONTRACT_EXPORT"));
+        Assert.Contains("HubDelivery.Latest, Key = 0)] void Steer(", export);
+        Assert.Contains("HubDelivery.Latest)] event ", export);
+        var (clientDiagnostics, _) = Run(export.Replace("#if SHINY_UNIVERSALHUBS_CONTRACT_EXPORT", "").Replace("#endif // SHINY_UNIVERSALHUBS_CONTRACT_EXPORT", ""));
+        Assert.DoesNotContain(clientDiagnostics, IsRealError);
+    }
 }

@@ -43,6 +43,10 @@ static class Diagnostics
         "SUH011", "Type left out of the exported contract", "{0}", Category, DiagnosticSeverity.Warning, true);
 
 
+    public static readonly DiagnosticDescriptor InvalidDelivery = new(
+        "SUH012", "[HubDelivery] can't be used like this", "{0}", Category, DiagnosticSeverity.Error, true);
+
+
     public static DiagnosticDescriptor ById(string id) => id switch
     {
         "SUH001" => HubMethodMismatch,
@@ -55,6 +59,7 @@ static class Diagnostics
         "SUH009" => ReservedMemberName,
         "SUH010" => UnsupportedClientCall,
         "SUH011" => ContractTypeNotExported,
+        "SUH012" => InvalidDelivery,
         _ => UnsupportedParameter
     };
 }

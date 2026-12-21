@@ -1,20 +1,41 @@
 using System.Diagnostics;
 using System.Text.Json.Serialization;
+using MessagePack;
 
 namespace Shiny.UniversalHubs.Benchmarks;
 
+/// <summary>
+/// The contract a game should have: input nobody waits for, and only the newest state
+/// </summary>
 [UniversalHubContract]
 public interface IArenaHub
+{
+    [HubDelivery(HubDelivery.Latest)]
+    void Steer(Steering input);
+
+    [HubDelivery(HubDelivery.Latest)]
+    event Action<Snapshot> World;
+}
+
+/// <summary>
+/// The same without delivery modes, over JSON: every input answered and every state sent - what v3 did
+/// </summary>
+[UniversalHubContract]
+public interface IClassicArenaHub
 {
     Task Steer(Steering input);
     event Action<Snapshot> World;
 }
 
-public record struct Steering(float X, float Y);
-public record struct PlayerState(int Id, float X, float Y, float Angle);
+[MessagePackObject]
+public record struct Steering([property: Key(0)] float X, [property: Key(1)] float Y);
+
+[MessagePackObject]
+public record struct PlayerState([property: Key(0)] int Id, [property: Key(1)] float X, [property: Key(2)] float Y, [property: Key(3)] float Angle);
 
 /// <param name="Sent">Stopwatch ticks when the host made it - host and clients share one process, so one clock</param>
-public record Snapshot(int Tick, long Sent, PlayerState[] Players);
+[MessagePackObject]
+public record Snapshot([property: Key(0)] int Tick, [property: Key(1)] long Sent, [property: Key(2)] PlayerState[] Players);
 
 [JsonSerializable(typeof(Steering))]
 [JsonSerializable(typeof(Snapshot))]
@@ -42,6 +63,12 @@ public sealed class Arena
 
 
 public class ArenaHub(Arena arena) : UniversalHub<IArenaHub>
+{
+    public void Steer(Steering input) => arena.Input();
+}
+
+
+public class ClassicArenaHub(Arena arena) : UniversalHub<IClassicArenaHub>
 {
     public Task Steer(Steering input)
     {

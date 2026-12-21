@@ -28,6 +28,31 @@ public class ScenarioHub(ScenarioHostState state, UniversalServerOptions server)
     public Task<string?> AcceptedBy() => Task.FromResult(this.Connection.HostProperties.GetValueOrDefault(ScenarioHostExtensions.AcceptedBy));
     public Task Fail(string message) => throw new HubException(message);
 
+    public void Note(int number)
+    {
+        lock (this.Context.Items)
+        {
+            if (!this.Context.Items.TryGetValue("notes", out var notes))
+                this.Context.Items["notes"] = notes = new List<int>();
+            ((List<int>)notes!).Add(number);
+        }
+    }
+
+    public Task<int[]> Notes()
+    {
+        lock (this.Context.Items)
+            return Task.FromResult(this.Context.Items.TryGetValue("notes", out var notes) ? ((List<int>)notes!).ToArray() : []);
+    }
+
+    public async Task PushPositions(int count)
+    {
+        for (var i = 1; i <= count; i++)
+        {
+            await this.Clients.Caller.Position("a", i);
+            await this.Clients.Caller.Position("b", -i);
+        }
+    }
+
     public async Task PushSequence(int count)
     {
         for (var i = 0; i < count; i++)

@@ -62,7 +62,14 @@ public readonly struct HubPush<TContract> where TContract : class
 
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     public Task Send(string eventName, HubArgumentWriter arguments, CancellationToken cancellationToken = default)
-        => this.target.Send(eventName, arguments, cancellationToken);
+        => this.target.Send(eventName, arguments, default, cancellationToken);
+
+    /// <summary>
+    /// Sends an event marked <see cref="HubDeliveryAttribute"/>
+    /// </summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public Task Send(string eventName, HubArgumentWriter arguments, HubMessageDelivery delivery, CancellationToken cancellationToken = default)
+        => this.target.Send(eventName, arguments, delivery, cancellationToken);
 
     /// <summary>
     /// Calls a client handler and returns its answer - used by the generated client call extensions
@@ -94,8 +101,8 @@ internal readonly record struct ClientAnswer(ReadOnlyMemory<byte> Data, IHubSeri
 
 internal sealed class PushTarget(HubRuntime runtime, Func<IEnumerable<HostPeer>> recipients)
 {
-    public Task Send(string eventName, HubArgumentWriter arguments, CancellationToken cancellationToken)
-        => runtime.Push(eventName, arguments, recipients(), cancellationToken);
+    public Task Send(string eventName, HubArgumentWriter arguments, HubMessageDelivery delivery, CancellationToken cancellationToken)
+        => runtime.Push(eventName, arguments, delivery, recipients(), cancellationToken);
 
     public Task<ClientAnswer> Call(string name, HubArgumentWriter arguments, CancellationToken cancellationToken)
         => runtime.CallClient(name, arguments, recipients(), cancellationToken);

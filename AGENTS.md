@@ -31,6 +31,8 @@ exists on its own: its hubs, generator, files and media channels are the core he
   - `HubDiagnostics.cs`: the Meter and ActivitySource (tags: hub, method, transport - never a connection or user).
     `Host/CallGate.cs`: each client's place in line for calls and streams; a transport that runs calls in the background
     takes the slot in arrival order first (`HubRuntime.QueueCall`).
+  - `PeerSendQueue.cs`: what a link sends next (lanes for control, state, reliable messages and files) and `FlightWindow`,
+    how much it lets out before the other side has read it. `Core/HubDelivery.cs` is the attribute that picks a lane.
   - Packs the generator into `analyzers/dotnet/cs`.
 - `src/Shiny.UniversalHubs.MessagePack` (net11.0): `MessagePackHubSerializer`, on MessagePack's `DefaultAot` options only.
 - `src/Shiny.UniversalHubs.SourceGenerators` (netstandard2.0, not packed on its own): proxies, dispatchers, pushes.
@@ -79,7 +81,8 @@ exists on its own: its hubs, generator, files and media channels are the core he
   scenario over every transport (HTTP and SSE on a real loopback socket, the rest on the fakes) and a mesh. Not in
   `Build.slnf`; CI and releases run the script.
 - `tests/Shiny.UniversalHubs.Benchmarks`: the game benchmark (`tests/benchmark.sh`, about 45 seconds): 8 players over
-  loopback WebSockets through `NetworkLink`, a TCP relay that counts bytes and can delay, narrow or stall. Not in
+  loopback WebSockets through `NetworkLink`, a TCP relay that counts bytes and can delay, narrow or stall. `classic` runs the
+  contract without delivery modes, `allocations` lists what is allocated. Not in
   `Build.slnf` or CI; run it before and after changing the send or dispatch path.
 - `tests/Shiny.UniversalHubs.Scenarios`: the transport-agnostic scenarios - `ScenarioHub` and the client checks in
   `ScenarioCatalog` - run in CI against the fakes and on devices by the device tests.
@@ -134,7 +137,8 @@ exists on its own: its hubs, generator, files and media channels are the core he
     `PeerMessageKind` values (never renumber), the control records, Multipeer's advertisement keys and invitation context
     (`MultipeerProtocol.EncodeInvitation`: the hub name, then the app's bytes - additive: older hosts ignore it, older
     clients send none), Nearby's endpoint
-    info and frames (`NearbyFrameKind`, never renumber), and `WebSocketPeerConnection`'s frame kinds. The L2CAP link's
+    info and frames (`NearbyFrameKind`, never renumber), and `WebSocketPeerConnection`'s frame kinds. Method and event
+    names travel as numbers once the handshake reply has listed them (`PeerHandshakeReply.Names`). The L2CAP link's
     own framing (`BleLinkFrameKind`, never renumber) and its GATT record (`BleLinkProtocol.CharacteristicUuid`) carry
     `BleLinkProtocol.Version`: a client only uses a link record of its version, and the host refuses an `Open` of
     another with `Close`.

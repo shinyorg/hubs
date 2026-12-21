@@ -8,8 +8,16 @@ enum ReturnKind
 {
     Task,
     TaskOfT,
-    AsyncEnumerable
+    AsyncEnumerable,
+    OneWay          // void: nobody waits for it
 }
+
+
+/// <summary>
+/// [HubDelivery] on a one-way call or event. <paramref name="Mode"/> is the enum member's name, <paramref name="Key"/> the
+/// argument that tells one state from another, -1 for none.
+/// </summary>
+sealed record DeliveryModel(string Mode, int Key) : IEquatable<DeliveryModel>;
 
 
 sealed record ParameterModel(string Name, string Type, bool IsCancellationToken) : IEquatable<ParameterModel>;
@@ -19,14 +27,16 @@ sealed record MethodModel(
     ReturnKind ReturnKind,
     string ReturnType,       // full return type as declared (Task<X>, IAsyncEnumerable<X>...)
     string? ResultType,      // X for Task<X> / IAsyncEnumerable<X>
-    EquatableArray<ParameterModel> Parameters
+    EquatableArray<ParameterModel> Parameters,
+    DeliveryModel? Delivery  // null for Reliable
 ) : IEquatable<MethodModel>;
 
 sealed record EventModel(
     string Name,
     string DelegateType,
     EquatableArray<string> ArgumentTypes,
-    EquatableArray<string> ArgumentNames
+    EquatableArray<string> ArgumentNames,
+    DeliveryModel? Delivery
 ) : IEquatable<EventModel>;
 
 /// <summary>
@@ -58,7 +68,8 @@ sealed record ContractModel(
     EquatableArray<DiagnosticInfo> Diagnostics
 ) : IEquatable<ContractModel>;
 
-sealed record HubMethodBinding(string Name, bool PassCancellationToken) : IEquatable<HubMethodBinding>;
+/// <param name="ReturnsTask">A one-way call's method is a Task the host awaits, rather than void</param>
+sealed record HubMethodBinding(string Name, bool PassCancellationToken, bool ReturnsTask) : IEquatable<HubMethodBinding>;
 
 /// <summary>
 /// One constructor parameter, filled from the container. <paramref name="Default"/> is the expression to use when the

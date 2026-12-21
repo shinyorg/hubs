@@ -77,6 +77,35 @@ Push from outside a hub with `IHubContext<GameHub>`: `context.Clients.Group("red
 `context.Clients.User("allan")...`, `ConnectedClients`, `Disconnect(id)`, `DisconnectUser(id)`, `MediaChannelOpened`,
 `Start()` / `Stop()`.
 
+### One-way calls and state
+
+A method that returns `void` is one-way: the client sends it and doesn't wait, and nothing comes back. `[HubDelivery]` says
+what may happen to a message on a link that can't keep up:
+
+```csharp
+[UniversalHubContract]
+public interface IArenaHub
+{
+    void Fire(int tick);                                                    // one-way, always arrives, in order
+
+    [HubDelivery(HubDelivery.Latest)]
+    void Steer(float x, float y);                                           // only the newest matters
+
+    [HubDelivery(HubDelivery.Latest, Key = 0)]
+    event Action<int, Position> Moved;                                      // the newest for each player (argument 0)
+}
+```
+
+- **`Reliable`** (the default) arrives, in order. A client with more than `UniversalServerOptions.MaxQueuedBytes` (8 MB)
+  waiting is disconnected with `HubDisconnectReason.TooSlow`.
+- **`Latest`**: a message still waiting to be sent is replaced by a newer one with the same name and key, so a slow client
+  gets the current state instead of a backlog. State isn't held for a client that dropped. `Unreliable` does the same today,
+  and may use a lossy path on a transport that has one.
+- **A one-way call that fails** is only logged on the host. On the hub it can be `void` or a `Task`. `Latest` calls made
+  while there's no link are dropped; other one-way calls throw `HubDisconnectedException`.
+- State is replaced over HTTP and the Bluetooth L2CAP link. Multipeer and Nearby queue in the platform, and Bluetooth GATT
+  sends everything in turn, so more of it arrives there.
+
 ### Client calls
 
 A get/set property of a delegate type returning `Task` or `Task<T>` (with an optional trailing `CancellationToken`) is a
@@ -179,6 +208,7 @@ await host.StartHub<GameHub, NearbyHostTransport>();
 .AddHub<GameHub>("game", hub => hub
     .MaxConcurrentCalls(16)        // the default, for each client: the next 64 wait their turn, then calls are refused
     .MaxConcurrentStreams(16)      // counted on their own
+    .MaxMessagesPerSecond(100)     // none by default: calls and one-way calls past it are refused or dropped
     .CallsInOrder()                // instead: one call at a time for each client, in the order it made them
     .AllowAnyone()                 // it is meant to be open: no warning about it
     .DetailedErrors())             // development only
@@ -523,7 +553,7 @@ dropped from.
 ## Disconnect reasons
 
 Every disconnect carries a `HubDisconnect`: a `HubDisconnectReason` (`ClientDisconnect`, `ClientTimeout`,
-`ServerDisconnect`, `ServerShutdown`, `ConnectionFailed`) and an optional message, the same on every transport and on both
+`ServerDisconnect`, `ServerShutdown`, `ConnectionFailed`, `TooSlow`) and an optional message, the same on every transport and on both
 sides. The host sees it in `OnDisconnectedAsync` and `IHubContext.ClientDisconnected`; the client in `Disconnected`,
 `StatusChanged` and `HubDisconnectedException.Disconnect`.
 

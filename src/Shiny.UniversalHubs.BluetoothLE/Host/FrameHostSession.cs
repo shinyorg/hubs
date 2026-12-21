@@ -244,7 +244,7 @@ internal sealed class FrameHostSession
 
                 // answered straight away, with no hub code - the round trip is the link's latency
                 case FrameKind.Ping:
-                    await this.Send(link, FrameKind.Pong, message.MessageId, null, ReadOnlyMemory<byte>.Empty, this.lifetime.Token).ConfigureAwait(false);
+                    await this.Send(link, FrameKind.Pong, message.MessageId, null, HubClock.Now(), this.lifetime.Token).ConfigureAwait(false);
                     break;
 
                 default:

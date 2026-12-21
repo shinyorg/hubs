@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace Shiny.UniversalHubs;
 
 /// <summary>
@@ -37,6 +39,17 @@ internal sealed class CallGate(int? limit, int maxWaiting)
                 ));
             }
         }
+        return slot;
+    }
+
+
+    /// <summary>
+    /// A slot for a call that isn't let in at all
+    /// </summary>
+    public CallSlot Refuse(string reason)
+    {
+        var slot = new CallSlot(this);
+        slot.Refuse(new HubRemoteException(HubRemoteException.TooManyCalls, reason));
         return slot;
     }
 
@@ -96,4 +109,34 @@ internal sealed class CallSlot(CallGate gate) : IDisposable
     }
 
     public void Dispose() => gate.Release(this);
+}
+
+
+/// <summary>
+/// How many messages one client may send each second. It may use a second's worth at once, and then gets it back evenly.
+/// </summary>
+internal sealed class RateLimit(int? perSecond)
+{
+    readonly object gate = new();
+    double left = perSecond ?? 0;
+    long refilled = Stopwatch.GetTimestamp();
+
+
+    public bool TryTake()
+    {
+        if (perSecond is not { } limit)
+            return true;
+
+        lock (this.gate)
+        {
+            var now = Stopwatch.GetTimestamp();
+            this.left = Math.Min(limit, this.left + Stopwatch.GetElapsedTime(this.refilled, now).TotalSeconds * limit);
+            this.refilled = now;
+            if (this.left < 1)
+                return false;
+
+            this.left--;
+            return true;
+        }
+    }
 }

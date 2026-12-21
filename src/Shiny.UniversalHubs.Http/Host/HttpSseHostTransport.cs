@@ -212,7 +212,14 @@ public sealed class HttpSseHostTransport : IHubTransport, IDynamicHubTransport, 
 
             var remote = ctx.Connection.ConnectionId.ToString();
             PeerHostSession? session = null;
-            var connection = new WebSocketPeerConnection(remote, line, this.logger, HttpHubServer.CreateFileLimits(this.serverOptions, () => session));
+            var connection = new WebSocketPeerConnection(
+                remote,
+                line,
+                this.logger,
+                HttpHubServer.CreateFileLimits(this.serverOptions, () => session),
+                this.MaxMessageLength,
+                this.serverOptions.MaxQueuedBytes
+            );
             // the acceptor's, then the app's own (OpenAsync) over them - copied, as AcceptAsync does
             var hostProperties = HubAcceptResult.Merge(accepted.HostProperties, properties is { Count: > 0 } ? new Dictionary<string, string>(properties) : null);
             session = new PeerHostSession(new SessionTransport(this, hub, ctx), connection, hostProperties);

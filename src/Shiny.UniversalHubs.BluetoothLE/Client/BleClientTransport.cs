@@ -280,7 +280,7 @@ public sealed class BleClientTransport : IHubClientTransport
 
             var channel = link.Open();
             channel.Ended += () => this.LinkChannelEnded(peripheral, link, client.Logger);
-            connection = new WebSocketPeerConnection(peripheral.Name ?? peripheral.Uuid, channel, client.Logger);
+            connection = new WebSocketPeerConnection(peripheral.Name ?? peripheral.Uuid, channel, client.Logger, maxMessageSize: maxFrame);
             client.Logger?.LogInformation("On the L2CAP link to {Peripheral} (PSM {Psm})", peripheral.Name ?? peripheral.Uuid, where.Psm);
             return connection;
         }

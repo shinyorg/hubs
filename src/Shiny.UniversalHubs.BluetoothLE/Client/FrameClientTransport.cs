@@ -266,7 +266,7 @@ internal sealed class FrameClientTransport : IHubConnectionTransport
 
     public bool CanPing => this.ack is { Ping: true } && !this.resuming;
 
-    public Task Ping(CancellationToken cancellationToken) => this.CanPing
+    public Task<TimeSpan?> Ping(CancellationToken cancellationToken) => this.CanPing
         ? this.protocol.Ping(cancellationToken)
         : throw new NotSupportedException("The host does not answer pings");
 

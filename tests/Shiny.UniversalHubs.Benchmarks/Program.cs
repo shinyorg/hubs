@@ -5,13 +5,25 @@ using Shiny.UniversalHubs;
 using Shiny.UniversalHubs.Benchmarks;
 
 Json.AddContext(ArenaJson.Default);
+var classic = args.Contains("classic");
+Game game = classic ? new ClassicGame() : new LatestGame();
+Console.WriteLine(classic ? "Classic: every input is answered and every state sent, as JSON" : "One-way input and latest-only state, as MessagePack (pass \"classic\" for the way it was before v4)");
 Console.WriteLine($"{Program.Players} players, {Program.InputHz} Hz input, {Program.StateHz} Hz state, over loopback WebSockets");
 Console.WriteLine("Host and clients share the process: allocations and CPU are both ends together.");
 
-await Program.Measure("Good network", new(), TimeSpan.FromSeconds(10), stall: false);
-await Program.Measure("20 ms + 15 ms jitter", new(TimeSpan.FromMilliseconds(20), TimeSpan.FromMilliseconds(15)), TimeSpan.FromSeconds(10), stall: false);
-await Program.Measure("Narrow: 6 KB/s for each player", new(BytesPerSecond: 6 * 1024), TimeSpan.FromSeconds(10), stall: false);
-await Program.Measure("One 2 second stall", new(), TimeSpan.FromSeconds(6), stall: true);
+using var allocations = args.Contains("allocations") ? new AllocationSampler() : null;
+await Program.Measure(game, "Good network", new(), TimeSpan.FromSeconds(10), stall: false);
+if (args.Contains("allocations"))
+{
+    // only what the first run allocated: the type of every 100 KB or so
+    allocations?.Print();
+    return;
+}
+await Program.Measure(game, "20 ms + 15 ms jitter", new(TimeSpan.FromMilliseconds(20), TimeSpan.FromMilliseconds(15)), TimeSpan.FromSeconds(6), stall: false);
+await Program.Measure(game, "Narrow: 6 KB/s for each player", new(BytesPerSecond: 6 * 1024), TimeSpan.FromSeconds(8), stall: false);
+// less than the smallest encoding needs: what gets through has to be new
+await Program.Measure(game, "Too narrow: 3 KB/s for each player", new(BytesPerSecond: 3 * 1024), TimeSpan.FromSeconds(8), stall: false);
+await Program.Measure(game, "One 2 second stall", new(), TimeSpan.FromSeconds(6), stall: true);
 
 
 partial class Program
@@ -21,48 +33,46 @@ partial class Program
     public const int StateHz = 30;
 
 
-    static async Task Measure(string name, NetworkConditions conditions, TimeSpan duration, bool stall)
+    static async Task Measure(Game game, string name, NetworkConditions conditions, TimeSpan duration, bool stall)
     {
         var hostServices = new ServiceCollection().AddLogging().AddSingleton<Arena>();
-        hostServices.AddUniversalServer(server => server
-            .HttpServer(http =>
-            {
-                http.Options.Address = IPAddress.Loopback;
-                http.Options.Port = 0;
-            })
-            .Http(o => o.Advertise = false)
-            .AddHub<ArenaHub>("arena", hub => hub.UseHttp()));
+        hostServices.AddUniversalServer(server =>
+        {
+            server
+                .HttpServer(http =>
+                {
+                    http.Options.Address = IPAddress.Loopback;
+                    http.Options.Port = 0;
+                })
+                .Http(o => o.Advertise = false);
+            game.AddHub(server);
+        });
         await using var host = hostServices.BuildServiceProvider();
         await host.GetRequiredService<IUniversalHubHost>().Start();
         var arena = host.GetRequiredService<Arena>();
-        var context = host.GetRequiredService<IHubContext<ArenaHub>>();
         var url = new Uri(host.GetRequiredService<HttpHostTransport>().ListenUrls[0]);
         await using var link = new NetworkLink(new IPEndPoint(IPAddress.Loopback, url.Port), conditions);
 
         var clientServices = new ServiceCollection().AddLogging();
-        clientServices.AddUniversalHubClientFactory<IArenaHub>("arena", o => o.UseHttp());
+        game.AddClient(clientServices);
         await using var services = clientServices.BuildServiceProvider();
-        var factory = services.GetRequiredService<IUniversalHubClientFactory<IArenaHub>>();
 
         var ages = new List<(long At, double Ms)>();
-        var clients = new List<IUniversalHubClient<IArenaHub>>();
+        var players = new List<GamePlayer>();
         for (var i = 0; i < Players; i++)
         {
-            var client = factory.Create();
-            client.Hub.World += x =>
+            players.Add(await game.Join(services, HttpHubHost.FromUrl(link.Url), $"Player {i}", x =>
             {
                 var now = Stopwatch.GetTimestamp();
                 lock (ages)
                     ages.Add((now, Stopwatch.GetElapsedTime(x.Sent, now).TotalMilliseconds));
-            };
-            await client.Connect(HttpHubHost.FromUrl(link.Url), new HubConnectOptions($"Player {i}"));
-            clients.Add(client);
+            }));
         }
 
         using var stop = new CancellationTokenSource();
-        var running = clients
-            .Select(c => Tick(InputHz, () => _ = Quietly(c.Hub.Steer(new Steering(0.5f, -0.25f))), stop.Token))
-            .Append(Tick(StateHz, () => _ = Quietly(context.Clients.All.World(arena.Step())), stop.Token))
+        var running = players
+            .Select(x => Tick(InputHz, () => x.Steer(new Steering(0.5f, -0.25f)), stop.Token))
+            .Append(Tick(StateHz, () => game.Push(host, arena.Step()), stop.Token))
             .ToList();
 
         // past the JIT and the first connections
@@ -122,8 +132,8 @@ partial class Program
 
         link.Stall();
         link.Release();
-        foreach (var client in clients)
-            await client.Disconnect();
+        foreach (var player in players)
+            await player.Leave();
         await host.GetRequiredService<IUniversalHubHost>().Stop();
     }
 
@@ -132,7 +142,7 @@ partial class Program
         => sorted.Count == 0 ? double.NaN : sorted[Math.Min(sorted.Count - 1, (int)(sorted.Count * percentile))];
 
 
-    static async Task Quietly(Task task)
+    internal static async Task Quietly(Task task)
     {
         try
         {

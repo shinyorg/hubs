@@ -412,6 +412,17 @@ public sealed class UniversalHubBuilder
 
 
     /// <summary>
+    /// How many calls, one-way calls and streams one client may send each second (<see cref="HubOptions.MaxMessagesPerSecond"/>)
+    /// </summary>
+    public UniversalHubBuilder MaxMessagesPerSecond(int limit)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        this.Options.MaxMessagesPerSecond = limit;
+        return this;
+    }
+
+
+    /// <summary>
     /// How many streams one client may have running at once - 16 unless set, null for no limit
     /// </summary>
     public UniversalHubBuilder MaxConcurrentStreams(int? max)

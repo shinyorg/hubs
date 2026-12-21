@@ -8,6 +8,7 @@ namespace Shiny.UniversalHubs.SourceGenerators;
 static class ModelBuilder
 {
     public const string AttributeName = "Shiny.UniversalHubs.UniversalHubContractAttribute";
+    public const string DeliveryAttributeName = "Shiny.UniversalHubs.HubDeliveryAttribute";
     public const string HubBaseName = "Shiny.UniversalHubs.UniversalHub`1";
     public const string ClientBaseName = "Shiny.UniversalHubs.HubProxy";
 
@@ -240,9 +241,13 @@ static class ModelBuilder
             diagnostics.Add(DiagnosticInfo.Create(
                 Diagnostics.UnsupportedReturnType,
                 location,
-                $"'{signature}' returns {method.ReturnType.ToDisplayString()} - hub methods must return Task, Task<T> or IAsyncEnumerable<T>"
+                $"'{signature}' returns {method.ReturnType.ToDisplayString()} - hub methods must return Task, Task<T>, IAsyncEnumerable<T> or void (a one-way call)"
             ));
             return null;
+        }
+        else if (method.ReturnsVoid)
+        {
+            kind = ReturnKind.OneWay;
         }
         else if (original == "System.Threading.Tasks.Task")
         {
@@ -263,7 +268,7 @@ static class ModelBuilder
             diagnostics.Add(DiagnosticInfo.Create(
                 Diagnostics.UnsupportedReturnType,
                 location,
-                $"'{signature}' returns {method.ReturnType.ToDisplayString()} - hub methods must return Task, Task<T> or IAsyncEnumerable<T>"
+                $"'{signature}' returns {method.ReturnType.ToDisplayString()} - hub methods must return Task, Task<T>, IAsyncEnumerable<T> or void (a one-way call)"
             ));
             return null;
         }
@@ -300,8 +305,66 @@ static class ModelBuilder
             return null;
         }
 
-        return new MethodModel(method.Name, kind, method.ReturnType.ToDisplayString(TypeFormat), resultType, parameters.ToArray());
+        if (kind == ReturnKind.OneWay && parameters.Any(x => x.IsCancellationToken))
+        {
+            diagnostics.Add(DiagnosticInfo.Create(Diagnostics.UnsupportedParameter, location, $"'{signature}' is a one-way call (void) with a CancellationToken - nobody waits for it, so there is nothing to cancel"));
+            return null;
+        }
+
+        var wire = method.Parameters.Where(x => !IsCancellationToken(x.Type)).Select(x => x.Type).ToList();
+        var delivery = BuildDelivery(method, signature, location, wire, kind == ReturnKind.OneWay, diagnostics);
+        return new MethodModel(method.Name, kind, method.ReturnType.ToDisplayString(TypeFormat), resultType, parameters.ToArray(), delivery);
     }
+
+
+    /// <summary>
+    /// What [HubDelivery] asks for - null for Reliable, which is what everything is without it
+    /// </summary>
+    static DeliveryModel? BuildDelivery(ISymbol member, string signature, Location? location, List<ITypeSymbol> arguments, bool isAllowed, List<DiagnosticInfo> diagnostics)
+    {
+        var attribute = member.GetAttributes().FirstOrDefault(x => x.AttributeClass?.ToDisplayString() == DeliveryAttributeName);
+        if (attribute == null || attribute.ConstructorArguments.Length == 0)
+            return null;
+
+        if (!isAllowed)
+        {
+            diagnostics.Add(DiagnosticInfo.Create(
+                Diagnostics.InvalidDelivery,
+                location,
+                $"'{signature}' has [HubDelivery], which is for one-way calls (void) and events - a call somebody waits for is always delivered in order"
+            ));
+            return null;
+        }
+
+        var mode = attribute.ConstructorArguments[0].Value switch
+        {
+            1 => "Latest",
+            2 => "Unreliable",
+            _ => null
+        };
+        var keyed = attribute.NamedArguments.Where(x => x.Key == "Key").Select(x => x.Value.Value as int?).FirstOrDefault();
+        var problem = keyed switch
+        {
+            null => null,
+            _ when mode == null => "has a Key, which only means something with HubDelivery.Latest or Unreliable",
+            { } key when key < 0 || key >= arguments.Count => $"has Key = {key}, but its arguments go from 0 to {arguments.Count - 1}",
+            { } key when !CanBeKey(arguments[key]) => $"has Key = {key}, a {arguments[key].ToDisplayString()} - a key is a number, string, enum or Guid",
+            _ => null
+        };
+        if (problem != null)
+        {
+            diagnostics.Add(DiagnosticInfo.Create(Diagnostics.InvalidDelivery, location, $"'{signature}' {problem}"));
+            return null;
+        }
+        return mode == null ? null : new DeliveryModel(mode, keyed ?? -1);
+    }
+
+
+    static bool CanBeKey(ITypeSymbol type) =>
+        type.TypeKind == TypeKind.Enum
+        || type.SpecialType is SpecialType.System_String or SpecialType.System_Boolean or SpecialType.System_Char
+        || type.SpecialType is >= SpecialType.System_SByte and <= SpecialType.System_UInt64
+        || type.ToDisplayString() == "System.Guid";
 
 
     static EventModel? BuildEvent(IEventSymbol ev, INamedTypeSymbol iface, List<DiagnosticInfo> diagnostics)
@@ -328,7 +391,8 @@ static class ModelBuilder
             names.Add(name);
         }
 
-        return new EventModel(ev.Name, ev.Type.ToDisplayString(TypeFormat), args, names.ToArray());
+        var delivery = BuildDelivery(ev, $"{iface.Name}.{ev.Name}", location, type.TypeArguments.ToList(), true, diagnostics);
+        return new EventModel(ev.Name, ev.Type.ToDisplayString(TypeFormat), args, names.ToArray(), delivery);
     }
 
 
@@ -386,12 +450,12 @@ static class ModelBuilder
                 diagnostics.Add(DiagnosticInfo.Create(
                     Diagnostics.HubMethodMismatch,
                     location,
-                    $"'{hub.Name}' does not implement '{sig}' from {contract.Name} (a trailing CancellationToken parameter is optional)"
+                    $"'{hub.Name}' does not implement '{sig}' from {contract.Name} (a trailing CancellationToken parameter is optional{(cm.ReturnsVoid ? ", and it may return Task" : "")})"
                 ));
             }
             else
             {
-                bindings.Add(new HubMethodBinding(cm.Name, match.PassToken!.Value));
+                bindings.Add(new HubMethodBinding(cm.Name, match.PassToken!.Value, !match.Method.ReturnsVoid));
             }
         }
 
@@ -442,7 +506,9 @@ static class ModelBuilder
     /// </summary>
     static bool? Matches(IMethodSymbol candidate, List<ITypeSymbol> wireParams, ITypeSymbol returnType)
     {
-        if (!SymbolEqualityComparer.Default.Equals(candidate.ReturnType, returnType))
+        // a one-way call may do asynchronous work: async void would lose its failures
+        var isAwaitedOneWay = returnType.SpecialType == SpecialType.System_Void && candidate.ReturnType.ToDisplayString() == "System.Threading.Tasks.Task";
+        if (!isAwaitedOneWay && !SymbolEqualityComparer.Default.Equals(candidate.ReturnType, returnType))
             return null;
 
         var ps = candidate.Parameters;
@@ -470,7 +536,7 @@ static class ModelBuilder
 
 
     // declared by the generated proxy (Hub, OnPush, RegisterHubProxy) or called on HubProxy by its generated members
-    static readonly string[] ReservedProxyMembers = ["Hub", "OnPush", "RegisterHubProxy", "CreateArguments", "InvokeCore", "InvokeVoidCore", "StreamCore", "OnUnknownPush", "OnClientCall", "SerializeClientResult", "MissingClientHandler", "UnknownClientCall"];
+    static readonly string[] ReservedProxyMembers = ["Hub", "OnPush", "RegisterHubProxy", "CreateArguments", "InvokeCore", "InvokeVoidCore", "SendCore", "StreamCore", "OnUnknownPush", "OnClientCall", "SerializeClientResult", "MissingClientHandler", "UnknownClientCall"];
 
 
     static bool IsGeneric(INamedTypeSymbol type)

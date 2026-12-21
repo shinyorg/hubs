@@ -12,7 +12,10 @@ namespace Shiny.UniversalHubs;
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed class HubArgumentWriter(IHubSerializer serializer)
 {
-    readonly List<Argument> values = new();
+    // linked rather than in a list: most calls have one or two, and a game makes hundreds a second
+    Argument? first;
+    Argument? last;
+    int count;
     IHubSerializer? encodedWith;
     byte[] encoded = [];
 
@@ -38,9 +41,9 @@ public sealed class HubArgumentWriter(IHubSerializer serializer)
             return this.encoded;
 
         using var buffer = new PooledBuffer();
-        buffer.GetSpan(1)[0] = (byte)this.values.Count;
+        buffer.GetSpan(1)[0] = (byte)this.count;
         buffer.Advance(1);
-        foreach (var value in this.values)
+        for (var value = this.first; value != null; value = value.Next)
         {
             var start = buffer.Length;
             buffer.GetSpan(4);
@@ -56,10 +59,15 @@ public sealed class HubArgumentWriter(IHubSerializer serializer)
 
     HubArgumentWriter Add(Argument value)
     {
-        if (this.values.Count == byte.MaxValue)
+        if (this.count == byte.MaxValue)
             throw new HubException($"A hub call can have at most {byte.MaxValue} arguments");
 
-        this.values.Add(value);
+        if (this.last == null)
+            this.first = value;
+        else
+            this.last.Next = value;
+        this.last = value;
+        this.count++;
         this.encodedWith = null;
         return this;
     }
@@ -70,6 +78,7 @@ public sealed class HubArgumentWriter(IHubSerializer serializer)
 
     abstract class Argument
     {
+        public Argument? Next { get; set; }
         public abstract void Write(IHubSerializer serializer, IBufferWriter<byte> output);
     }
 

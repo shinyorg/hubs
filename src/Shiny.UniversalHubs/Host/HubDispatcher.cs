@@ -22,6 +22,11 @@ public interface IHubDispatcher
     Type HubType { get; }
     Type ContractType { get; }
     HubMethodKind GetMethodKind(string method);
+
+    /// <summary>
+    /// The contract's methods, events and client calls - what a transport may number
+    /// </summary>
+    IReadOnlyList<string> Names => [];
     Task<byte[]?> Invoke(object hub, string method, HubArgumentReader args, IHubSerializer serializer, CancellationToken cancellationToken);
     IAsyncEnumerable<byte[]> Stream(object hub, string method, HubArgumentReader args, IHubSerializer serializer, CancellationToken cancellationToken);
 }
@@ -39,6 +44,7 @@ public abstract class HubDispatcher<THub, TContract> : IHubDispatcher, IHubFacto
     public virtual THub Create(IServiceProvider services) => throw new InvalidOperationException($"{typeof(THub).Name} has no public constructor");
 
     public abstract HubMethodKind GetMethodKind(string method);
+    public virtual IReadOnlyList<string> Names => [];
     public abstract Task<byte[]?> Invoke(THub hub, string method, HubArgumentReader args, IHubSerializer serializer, CancellationToken cancellationToken);
     public abstract IAsyncEnumerable<byte[]> Stream(THub hub, string method, HubArgumentReader args, IHubSerializer serializer, CancellationToken cancellationToken);
 

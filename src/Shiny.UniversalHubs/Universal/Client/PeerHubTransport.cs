@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 using Shiny.UniversalHubs.Protocol;
@@ -39,6 +41,9 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
     int mediaMaxPacketSize;
     bool files;
     bool ping;
+    // the hub's names as the host numbered them, from its handshake reply
+    IReadOnlyList<string>? names;
+    volatile IReadOnlyDictionary<string, int> numbers = new Dictionary<string, int>();
     volatile bool leaving;
     volatile bool closed;
     volatile bool resuming;
@@ -95,7 +100,7 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
         var reply = (await this.Request(
             PeerMessageKind.Handshake,
             this.characteristicUuid,
-            id => PeerProtocol.Encode(
+            id => Record(
                 PeerMessageKind.Handshake, id, this.characteristicUuid,
                 new HubHandshake(PeerProtocol.Version, info.Name, info.AppVersion, info.Properties, info.Resumable && this.reopen != null, info.Serializer)
                 {
@@ -126,11 +131,19 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
         var reply = await this.Request(
             PeerMessageKind.Invoke,
             method,
-            id => PeerProtocol.Encode(PeerMessageKind.Invoke, id, method, arguments),
+            id => new PeerSend(PeerMessageKind.Invoke, id, method, arguments) { Number = this.NumberOf(method) },
             cancellationToken
         ).ConfigureAwait(false);
 
         return reply.Payload;
+    }
+
+
+    public void Send(string method, byte[] arguments, HubMessageDelivery delivery)
+    {
+        // state isn't worth an error: it is out of date by the time the link is back
+        if (!delivery.IsReplaceable || !(this.closed || this.resuming))
+            this.Send(new PeerSend(PeerMessageKind.Send, 0, method, arguments) { Number = this.NumberOf(method), Delivery = delivery });
     }
 
 
@@ -142,7 +155,7 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
         var ended = false;
         try
         {
-            this.Send(PeerProtocol.Encode(PeerMessageKind.Stream, id, method, arguments));
+            this.Send(new PeerSend(PeerMessageKind.Stream, id, method, arguments) { Number = this.NumberOf(method) });
             while (true)
             {
                 // what already arrived first - a StreamEnd that came just before a disconnect still ends the stream, and
@@ -187,7 +200,7 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
         => await this.Request(
             PeerMessageKind.Rename,
             null,
-            id => PeerProtocol.Encode(PeerMessageKind.Rename, id, null, new PeerRename(name), PeerJsonContext.Default.PeerRename),
+            id => Record(PeerMessageKind.Rename, id, null, new PeerRename(name), PeerJsonContext.Default.PeerRename),
             cancellationToken
         ).ConfigureAwait(false);
 
@@ -198,7 +211,7 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
         => this.signalStrength?.Invoke(cancellationToken) ?? Task.FromResult<int?>(null);
 
 
-    public async Task Ping(CancellationToken cancellationToken)
+    public async Task<TimeSpan?> Ping(CancellationToken cancellationToken)
     {
         if (!this.ping)
             throw new NotSupportedException("The host does not answer pings");
@@ -206,12 +219,14 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
         var reply = await this.Request(
             PeerMessageKind.Ping,
             null,
-            id => PeerProtocol.Encode(PeerMessageKind.Ping, id, null, []),
+            id => new PeerSend(PeerMessageKind.Ping, id, null, default),
             cancellationToken
         ).ConfigureAwait(false);
 
         if (reply.Kind != PeerMessageKind.Pong)
             throw new HubProtocolException($"Unexpected {reply.Kind} reply to a ping", null);
+
+        return HubClock.Read(reply.Payload.Span);
     }
 
 
@@ -241,7 +256,7 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
                 {
                     id = x;
                     this.fileDone[x] = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                    return PeerProtocol.Encode(PeerMessageKind.FileRequest, x, null, new PeerFileRequest(true, remoteFileName, length), PeerJsonContext.Default.PeerFileRequest);
+                    return Record(PeerMessageKind.FileRequest, x, null, new PeerFileRequest(true, remoteFileName, length), PeerJsonContext.Default.PeerFileRequest);
                 },
                 cancellationToken
             ).ConfigureAwait(false);
@@ -288,7 +303,7 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
                     id = x;
                     download = new PendingDownload(sw, progress);
                     this.downloads[x] = download;
-                    return PeerProtocol.Encode(PeerMessageKind.FileRequest, x, null, new PeerFileRequest(false, remoteFileName, null), PeerJsonContext.Default.PeerFileRequest);
+                    return Record(PeerMessageKind.FileRequest, x, null, new PeerFileRequest(false, remoteFileName, null), PeerJsonContext.Default.PeerFileRequest);
                 },
                 cancellationToken
             ).ConfigureAwait(false)).Read(PeerJsonContext.Default.PeerFileReply);
@@ -332,14 +347,14 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
         if (Volatile.Read(ref this.media) is { IsOpen: true } open)
             return open;
 
-        var channel = new PeerMediaChannel((kind, packet) => this.Send(PeerProtocol.Encode(kind, 0, null, packet.Span)), null, this.mediaMaxPacketSize);
+        var channel = new PeerMediaChannel((kind, packet) => this.Send(new PeerSend(kind, 0, null, packet.ToArray())), null, this.mediaMaxPacketSize);
         Interlocked.Exchange(ref this.media, channel)?.Closed();
         try
         {
             await this.Request(
                 PeerMessageKind.MediaOpen,
                 null,
-                id => PeerProtocol.Encode(PeerMessageKind.MediaOpen, id, null, []),
+                id => new PeerSend(PeerMessageKind.MediaOpen, id, null, default),
                 cancellationToken
             ).ConfigureAwait(false);
         }
@@ -395,7 +410,10 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
         PeerMessage message;
         try
         {
-            message = PeerProtocol.Decode(data);
+            message = PeerProtocol.Decode(data, Volatile.Read(ref this.names));
+            // here rather than where the reply is awaited: the next message may use a number already
+            if (message.Kind == PeerMessageKind.HandshakeReply)
+                this.UseNames(message.Read(PeerJsonContext.Default.PeerHandshakeReply).Names ?? []);
         }
         catch (Exception ex)
         {
@@ -483,6 +501,13 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
             download.Arrived.TrySetException(new HubException($"Download failed: {error?.Message ?? "the file did not arrive"}"));
         else
             download.Arrived.TrySetResult(path);
+    }
+
+
+    void UseNames(IReadOnlyList<string> listed)
+    {
+        this.numbers = listed.Select((x, i) => (Name: x, Number: i + 1)).DistinctBy(x => x.Name).ToDictionary(x => x.Name, x => x.Number, StringComparer.Ordinal);
+        Volatile.Write(ref this.names, listed);
     }
 
 
@@ -734,14 +759,14 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
 
     // ---- plumbing ----
 
-    async Task<PeerMessage> Request(PeerMessageKind kind, string? name, Func<uint, byte[]> encode, CancellationToken cancellationToken)
+    async Task<PeerMessage> Request(PeerMessageKind kind, string? name, Func<uint, PeerSend> create, CancellationToken cancellationToken)
     {
         var id = this.NextId();
         var reply = new TaskCompletionSource<PeerMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
         this.replies[id] = reply;
         try
         {
-            this.Send(encode(id));
+            this.Send(create(id));
             return await reply.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (reply.Task.IsCompletedSuccessfully)
@@ -765,13 +790,33 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
     uint NextId() => (uint)Interlocked.Increment(ref this.nextId);
 
 
-    void Send(byte[] message)
+    static PeerSend Record<T>(PeerMessageKind kind, uint id, string? name, T value, JsonTypeInfo<T> type)
+        => new(kind, id, name, JsonSerializer.SerializeToUtf8Bytes(value, type));
+
+
+    int NumberOf(string method) => this.numbers.TryGetValue(method, out var number) ? number : 0;
+
+
+    void Send(in PeerSend message)
+    {
+        this.AssertOpen();
+        lock (this.sendLock)
+            this.connection.Send(message);
+    }
+
+
+    void AssertOpen()
     {
         if (this.closed)
             throw new HubDisconnectedException("The connection to the host was closed", this.hostDisconnect);
         if (this.resuming)
             throw new HubDisconnectedException("The link to the host dropped - resuming");
+    }
 
+
+    void Send(byte[] message)
+    {
+        this.AssertOpen();
         lock (this.sendLock)
             this.connection.Send(message);
     }

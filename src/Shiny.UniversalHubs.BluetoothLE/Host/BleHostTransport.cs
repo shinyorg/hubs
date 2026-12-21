@@ -817,7 +817,14 @@ public sealed class BleHostTransport : IDynamicHubTransport, IPeerHostTransport,
     void AcceptLinkChannel(BleLink link, BleLinkChannel channel)
     {
         PeerHostSession? session = null;
-        var connection = new WebSocketPeerConnection(link.RemoteName, channel, this.logger, this.CreateLinkFileLimits(() => session));
+        var connection = new WebSocketPeerConnection(
+            link.RemoteName,
+            channel,
+            this.logger,
+            this.CreateLinkFileLimits(() => session),
+            BleLinkProtocol.MaxFrameSize(this.protocolOptions),
+            this.serverOptions.MaxQueuedBytes
+        );
         // the link carries every hub, so the acceptor is asked at each session's handshake, once its hub is known
         session = new PeerHostSession(
             this,

@@ -320,7 +320,14 @@ public sealed class HttpHostTransport : IHubTransport, IDynamicHubTransport, IHt
         await using var socket = await ctx.AcceptWebSocketAsync(accept);
         var remote = ctx.Connection.ConnectionId.ToString();
         PeerHostSession? session = null;
-        var connection = new WebSocketPeerConnection(remote, new ServerFrames(socket), this.logger, HttpHubServer.CreateFileLimits(this.serverOptions, () => session));
+        var connection = new WebSocketPeerConnection(
+            remote,
+            new ServerFrames(socket),
+            this.logger,
+            HttpHubServer.CreateFileLimits(this.serverOptions, () => session),
+            HttpHubServer.MaxMessageLength(this.serverOptions, this.protocolOptions),
+            this.serverOptions.MaxQueuedBytes
+        );
         // the acceptor's, then the app's own (AcceptAsync) over them - copied, so the app changing its dictionary later
         // changes nothing here
         var hostProperties = HubAcceptResult.Merge(accepted.HostProperties, properties is { Count: > 0 } ? new Dictionary<string, string>(properties) : null);

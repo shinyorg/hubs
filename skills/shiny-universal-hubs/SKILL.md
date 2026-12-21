@@ -205,6 +205,12 @@ triggers:
   - SUH009
   - SUH010
   - SUH011
+  - SUH012
+  - HubDelivery
+  - one-way hub call
+  - fire and forget hub method
+  - latest state only
+  - MaxMessagesPerSecond
   - MaxMessageSize
   - AddUniversalHubClientFactory
   - IUniversalHubClientFactory
@@ -271,6 +277,7 @@ public interface IGameHub
 {
     Task<bool> Move(int cell);                                   // Task or Task<T>, optional trailing CancellationToken
     IAsyncEnumerable<Score> Scores(CancellationToken ct);        // streaming
+    void Cheer(string emoji);                                    // one-way: nothing comes back
     event Action<GameState> StateChanged;                        // host -> client push (Action / Action<...>)
     Func<string, Task<bool>> Confirm { get; set; }               // client call: host asks, client answers
 }
@@ -284,6 +291,7 @@ public class GameHub(IGameStore store) : UniversalHub<IGameHub>   // new instanc
     }
 
     public async IAsyncEnumerable<Score> Scores([EnumeratorCancellation] CancellationToken ct) { yield break; }
+    public void Cheer(string emoji) { }
 
     public override Task OnConnectedAsync(HubConnection connection) => Task.CompletedTask;
     public override Task OnDisconnectedAsync(HubConnection connection, HubDisconnect disconnect) => Task.CompletedTask;
@@ -296,6 +304,24 @@ public class GameHub(IGameStore store) : UniversalHub<IGameHub>   // new instanc
 - Outside a hub: inject `IHubContext<GameHub>` (`Clients`, `Groups`, `ConnectedClients`, `Disconnect`, `Start`, `Stop`,
   `ClientConnected/Disconnected`, `MediaChannelOpened`).
 - Method, event and client call names travel on the wire - renaming one breaks deployed clients.
+
+### One-way calls and state (games, cursors, sensors)
+
+```csharp
+void Fire(int tick);                                                        // one-way: no answer, always arrives, in order
+[HubDelivery(HubDelivery.Latest)] void Steer(float x, float y);             // only the newest matters
+[HubDelivery(HubDelivery.Latest, Key = 0)] event Action<int, Pos> Moved;    // the newest per value of argument 0
+```
+
+- `void` = one-way call. The hub implements it as `void` or `Task` (use `Task` when it awaits, never `async void`), with an
+  optional `CancellationToken` on the hub only. Failures are logged on the host and never reach the client.
+- `HubDelivery.Reliable` (default), `Latest`, `Unreliable` (same as `Latest` today). Use `Latest` for anything sent many times
+  a second where an old value is worthless; never for something that must arrive (a shot, a chat line).
+- `[HubDelivery]` goes on `void` methods and events only. `Key` = the index of an argument that says which thing the message
+  is about: a number, string, enum or Guid.
+- `Latest` calls without a link are dropped; other one-way calls throw `HubDisconnectedException`. State pushes aren't held
+  for resume. A client over `UniversalServerOptions.MaxQueuedBytes` (8 MB) is disconnected as `TooSlow`.
+- Replaced over HTTP / SSE / the BLE L2CAP link. Multipeer, Nearby and BLE GATT deliver it like anything else.
 
 ### Client calls (host -> client with an answer)
 
@@ -393,7 +419,7 @@ Rules:
 
 ### Limits, errors, metrics
 - `hub.MaxConcurrentCalls(16)` (default, per client; next 64 wait, then `HubRemoteException.TooManyCalls`),
-  `hub.MaxConcurrentStreams(16)`, `hub.CallsInOrder()` (one at a time, in order; don't await something that needs another
+  `hub.MaxConcurrentStreams(16)`, `hub.MaxMessagesPerSecond(100)` (off by default; one-way calls past it are dropped), `hub.CallsInOrder()` (one at a time, in order; don't await something that needs another
   call from the same client).
 - **Throw `HubException` for anything a client should read.** Other exceptions reach it as `HubCallFailed` with an id from the
   host's log - also from `OnConnectedAsync`, `OnRenamedAsync`, `GetUserId`. `hub.DetailedErrors()` for development only.
@@ -562,7 +588,7 @@ await client.Hub.Invoke("Answer", [json]);
 | Id | Meaning |
 |---|---|
 | SUH001 | The hub doesn't implement a contract method |
-| SUH002 | Unsupported hub method return type (use Task, Task<T>, IAsyncEnumerable<T>) |
+| SUH002 | Unsupported hub method return type (use void, Task, Task<T>, IAsyncEnumerable<T>) |
 | SUH003 | Hub methods can't be overloaded |
 | SUH004 | Unsupported hub event (use Action / Action<...>) |
 | SUH005 | The hub's contract isn't marked [UniversalHubContract] |
@@ -572,6 +598,7 @@ await client.Hub.Invoke("Answer", [json]);
 | SUH009 | A contract member name collides with the generated proxy (Hub, OnPush, ...) or is used twice (method, event, client call) |
 | SUH010 | Unsupported client call (needs get/set, a delegate returning Task / Task<T>, by-value parameters, token last) |
 | SUH011 | (warning) A type left out of an exported contract - the client declares it itself |
+| SUH012 | `[HubDelivery]` that makes no sense: on a method that returns something, a `Key` with `Reliable`, or a `Key` that isn't an argument of a number, string, enum or Guid type |
 
 ## Platform setup
 

@@ -16,6 +16,16 @@ internal sealed class PooledBuffer(int capacity = 256) : IBufferWriter<byte>, ID
     /// </summary>
     public Span<byte> Written => this.buffer.AsSpan(0, this.Length);
 
+    /// <summary>
+    /// What has been written, to send - valid until the next write
+    /// </summary>
+    public ReadOnlyMemory<byte> WrittenMemory => this.buffer.AsMemory(0, this.Length);
+
+    /// <summary>
+    /// Starts over, keeping the memory
+    /// </summary>
+    public void Clear() => this.Length = 0;
+
     public void Advance(int count)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(count);

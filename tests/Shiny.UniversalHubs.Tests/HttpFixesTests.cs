@@ -191,6 +191,8 @@ public class HttpFixesTests
         await WaitFor(() => frames.Receiving > 0);
         frames.SendGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         connection.Send([1, 2, 3]);
+        // on its way before the next is queued - together they would share a frame
+        await WaitFor(() => frames.Waiting > 0);
         connection.Send([4, 5, 6]);
         connection.Dispose();
         frames.SendGate.SetResult();

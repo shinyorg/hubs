@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.ComponentModel;
 using Shiny.UniversalHubs.Protocol;
 
@@ -14,6 +15,13 @@ public interface IHubPeerChannel
     /// Calls for one client are made one at a time, in push order.
     /// </summary>
     Task Push(string eventName, byte[] arguments, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Delivers a push the way its contract asks. A transport that queues lets a newer
+    /// <see cref="HubDelivery.Latest"/> one take the place of an unsent older one; without this, everything is sent.
+    /// </summary>
+    Task Push(string eventName, byte[] arguments, HubMessageDelivery delivery, CancellationToken cancellationToken)
+        => this.Push(eventName, arguments, cancellationToken);
 
     /// <summary>
     /// The hub is ending this client's session - tell the client why, then drop it
@@ -134,9 +142,26 @@ public interface IHubEndpoint
     HubMethodKind GetMethodKind(string method);
 
     /// <summary>
+    /// The contract's methods, events and client calls, for a transport that numbers them - empty when they aren't known
+    /// ahead (a hub defined while the app runs)
+    /// </summary>
+    IReadOnlyList<string> Names => [];
+
+    /// <summary>
+    /// The number (from 1) of each of <see cref="Names"/>
+    /// </summary>
+    IReadOnlyDictionary<string, int> Numbers => FrozenDictionary<string, int>.Empty;
+
+    /// <summary>
     /// Runs a hub method. Hub exceptions are thrown to the caller, which relays them.
     /// </summary>
     Task<HubInvocationResult> Invoke(string connectionId, string method, ReadOnlyMemory<byte> arguments, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Runs a hub method nobody waits for - a one-way call, or an ordinary one whose result the caller doesn't want
+    /// </summary>
+    Task<HubInvocationResult> Send(string connectionId, string method, ReadOnlyMemory<byte> arguments, CancellationToken cancellationToken)
+        => this.Invoke(connectionId, method, arguments, cancellationToken);
 
     /// <summary>
     /// Runs a streaming hub method. A Context.Abort inside it disconnects the client once the stream is over - before the

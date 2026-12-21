@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 
@@ -34,6 +35,7 @@ static class Emitter
             var body = m.ReturnKind switch
             {
                 ReturnKind.Task => $"this.InvokeVoidCore(\"{m.Name}\", {args}, {token})",
+                ReturnKind.OneWay => $"this.SendCore(\"{m.Name}\", {args}{Delivery(m.Delivery, m.Parameters.Select(x => x.Name).ToList())})",
                 ReturnKind.TaskOfT => $"this.InvokeCore<{m.ResultType}>(\"{m.Name}\", {args}, {token})",
                 _ => $"this.StreamCore<{m.ResultType}>(\"{m.Name}\", {args}, {token})"
             };
@@ -135,7 +137,7 @@ static class Emitter
             var parameters = string.Concat(e.ArgumentTypes.Items.Select((t, i) => $", {t} {e.ArgumentNames.Items[i]}"));
             var args = "push.CreateArguments()" + string.Concat(e.ArgumentTypes.Items.Select((t, i) => $".Write<{t}>({e.ArgumentNames.Items[i]})"));
             sb.AppendLine($"    public static global::System.Threading.Tasks.Task {Escape(e.Name)}(this global::Shiny.UniversalHubs.HubPush<{c.FullName}> push{parameters}, global::System.Threading.CancellationToken cancellationToken = default)");
-            sb.AppendLine($"        => push.Send(\"{e.Name}\", {args}, cancellationToken);");
+            sb.AppendLine($"        => push.Send(\"{e.Name}\", {args}{Delivery(e.Delivery, e.ArgumentNames.Items)}, cancellationToken);");
             sb.AppendLine();
         }
         foreach (var cc in c.ClientCalls)
@@ -180,6 +182,10 @@ static class Emitter
         sb.AppendLine("    };");
         sb.AppendLine();
 
+        var names = c.Methods.Select(x => x.Name).Concat(c.Events.Select(x => x.Name)).Concat(c.ClientCalls.Select(x => x.Name)).Select(x => $"\"{x}\"");
+        sb.AppendLine($"    public override global::System.Collections.Generic.IReadOnlyList<string> Names {{ get; }} = new string[] {{ {string.Join(", ", names)} }};");
+        sb.AppendLine();
+
         // invoke
         sb.AppendLine($"    public override async global::System.Threading.Tasks.Task<byte[]?> Invoke({h.FullName} hub, string method, global::Shiny.UniversalHubs.HubArgumentReader args, global::Shiny.UniversalHubs.IHubSerializer serializer, global::System.Threading.CancellationToken cancellationToken)");
         sb.AppendLine("    {");
@@ -194,7 +200,12 @@ static class Emitter
             sb.AppendLine($"            case \"{m.Name}\":");
             sb.AppendLine("            {");
             var call = ReadArgsAndCall(sb, m, h);
-            if (m.ReturnKind == ReturnKind.Task)
+            if (m.ReturnKind == ReturnKind.OneWay && h.Bindings.FirstOrDefault(x => x.Name == m.Name)?.ReturnsTask != true)
+            {
+                sb.AppendLine($"                {call};");
+                sb.AppendLine("                return null;");
+            }
+            else if (m.ReturnKind is ReturnKind.Task or ReturnKind.OneWay)
             {
                 sb.AppendLine($"                await {call}.ConfigureAwait(false);");
                 sb.AppendLine("                return null;");
@@ -256,6 +267,14 @@ static class Emitter
         CloseNamespace(sb, h.Namespace);
         return sb.ToString();
     }
+
+
+    /// <summary>
+    /// The delivery argument of a send, with the key's value - nothing for Reliable
+    /// </summary>
+    static string Delivery(DeliveryModel? delivery, IReadOnlyList<string> arguments) => delivery == null
+        ? ""
+        : $", new global::Shiny.UniversalHubs.HubMessageDelivery(global::Shiny.UniversalHubs.HubDelivery.{delivery.Mode}{(delivery.Key < 0 ? "" : ", " + arguments[delivery.Key])})";
 
 
     const string Services = "global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions";

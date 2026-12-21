@@ -28,7 +28,13 @@ public enum HubDisconnectReason
     /// <summary>
     /// The transport failed (a write or the connection itself errored)
     /// </summary>
-    ConnectionFailed = 4
+    ConnectionFailed = 4,
+
+    /// <summary>
+    /// The host sent more than the client's link could carry, and let it go rather than keep an ever longer queue
+    /// (<see cref="UniversalServerOptions.MaxQueuedBytes"/>)
+    /// </summary>
+    TooSlow = 5
 }
 
 
@@ -53,6 +59,7 @@ public sealed record HubDisconnect(HubDisconnectReason Reason, string? Message =
         HubDisconnectReason.ServerDisconnect => "Disconnected by host",
         HubDisconnectReason.ServerShutdown => "Host stopped",
         HubDisconnectReason.ConnectionFailed => "Connection failed",
+        HubDisconnectReason.TooSlow => "Too slow to keep up",
         _ => reason.ToString()
     };
 }

@@ -38,7 +38,20 @@ public interface IScenarioHub
     /// <summary>Pushes count numbers, then asks the caller's Question handler and returns its answer - or the failure's message, prefixed "failed:"</summary>
     Task<string> AskMe(string question, int pushesFirst);
 
+    /// <summary>A one-way call</summary>
+    void Note(int number);
+
+    /// <summary>What <see cref="Note"/> was called with, in order</summary>
+    Task<int[]> Notes();
+
+    /// <summary>Pushes 1 to count as <see cref="Position"/>, as fast as it can</summary>
+    Task PushPositions(int count);
+
     event Action<int> Numbered;
+
+    /// <summary>Only the newest matters, for each of two things (the first argument)</summary>
+    [HubDelivery(HubDelivery.Latest, Key = 0)]
+    event Action<string, int> Position;
 
     /// <summary>A client call: the host asks, the client answers</summary>
     Func<string, Task<string>> Question { get; set; }
@@ -67,6 +80,7 @@ public class ScenarioSideHub : UniversalHub<IScenarioSideHub>
 
 [JsonSerializable(typeof(string))]
 [JsonSerializable(typeof(int))]
+[JsonSerializable(typeof(int[]))]
 [JsonSerializable(typeof(long))]
 [JsonSerializable(typeof(bool))]
 [JsonSerializable(typeof(HubTransferDirection))]

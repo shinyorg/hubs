@@ -8,10 +8,14 @@ Everything is in `namespace Shiny.UniversalHubs` (wire-level types in `Shiny.Uni
 [AttributeUsage(AttributeTargets.Interface)]
 public sealed class UniversalHubContractAttribute : Attribute { public string? ProxyName { get; set; } }
 
-// members: methods (Task, Task<T>, IAsyncEnumerable<T>), events (Action / Action<T1..T4>, host -> client pushes) and
+// members: methods (Task, Task<T>, IAsyncEnumerable<T>, void = one-way), events (Action / Action<T1..T4>, host -> client pushes) and
 // client calls - get/set delegate properties returning Task / Task<T>, optional trailing CancellationToken:
 //     Func<string, Task<bool>> Confirm { get; set; }   client: client.Hub.Confirm = q => ...;
 //                                                     host:   bool ok = await Clients.Caller.Confirm("?");
+
+[AttributeUsage(AttributeTargets.Method | AttributeTargets.Event)]      // void methods and events
+public sealed class HubDeliveryAttribute(HubDelivery delivery) : Attribute { public int Key { get; set; } }   // an argument's index
+public enum HubDelivery { Reliable, Latest, Unreliable }
 
 [AttributeUsage(AttributeTargets.Interface)]
 public sealed class ExportHubContractAttribute : Attribute { public string? Namespace { get; set; } }
@@ -104,7 +108,7 @@ public interface IHubContext<THub> where THub : class
 }
 
 public sealed record HubDisconnect(HubDisconnectReason Reason, string? Message = null) { public string Description { get; } }
-public enum HubDisconnectReason { ClientDisconnect, ClientTimeout, ServerDisconnect, ServerShutdown, ConnectionFailed }
+public enum HubDisconnectReason { ClientDisconnect, ClientTimeout, ServerDisconnect, ServerShutdown, ConnectionFailed, TooSlow }
 ```
 
 ## Host registration
@@ -133,6 +137,7 @@ public sealed class UniversalHubBuilder
     public UniversalHubBuilder Serializer(IHubSerializer serializer);                    // this hub's, instead of the app's
     public UniversalHubBuilder Serializer<TTransport>(IHubSerializer serializer);        // over one transport
     public UniversalHubBuilder MaxConcurrentCalls(int? max, int waiting = 64);           // default 16 per client; then TooManyCalls
+    public UniversalHubBuilder MaxMessagesPerSecond(int limit);                          // default none; per client
     public UniversalHubBuilder MaxConcurrentStreams(int? max);                           // default 16 per client
     public UniversalHubBuilder CallsInOrder();                                           // one call at a time per client
     public UniversalHubBuilder DetailedErrors(bool enabled = true);                      // development: every exception's message
@@ -255,6 +260,7 @@ public interface IHubEndpoint
     string? GetSerializer(string connectionId);              // the format picked: put it in HandshakeAck.Serializer
     Task<string?> Connect(string connectionId, HandshakeInfo info, IHubPeerChannel channel, CancellationToken cancellationToken);   // null = accepted
     HubMethodKind GetMethodKind(string method);
+    Task<HubInvocationResult> Send(string connectionId, string method, ReadOnlyMemory<byte> arguments, CancellationToken cancellationToken);   // a one-way call: send no answer, only Disconnect when AbortRequested
     Task<HubInvocationResult> Invoke(string connectionId, string method, ReadOnlyMemory<byte> arguments, CancellationToken cancellationToken);
     IAsyncEnumerable<byte[]> Stream(string connectionId, string method, ReadOnlyMemory<byte> arguments, CancellationToken cancellationToken);
     HubStreamInvocation StartStream(string connectionId, string method, ReadOnlyMemory<byte> arguments, CancellationToken cancellationToken);   // send Items, the end of stream, then Disconnect when AbortRequested
@@ -271,6 +277,7 @@ public interface IHubEndpoint
 public interface IHubPeerChannel
 {
     Task Push(string eventName, byte[] arguments, CancellationToken cancellationToken);
+    Task Push(string eventName, byte[] arguments, HubMessageDelivery delivery, CancellationToken cancellationToken);   // default: the one above
     Task Disconnect(HubDisconnect disconnect, CancellationToken cancellationToken);
     Task HostRenamed(string? hostName, CancellationToken cancellationToken) => Task.CompletedTask;
     IHubTransport? Transport => null;                 // what HubConnection.Transport reports
@@ -306,6 +313,7 @@ public interface IHubConnectionTransport          // one connection's link
     Task<HandshakeAck> Handshake(HandshakeInfo info, CancellationToken cancellationToken);
     Task<ReadOnlyMemory<byte>> Invoke(string method, byte[] arguments, CancellationToken cancellationToken);
     IAsyncEnumerable<ReadOnlyMemory<byte>> Stream(string method, byte[] arguments, CancellationToken cancellationToken);
+    void Send(string method, byte[] arguments, HubMessageDelivery delivery);  // one-way; default: Invoke, answer ignored
     Task Rename(string? name, CancellationToken cancellationToken);
     bool CanTransferFiles { get; }
     Task<HubFileTransferResult> Upload(Stream source, long length, string remoteFileName, IProgress<HubTransferProgress>? progress, CancellationToken cancellationToken);
@@ -314,7 +322,7 @@ public interface IHubConnectionTransport          // one connection's link
     bool CanOpenMediaChannel { get; }
     Task<IHubMediaChannel> OpenMediaChannel(CancellationToken cancellationToken);
     bool CanPing => false;                                                    // default: no latency
-    Task Ping(CancellationToken cancellationToken);                           // one round trip; the host answers without hub code
+    Task<TimeSpan?> Ping(CancellationToken cancellationToken);                // one round trip; the host's clock, null when it doesn't send one
     Task<int?> ReadSignalStrength(CancellationToken cancellationToken);        // default: null (dBm when the link is a readable radio)
 }
 public interface IHubConnectionTransportEvents
@@ -725,13 +733,13 @@ public class HubRemoteException : HubException
     public const string RenameRefused, CallFailed, TooManyCalls; // "HubRenameRefused", "HubCallFailed", "HubTooManyCalls"
 }
 public static class HubDiagnostics { public const string Name = "Shiny.UniversalHubs"; }   // the Meter and ActivitySource
-// shiny.hubs.connections, .call.duration, .call.refused, .push.sent, .io, .queued, .client.round_trip
+// shiny.hubs.connections, .call.duration, .call.refused, .push.sent, .message.replaced, .io, .queued, .client.round_trip
 public class HubDisconnectedException : HubException { public HubDisconnect? Disconnect { get; } }
 public class HubFileTransferNotSupportedException : HubException;
 public class HubProtocolOptions { int MaxPayloadSize = 256 KB; TimeSpan ReassemblyTimeout = 30s; TimeSpan RequestTimeout = 30s; int MaxPartialMessages = 16; }
 
 FrameCodec.ProtocolVersion = 2;        // BLE frames
-PeerProtocol.Version = 2;              // the session over HTTP, Multipeer, Nearby
+PeerProtocol.Version = 3;              // the session over HTTP, Multipeer, Nearby
 UniversalHubProtocol.Version = 3;      // HTTP routes and mDNS TXT keys (proto, hostId, name, path, hubs, sse)
 // additive, no version bump: handshake ClientCalls flag; PeerMessageKind ClientCallResult 0x16, ClientCallError 0x17,
 // ClientCall 0x32, ClientCallCancel 0x33; FrameKind ClientCallResult 0x17, ClientCallError 0x18, ClientCall 0x32, ClientCallCancel 0x33

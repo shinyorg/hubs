@@ -39,7 +39,7 @@ public sealed class HttpSseClientTransport : IHubClientTransport
     {
         var uri = new Uri(hubUri.ToString().TrimEnd('/') + "/sse");
         var frames = await SseClientFrames.Open(uri, this.options.MessageHandlerFactory, maxMessageSize, this.logger, cancellationToken).ConfigureAwait(false);
-        return new WebSocketPeerConnection(uri.Authority, frames, this.logger);
+        return new WebSocketPeerConnection(uri.Authority, frames, this.logger, maxMessageSize: maxMessageSize);
     }
 }
 

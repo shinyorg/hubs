@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Shiny.UniversalHubs.Protocol;
 
@@ -90,6 +91,9 @@ internal sealed class PeerHostSession(
     HubDisconnect? ending;
     int handshaking;
     int closed;
+    int behind;
+    // the hub's names by number, once the reply that lists them is on its way
+    IReadOnlyDictionary<string, int>? numbers;
 
 
     /// <summary>
@@ -169,7 +173,7 @@ internal sealed class PeerHostSession(
         PeerMessage message;
         try
         {
-            message = PeerProtocol.Decode(data);
+            message = PeerProtocol.Decode(data, this.Binding?.Endpoint.Names);
         }
         catch (Exception ex)
         {
@@ -190,6 +194,10 @@ internal sealed class PeerHostSession(
 
             case PeerMessageKind.Invoke:
                 _ = this.Invoke(message);
+                break;
+
+            case PeerMessageKind.Send:
+                _ = this.OneWay(message);
                 break;
 
             case PeerMessageKind.Stream:
@@ -346,10 +354,17 @@ internal sealed class PeerHostSession(
     object? peer;
 
     public Task Push(string eventName, byte[] arguments, CancellationToken cancellationToken)
+        => this.Push(eventName, arguments, default, cancellationToken);
+
+
+    public Task Push(string eventName, byte[] arguments, HubMessageDelivery delivery, CancellationToken cancellationToken)
     {
-        this.Send(PeerMessageKind.Push, 0, eventName, arguments);
+        this.Send(new PeerSend(PeerMessageKind.Push, 0, eventName, arguments) { Number = this.NumberOf(eventName), Delivery = delivery });
         return Task.CompletedTask;
     }
+
+
+    int NumberOf(string name) => Volatile.Read(ref this.numbers) is { } known && known.TryGetValue(name, out var number) ? number : 0;
 
 
     public Task Disconnect(HubDisconnect disconnect, CancellationToken cancellationToken)
@@ -382,7 +397,7 @@ internal sealed class PeerHostSession(
         );
         try
         {
-            this.Send(PeerMessageKind.ClientCall, id, name, arguments);
+            this.Send(new PeerSend(PeerMessageKind.ClientCall, id, name, arguments) { Number = this.NumberOf(name) });
         }
         catch (Exception ex)
         {
@@ -577,7 +592,7 @@ internal sealed class PeerHostSession(
     {
         try
         {
-            this.Send(PeerProtocol.Encode(PeerMessageKind.Pong, id, null, []));
+            this.Send(new PeerSend(PeerMessageKind.Pong, id, null, HubClock.Now()));
         }
         catch (Exception ex)
         {
@@ -592,10 +607,7 @@ internal sealed class PeerHostSession(
         var window = resumeToken != null && hub != null ? (int)Math.Ceiling(hub.Endpoint.ResumeWindow.TotalSeconds) : 0;
         try
         {
-            this.Send(PeerProtocol.Encode(
-                PeerMessageKind.HandshakeReply,
-                id,
-                null,
+            var reply = JsonSerializer.SerializeToUtf8Bytes(
                 new PeerHandshakeReply(
                     rejection == null,
                     rejection,
@@ -608,10 +620,15 @@ internal sealed class PeerHostSession(
                 )
                 {
                     Ping = rejection == null ? true : null,
-                    Serializer = rejection == null ? hub?.Endpoint.GetSerializer(this.ConnectionId) : null
+                    Serializer = rejection == null ? hub?.Endpoint.GetSerializer(this.ConnectionId) : null,
+                    Names = rejection == null && hub?.Endpoint.Names is { Count: > 0 } names ? names : null
                 },
                 PeerJsonContext.Default.PeerHandshakeReply
-            ));
+            );
+            this.Send(new PeerSend(PeerMessageKind.HandshakeReply, id, null, reply));
+            // the reply is ahead of anything sent from here on, so the client knows the numbers by then
+            if (rejection == null)
+                Volatile.Write(ref this.numbers, hub?.Endpoint.Numbers);
         }
         catch (Exception ex)
         {
@@ -631,7 +648,7 @@ internal sealed class PeerHostSession(
         try
         {
             result = await endpoint.Invoke(this.ConnectionId, message.Name!, message.Payload, cts.Token).ConfigureAwait(false);
-            this.Send(PeerMessageKind.Completion, message.Id, null, result.Result ?? []);
+            this.Send(PeerMessageKind.Completion, message.Id, null, result.Result ?? ReadOnlyMemory<byte>.Empty);
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
@@ -653,6 +670,39 @@ internal sealed class PeerHostSession(
     }
 
 
+    /// <summary>
+    /// A one-way call: the caller isn't waiting, so a failure is only logged (by the hub, once)
+    /// </summary>
+    async Task OneWay(PeerMessage message)
+    {
+        if (this.Binding is not { } hub)
+            return;
+
+        var method = message.Name ?? String.Empty;
+        if (hub.Endpoint.GetMethodKind(method) != HubMethodKind.Invoke)
+        {
+            this.Logger?.LogWarning("{Hub} has no method '{Method}' that {Peer} can call one-way", hub.Name, method, connection.RemoteName);
+            return;
+        }
+
+        HubInvocationResult? result = null;
+        try
+        {
+            result = await hub.Endpoint.Send(this.ConnectionId, method, message.Payload, this.lifetime.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (this.lifetime.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            this.Logger?.LogWarning(ex, "{Hub} one-way call {Method} failed", hub.Name, method);
+        }
+
+        if (result?.AbortRequested == true)
+            await hub.Endpoint.Disconnect(this.ConnectionId, new HubDisconnect(HubDisconnectReason.ServerDisconnect, result.AbortReason)).ConfigureAwait(false);
+    }
+
+
     async Task Stream(PeerMessage message)
     {
         if (this.Check(message, HubMethodKind.Stream) is not { } endpoint)
@@ -671,7 +721,7 @@ internal sealed class PeerHostSession(
                 this.Send(PeerMessageKind.StreamItem, message.Id, null, item);
             }
 
-            this.Send(PeerMessageKind.StreamEnd, message.Id, null, []);
+            this.Send(PeerMessageKind.StreamEnd, message.Id, null, default);
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
@@ -704,7 +754,7 @@ internal sealed class PeerHostSession(
             var rename = message.Read(PeerJsonContext.Default.PeerRename);
             var refusal = await hub.Endpoint.Rename(this.ConnectionId, rename.Name, this.lifetime.Token).ConfigureAwait(false);
             if (refusal == null)
-                this.Send(PeerMessageKind.Completion, message.Id, null, []);
+                this.Send(PeerMessageKind.Completion, message.Id, null, default);
             else
                 this.SendError(message.Id, HubRemoteException.RenameRefused, refusal);
         }
@@ -924,7 +974,7 @@ internal sealed class PeerHostSession(
             return;
         }
 
-        var channel = new PeerMediaChannel((kind, packet) => this.Send(kind, 0, null, packet.Span), this.ConnectionId, max);
+        var channel = new PeerMediaChannel((kind, packet) => this.Send(kind, 0, null, packet.ToArray()), this.ConnectionId, max);
         Interlocked.Exchange(ref this.media, channel)?.Closed();
         if (!hub.Endpoint.MediaChannelOpened(this.ConnectionId, channel))
         {
@@ -933,22 +983,63 @@ internal sealed class PeerHostSession(
             this.SendError(message.Id, nameof(HubException), "Not connected");
             return;
         }
-        this.Send(PeerMessageKind.MediaOpened, message.Id, null, []);
+        this.Send(PeerMessageKind.MediaOpened, message.Id, null, default);
     }
 
 
     // ---- sending ----
 
-    void Send(PeerMessageKind kind, uint id, string? name, ReadOnlySpan<byte> payload)
-        => this.Send(PeerProtocol.Encode(kind, id, name, payload));
+    void Send(PeerMessageKind kind, uint id, string? name, ReadOnlyMemory<byte> payload)
+        => this.Send(new PeerSend(kind, id, name, payload));
 
 
     void Send(byte[] message)
     {
-        // one message at a time, so a session's messages leave in the order they were made
-        lock (this.sendLock)
-            connection.Send(message);
+        try
+        {
+            // one message at a time, so a session's messages leave in the order they were made
+            lock (this.sendLock)
+                connection.Send(message);
+        }
+        catch (PeerQueueFullException ex)
+        {
+            this.FellBehind(ex);
+            throw;
+        }
         HubDiagnostics.Moved(message.Length, false, this.Binding?.Name, transport.HubTransport);
+    }
+
+
+    void Send(in PeerSend message)
+    {
+        try
+        {
+            lock (this.sendLock)
+                connection.Send(message);
+        }
+        catch (PeerQueueFullException ex)
+        {
+            this.FellBehind(ex);
+            throw;
+        }
+        if (HubDiagnostics.MeasuresBytes)
+            HubDiagnostics.Moved(message.Size, false, this.Binding?.Name, transport.HubTransport);
+    }
+
+
+    /// <summary>
+    /// Too much is waiting for this client: a gap in what it is sent would be worse than an end, so it is told why and let go
+    /// </summary>
+    void FellBehind(PeerQueueFullException ex)
+    {
+        if (Interlocked.Exchange(ref this.behind, 1) == 1)
+            return;
+
+        this.Logger?.LogWarning("{Peer} is too far behind - disconnecting it: {Reason}", connection.RemoteName, ex.Message);
+        connection.Abandon();
+        var disconnect = new HubDisconnect(HubDisconnectReason.TooSlow, "The connection was too slow to keep up with what the host sent");
+        // not here: this runs under the hub's send lock
+        _ = Task.Run(() => this.Binding is { } hub ? hub.Endpoint.Disconnect(this.ConnectionId, disconnect) : this.Disconnect(disconnect, CancellationToken.None));
     }
 
 

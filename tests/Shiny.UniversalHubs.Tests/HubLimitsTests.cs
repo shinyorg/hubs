@@ -411,19 +411,4 @@ public class HubLimitsTests : IAsyncLifetime
         var result = await socket.ReceiveAsync(new byte[64], timeout.Token);
         Assert.Equal(WebSocketMessageType.Close, result.MessageType);
     }
-
-
-    sealed class LogSink : ILoggerProvider, ILogger
-    {
-        public ConcurrentQueue<(string Message, Exception? Error)> Entries { get; } = new();
-        public ILogger CreateLogger(string categoryName) => this;
-        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
-        public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Warning;
-        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
-        {
-            if (this.IsEnabled(logLevel))
-                this.Entries.Enqueue((formatter(state, exception), exception));
-        }
-        public void Dispose() { }
-    }
 }

@@ -22,6 +22,7 @@ public static class HubDiagnostics
     static readonly Histogram<double> CallDuration = Meter.CreateHistogram<double>("shiny.hubs.call.duration", "s", "How long hub calls and streams ran on the host");
     static readonly Counter<long> CallsRefused = Meter.CreateCounter<long>("shiny.hubs.call.refused", "{call}", "Calls refused because the client had too many running");
     static readonly Counter<long> Pushes = Meter.CreateCounter<long>("shiny.hubs.push.sent", "{push}", "Pushes, one for each client they went to");
+    static readonly Counter<long> Replacements = Meter.CreateCounter<long>("shiny.hubs.message.replaced", "{message}", "Unsent state messages a newer one took the place of");
     static readonly Counter<long> Bytes = Meter.CreateCounter<long>("shiny.hubs.io", "By", "Hub messages in and out of this device's hosts");
     static readonly Histogram<double> RoundTrip = Meter.CreateHistogram<double>("shiny.hubs.client.round_trip", "s", "A client's pings to its host");
 
@@ -100,6 +101,9 @@ public static class HubDiagnostics
     }
 
 
+    internal static bool MeasuresBytes => Bytes.Enabled;
+
+
     internal static void Moved(int bytes, bool received, string? hub, IHubTransport transport)
     {
         if (Bytes.Enabled)
@@ -107,6 +111,7 @@ public static class HubDiagnostics
     }
 
 
+    internal static void Replaced() => Replacements.Add(1);
     internal static void RoundTripped(TimeSpan elapsed) => RoundTrip.Record(elapsed.TotalSeconds);
 }
 

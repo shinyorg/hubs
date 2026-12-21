@@ -21,6 +21,14 @@ public interface IHubConnectionTransport
     /// </summary>
     Task<ReadOnlyMemory<byte>> Invoke(string method, byte[] arguments, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// A one-way call: sends it and returns, with no word of how it went. Throws when it can't be sent, except a
+    /// <see cref="HubDelivery.Latest"/> one, which is dropped - a newer one follows. Without this it is an ordinary call
+    /// whose reply is ignored.
+    /// </summary>
+    void Send(string method, byte[] arguments, HubMessageDelivery delivery)
+        => _ = this.Invoke(method, arguments, CancellationToken.None).ContinueWith(x => _ = x.Exception, TaskContinuationOptions.OnlyOnFaulted);
+
     IAsyncEnumerable<ReadOnlyMemory<byte>> Stream(string method, byte[] arguments, CancellationToken cancellationToken);
 
     /// <summary>
@@ -62,9 +70,10 @@ public interface IHubConnectionTransport
 
     /// <summary>
     /// One round trip to the host and back, answered by the host's core with no hub code. It travels with everything else
-    /// on the link, so it includes queueing behind pushes and calls - the latency an app sees.
+    /// on the link, ahead of what is waiting to be sent. Returns the host's running clock when it answered (its zero means
+    /// nothing here), or null when the host doesn't say.
     /// </summary>
-    Task Ping(CancellationToken cancellationToken)
+    Task<TimeSpan?> Ping(CancellationToken cancellationToken)
         => throw new NotSupportedException("This transport can't measure latency");
 
     /// <summary>

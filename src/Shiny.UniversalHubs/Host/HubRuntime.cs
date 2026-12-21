@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Collections.Frozen;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -55,6 +56,7 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
         this.Serializer = serializer;
         this.serializers = serializers ?? new HubSerializers([serializer]);
         this.logger = logger;
+        this.Numbers = dispatcher.Names.Select((x, i) => (Name: x, Number: i + 1)).ToFrozenDictionary(x => x.Name, x => x.Number, StringComparer.Ordinal);
         HubDiagnostics.Track(this);
     }
 
@@ -262,21 +264,107 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
     }
 
 
-    public async Task Push(string eventName, HubArgumentWriter arguments, IEnumerable<HostPeer> recipients, CancellationToken cancellationToken)
+    public Task Push(string eventName, HubArgumentWriter arguments, HubMessageDelivery delivery, IEnumerable<HostPeer> recipients, CancellationToken cancellationToken)
     {
-        // encoded here, before anything waits, so a value changed after the push doesn't change it - and once for each format
-        // the recipients use, normally one. Immutable, so every recipient (and every held buffer) can share it.
-        var sends = recipients
-            .Where(x => x.Client != null)
-            .Distinct()
-            .GroupBy(x => x.Serializer ?? this.Serializer)
-            .SelectMany(format =>
+        // Encoded here, before anything waits, so a value changed after the push doesn't change it - and once for each format
+        // the recipients use, normally one. Immutable, so every recipient (and every held buffer) can share it. A game pushes
+        // many times a second to everyone, so there is nothing here that allocates for each client.
+        QueuedSend? item = null;
+        IHubSerializer? format = null;
+        Dictionary<IHubSerializer, QueuedSend>? others = null;
+        List<Task>? waiting = null;
+        foreach (var peer in recipients)
+        {
+            if (peer.Client != null && !(delivery.IsReplaceable && peer.IsHeld))
             {
-                var item = new QueuedSend(FrameKind.Push, eventName, arguments.ToArray(format.Key));
-                return format.Select(peer => (Peer: peer, Item: item));
-            })
-            .ToList();
-        await Task.WhenAll(sends.Select(x => this.Deliver(x.Peer, x.Item, cancellationToken))).ConfigureAwait(false);
+                var wanted = peer.Serializer ?? this.Serializer;
+                if (!ReferenceEquals(wanted, format))
+                {
+                    others ??= new(ReferenceEqualityComparer.Instance);
+                    if (!others.TryGetValue(wanted, out item))
+                    {
+                        item = new QueuedSend(FrameKind.Push, eventName, arguments.ToArray(wanted), delivery);
+                        others.Add(wanted, item);
+                    }
+                    format = wanted;
+                }
+
+                var sending = delivery.IsReplaceable ? this.DeliverState(peer, item!, cancellationToken) : this.Deliver(peer, item!, cancellationToken);
+                if (!sending.IsCompletedSuccessfully)
+                    (waiting ??= new()).Add(sending);
+            }
+        }
+        return waiting == null ? Task.CompletedTask : Task.WhenAll(waiting);
+    }
+
+
+    /// <summary>
+    /// Sends a push that a newer one may replace. While the client's earlier sends are still going out (a radio that takes its
+    /// time), only the newest of each state waits for its turn. One that can't be sent is gone: a newer one follows.
+    /// </summary>
+    Task DeliverState(HostPeer peer, QueuedSend item, CancellationToken cancellationToken)
+    {
+        if (peer.ReplaceWaiting(item))
+        {
+            HubDiagnostics.Replaced();
+            return Task.CompletedTask;
+        }
+
+        if (!peer.SendLock.Wait(0, CancellationToken.None))
+            return peer.StartWaiting(item) ? this.DeliverStateLater(peer, item, cancellationToken) : Task.CompletedTask;
+
+        Task sending;
+        try
+        {
+            sending = this.DeliverLocked(peer, item, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            peer.SendLock.Release();
+            this.logger?.LogDebug(ex, "Failed to send {Event} to {Client}", item.Name, peer.Client);
+            return Task.CompletedTask;
+        }
+        if (!sending.IsCompletedSuccessfully)
+            return this.FinishState(peer, item, sending);
+
+        peer.SendLock.Release();
+        return Task.CompletedTask;
+    }
+
+
+    async Task DeliverStateLater(HostPeer peer, QueuedSend item, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await peer.SendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            peer.TakeWaiting(item);
+            throw;
+        }
+
+        // whatever is newest by now
+        var newest = peer.TakeWaiting(item);
+        await this.FinishState(peer, newest, peer.IsHeld ? Task.CompletedTask : null, cancellationToken).ConfigureAwait(false);
+    }
+
+
+    // under the peer's send lock, which it lets go
+    async Task FinishState(HostPeer peer, QueuedSend item, Task? sending, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await (sending ?? this.DeliverLocked(peer, item, cancellationToken)).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            this.logger?.LogDebug(ex, "Failed to send {Event} to {Client}", item.Name, peer.Client);
+        }
+        finally
+        {
+            peer.SendLock.Release();
+        }
     }
 
 
@@ -397,7 +485,7 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
 
         return item.Kind == FrameKind.HostRenamed
             ? peer.Channel.HostRenamed(ProtocolSerializer.ReadRename(item.Payload).Name, cancellationToken)
-            : peer.Channel.Push(item.Name ?? String.Empty, item.Payload, cancellationToken);
+            : peer.Channel.Push(item.Name ?? String.Empty, item.Payload, item.Delivery, cancellationToken);
     }
 
 
@@ -848,6 +936,8 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
 
 
     public HubMethodKind GetMethodKind(string method) => this.dispatcher.GetMethodKind(method);
+    public IReadOnlyList<string> Names => this.dispatcher.Names;
+    public IReadOnlyDictionary<string, int> Numbers { get; }
 
 
     public Task<string?> Connect(string connectionId, HandshakeInfo info, IHubPeerChannel channel, CancellationToken cancellationToken)
@@ -884,7 +974,13 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
     /// transport that runs calls in the background: take it first, in arrival order.
     /// </summary>
     public CallSlot? QueueCall(string connectionId, HubMethodKind kind)
-        => !this.peers.TryGetValue(connectionId, out var peer) ? null : kind == HubMethodKind.Stream ? peer.Streams.Queue() : peer.Calls.Queue();
+    {
+        if (!this.peers.TryGetValue(connectionId, out var peer))
+            return null;
+
+        var gate = kind == HubMethodKind.Stream ? peer.Streams : peer.Calls;
+        return peer.Rate.TryTake() ? gate.Queue() : gate.Refuse($"Too many calls - {this.registration.Options.MaxMessagesPerSecond} a second is the limit for each client");
+    }
 
 
     // takes its place before anything asynchronous, so calls made one after the other keep their order
@@ -897,7 +993,22 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
         using var turn = slot;
         var (peer, client) = this.GetExternal(connectionId);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(this.lifetime.Token, peer.Aborted, cancellationToken);
-        await this.WaitForTurn(slot, peer, method, cts.Token).ConfigureAwait(false);
+        return await this.Run(peer, client, method, arguments, slot, cts.Token).ConfigureAwait(false);
+    }
+
+
+    public async Task<HubInvocationResult> Send(string connectionId, string method, ReadOnlyMemory<byte> arguments, CancellationToken cancellationToken)
+    {
+        using var slot = this.QueueCall(connectionId, HubMethodKind.Invoke);
+        var (peer, client) = this.GetExternal(connectionId);
+        // nobody can cancel it, so it runs until it is done or its client is gone - which spares a token source for each one
+        return await this.Run(peer, client, method, arguments, slot, peer.Aborted).ConfigureAwait(false);
+    }
+
+
+    async Task<HubInvocationResult> Run(HostPeer peer, HubConnectedClient client, string method, ReadOnlyMemory<byte> arguments, CallSlot? slot, CancellationToken cancellationToken)
+    {
+        await this.WaitForTurn(slot, peer, method, cancellationToken).ConfigureAwait(false);
 
         string? abortReason = null;
         var abortRequested = false;
@@ -914,7 +1025,7 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
             });
             var serializer = peer.Serializer ?? this.Serializer;
             var result = await this.dispatcher
-                .Invoke(hub, method, new HubArgumentReader(serializer, arguments), serializer, cts.Token)
+                .Invoke(hub, method, new HubArgumentReader(serializer, arguments), serializer, cancellationToken)
                 .ConfigureAwait(false);
 
             return new HubInvocationResult(result, abortRequested, abortReason);
@@ -922,7 +1033,7 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
         catch (Exception ex)
         {
             error = ex;
-            if (ex is OperationCanceledException && cts.IsCancellationRequested)
+            if (ex is OperationCanceledException && cancellationToken.IsCancellationRequested)
                 throw;
 
             var relayed = this.Relayable(ex, method);
@@ -1158,7 +1269,7 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
 /// <summary>
 /// A push or host rename on its way to a client - kept while the client is held for resume
 /// </summary>
-internal sealed record QueuedSend(FrameKind Kind, string? Name, byte[] Payload);
+internal sealed record QueuedSend(FrameKind Kind, string? Name, byte[] Payload, HubMessageDelivery Delivery = default);
 
 
 internal enum HoldBuffer
@@ -1186,8 +1297,12 @@ internal sealed class HostPeer(string id, HubOptions options)
 
     public CallGate Streams { get; } = new(options.MaxConcurrentStreams, options.MaxWaitingCalls);
 
+    public RateLimit Rate { get; } = new(options.MaxMessagesPerSecond);
+
     readonly CancellationTokenSource aborted = new();
     readonly object holdGate = new();
+    // the newest of each state waiting for the send lock, by event and key
+    readonly Dictionary<(string? Name, object? Key), QueuedSend> waiting = new();
     List<QueuedSend>? held;
     HubDisconnect? holdReason;
     HoldState state = HoldState.Attached;
@@ -1242,6 +1357,48 @@ internal sealed class HostPeer(string id, HubOptions options)
     /// More was pushed while held than the buffer keeps
     /// </summary>
     public bool Overflowed { get; private set; }
+
+
+    /// <summary>
+    /// Takes the place of an older one still waiting for its turn - false when none is
+    /// </summary>
+    public bool ReplaceWaiting(QueuedSend item)
+    {
+        lock (this.waiting)
+        {
+            var key = (item.Name, item.Delivery.Key);
+            if (!this.waiting.ContainsKey(key))
+                return false;
+
+            this.waiting[key] = item;
+            return true;
+        }
+    }
+
+
+    /// <summary>
+    /// Waits for its turn - false when another got there first, and this one replaced it
+    /// </summary>
+    public bool StartWaiting(QueuedSend item)
+    {
+        lock (this.waiting)
+        {
+            var key = (item.Name, item.Delivery.Key);
+            var isFirst = !this.waiting.ContainsKey(key);
+            this.waiting[key] = item;
+            return isFirst;
+        }
+    }
+
+
+    /// <summary>
+    /// Its turn came - returns the newest value of the state <paramref name="item"/> belongs to
+    /// </summary>
+    public QueuedSend TakeWaiting(QueuedSend item)
+    {
+        lock (this.waiting)
+            return this.waiting.Remove((item.Name, item.Delivery.Key), out var newest) ? newest : item;
+    }
 
 
     /// <summary>

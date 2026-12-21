@@ -30,6 +30,8 @@ public static class ScenarioCatalog
         new("Calls.Echo", Short, Echo),
         new("Calls.Errors", Short, Errors),
         new("Calls.PushesInOrder", Short, PushesInOrder),
+        new("Calls.OneWay", Short, OneWay),
+        new("Calls.LatestState", Short, LatestState),
         new("Calls.Stream", Short, Stream),
         new("Calls.StreamCancel", Short, StreamCancel),
         new("Calls.Rename", Short, Rename),
@@ -497,6 +499,61 @@ public static class ScenarioCatalog
         finally
         {
             c.Client.Disconnected -= OnDisconnected;
+        }
+    }
+
+
+    static async Task OneWay(ScenarioContext c)
+    {
+        await c.Connected();
+        var before = (await c.Hub.Notes()).Length;
+        for (var i = 0; i < 5; i++)
+            c.Hub.Note(i);
+
+        // a call made after them runs after they started - over a transport that answers them all the same, once they ran
+        int[] notes = [];
+        for (var i = 0; i < 100 && notes.Length < 5; i++)
+        {
+            notes = (await c.Hub.Notes())[before..];
+            if (notes.Length < 5)
+                await Task.Delay(50);
+        }
+        Check(notes.Order().SequenceEqual([0, 1, 2, 3, 4]), $"the host was told {String.Join(", ", notes)}");
+    }
+
+
+    static async Task LatestState(ScenarioContext c)
+    {
+        await c.Connected();
+        const int Count = 100;
+        var gate = new object();
+        var seen = new Dictionary<string, List<int>> { ["a"] = [], ["b"] = [] };
+        void OnPosition(string thing, int value)
+        {
+            lock (gate)
+                seen[thing].Add(value);
+        }
+
+        bool Settled()
+        {
+            lock (gate)
+                return seen["a"].LastOrDefault() == Count && seen["b"].LastOrDefault() == -Count;
+        }
+
+        c.Hub.Position += OnPosition;
+        try
+        {
+            await c.Hub.PushPositions(Count);
+            await c.WaitFor(Settled, Short, "the newest position of both things");
+            lock (gate)
+            {
+                Check(seen["a"].SequenceEqual(seen["a"].Order()), "an older position came after a newer one");
+                c.Write($"{seen["a"].Count} of {Count} positions were sent for each");
+            }
+        }
+        finally
+        {
+            c.Hub.Position -= OnPosition;
         }
     }
 

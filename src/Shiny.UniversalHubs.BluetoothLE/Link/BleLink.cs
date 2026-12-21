@@ -34,7 +34,7 @@ internal static class BleLinkProtocol
     /// <summary>
     /// The version of the link's framing, sent in every Open and in the GATT link record
     /// </summary>
-    public const byte Version = 1;
+    public const byte Version = 2;
 
     /// <summary>
     /// The readable characteristic in each hub service holding the link record: [version][PSM, u16 LE][secure]

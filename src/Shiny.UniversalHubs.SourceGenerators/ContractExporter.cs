@@ -118,7 +118,7 @@ sealed class ContractExporter
         if (method.ReturnType is INamedTypeSymbol { IsGenericType: true } generic)
             this.Serializable(generic.TypeArguments[0]);
 
-        return $"{this.TypeName(method.ReturnType)} {Escape(method.Name)}({string.Join(", ", method.Parameters.Select(this.RenderParameter))});";
+        return $"{Delivery(method)}{this.TypeName(method.ReturnType)} {Escape(method.Name)}({string.Join(", ", method.Parameters.Select(this.RenderParameter))});";
     }
 
 
@@ -129,7 +129,22 @@ sealed class ContractExporter
             foreach (var argument in named.TypeArguments)
                 this.Serializable(argument);
         }
-        return $"event {this.TypeName(ev.Type)} {Escape(ev.Name)};";
+        return $"{Delivery(ev)}event {this.TypeName(ev.Type)} {Escape(ev.Name)};";
+    }
+
+
+    /// <summary>
+    /// [HubDelivery], which the client's copy needs too: it decides how its one-way calls are sent
+    /// </summary>
+    static string Delivery(ISymbol member)
+    {
+        var attribute = member.GetAttributes().FirstOrDefault(x => x.AttributeClass?.ToDisplayString() == ModelBuilder.DeliveryAttributeName);
+        if (attribute == null)
+            return "";
+
+        var arguments = attribute.ConstructorArguments.Select(a => a.ToCSharpString())
+            .Concat(attribute.NamedArguments.Select(a => $"{a.Key} = {a.Value.ToCSharpString()}"));
+        return $"[{attribute.AttributeClass!.ToDisplayString(Fq)}({string.Join(", ", arguments)})] ";
     }
 
 

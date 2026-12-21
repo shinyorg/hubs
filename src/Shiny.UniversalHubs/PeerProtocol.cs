@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -10,13 +9,15 @@ namespace Shiny.UniversalHubs;
 /// The hub session shared by HTTP (one WebSocket per hub connection), Multipeer and Nearby (one radio session or channel
 /// per hub connection), carrying reliable, ordered messages:
 /// <code>
-/// [0]     protocol version
-/// [1]     kind
-/// [2..5]  message id (little endian) - correlates replies, stream items and cancels with their call
-/// [6]     name length
-/// [7..]   name (UTF-8): the hub's name (handshake, resume), method or event
-/// [...]   payload: hub arguments and results exactly as IHubSerializer wrote them, or a control record as JSON
+/// [1]       protocol version
+/// [1]       kind
+/// [varint]  message id - correlates replies, stream items and cancels with their call, 0 when there is none
+/// [varint]  0 no name; even: twice the length of the name that follows; odd: the name's number * 2 + 1
+/// [...]     name (UTF-8): the hub's name (handshake, resume), method or event
+/// [...]     payload: hub arguments and results exactly as IHubSerializer wrote them, or a control record as JSON
 /// </code>
+/// The host numbers its hub's methods and events in the handshake reply (<see cref="PeerHandshakeReply.Names"/>), from 1.
+/// Names are what a contract is matched by: a name without a number is sent as text.
 /// Values are never re-framed, so any IHubSerializer works. Files travel as the link's own file transfers (radio resources,
 /// or chunks on the WebSocket), named <see cref="FileResourcePrefix"/> + the request's message id.
 /// </summary>
@@ -26,55 +27,107 @@ public static class PeerProtocol
     /// Bumped on a breaking change to anything here. The host refuses a handshake from another version, and each radio
     /// advertises it so clients skip hosts they can't talk to.
     /// </summary>
-    public const int Version = 2;
+    public const int Version = 3;
 
     /// <summary>
     /// File transfers are named with the file request's message id
     /// </summary>
     public const string FileResourcePrefix = "hubfile-";
 
-    const int HeaderSize = 7;
+    // the smallest message: version, kind, id 0, no name
+    const int MinSize = 4;
 
 
     internal static byte[] Encode(PeerMessageKind kind, uint id, string? name, ReadOnlySpan<byte> payload)
     {
-        var nameBytes = name == null ? [] : Encoding.UTF8.GetBytes(name);
-        if (nameBytes.Length > byte.MaxValue)
-            throw new ArgumentException($"'{name}' is longer than {byte.MaxValue} UTF-8 bytes", nameof(name));
-
-        var message = new byte[HeaderSize + nameBytes.Length + payload.Length];
-        message[0] = Version;
-        message[1] = (byte)kind;
-        BinaryPrimitives.WriteUInt32LittleEndian(message.AsSpan(2), id);
-        message[6] = (byte)nameBytes.Length;
-        nameBytes.CopyTo(message, HeaderSize);
-        payload.CopyTo(message.AsSpan(HeaderSize + nameBytes.Length));
+        var header = new PeerSend(kind, id, name, default);
+        var size = Measure(header);
+        var message = new byte[size + payload.Length];
+        Write(header, message);
+        payload.CopyTo(message.AsSpan(size));
         return message;
     }
+
+
+    internal static byte[] Encode(in PeerSend message)
+    {
+        var bytes = new byte[Measure(message)];
+        Write(message, bytes);
+        return bytes;
+    }
+
+
+    /// <summary>
+    /// The size of a message once written
+    /// </summary>
+    internal static int Measure(in PeerSend message)
+    {
+        var name = 0;
+        if (message.Number == 0 && message.Name != null)
+        {
+            name = Encoding.UTF8.GetByteCount(message.Name);
+            if (name > byte.MaxValue)
+                throw new ArgumentException($"'{message.Name}' is longer than {byte.MaxValue} UTF-8 bytes");
+        }
+        return 2 + VarInt.Size(message.Id) + VarInt.Size(NameTag(message.Number, name)) + name + message.Payload.Length;
+    }
+
+
+    /// <summary>
+    /// Writes a message into <paramref name="output"/>, which holds at least <see cref="Measure"/> bytes
+    /// </summary>
+    internal static void Write(in PeerSend message, Span<byte> output)
+    {
+        output[0] = Version;
+        output[1] = (byte)message.Kind;
+        var at = 2 + VarInt.Write(output[2..], message.Id);
+        var name = message.Number == 0 && message.Name != null ? Encoding.UTF8.GetByteCount(message.Name) : 0;
+        at += VarInt.Write(output[at..], NameTag(message.Number, name));
+        if (name > 0)
+            at += Encoding.UTF8.GetBytes(message.Name, output[at..]);
+        message.Payload.Span.CopyTo(output[at..]);
+    }
+
+
+    static uint NameTag(int number, int length) => number > 0 ? (uint)number * 2 + 1 : (uint)length * 2;
 
 
     internal static byte[] Encode<T>(PeerMessageKind kind, uint id, string? name, T value, JsonTypeInfo<T> type)
         => Encode(kind, id, name, JsonSerializer.SerializeToUtf8Bytes(value, type));
 
 
-    internal static PeerMessage Decode(ReadOnlyMemory<byte> message)
+    /// <param name="names">What the host numbered, from 1 - null before the handshake is done</param>
+    internal static PeerMessage Decode(ReadOnlyMemory<byte> message, IReadOnlyList<string>? names = null)
     {
         var span = message.Span;
-        if (span.Length < HeaderSize)
-            throw new HubProtocolException($"Peer-link message is too short ({span.Length} bytes)");
-        if (span[0] != Version)
+        if (span.Length > 0 && span[0] != Version)
             throw new HubProtocolException($"Unsupported peer-link protocol version {span[0]}");
+        if (span.Length < MinSize)
+            throw new HubProtocolException($"Peer-link message is too short ({span.Length} bytes)");
 
-        var nameLength = span[6];
-        if (span.Length < HeaderSize + nameLength)
-            throw new HubProtocolException("Peer-link message is shorter than its name");
+        var at = 2;
+        if (!VarInt.TryRead(span, ref at, out var id) || !VarInt.TryRead(span, ref at, out var tag))
+            throw new HubProtocolException("Peer-link message has an unreadable header");
 
-        return new PeerMessage(
-            (PeerMessageKind)span[1],
-            BinaryPrimitives.ReadUInt32LittleEndian(span[2..]),
-            nameLength == 0 ? null : Encoding.UTF8.GetString(span.Slice(HeaderSize, nameLength)),
-            message[(HeaderSize + nameLength)..]
-        );
+        string? name = null;
+        if ((tag & 1) == 1)
+        {
+            var number = tag >> 1;
+            if (names == null || number == 0 || number > names.Count)
+                throw new HubProtocolException($"Peer-link message has an unknown name ({number})");
+
+            name = names[(int)number - 1];
+        }
+        else if (tag > 0)
+        {
+            var length = tag >> 1;
+            if (length > span.Length - at)
+                throw new HubProtocolException("Peer-link message is shorter than its name");
+
+            name = Encoding.UTF8.GetString(span.Slice(at, (int)length));
+            at += (int)length;
+        }
+        return new PeerMessage((PeerMessageKind)span[1], id, name, message[at..]);
     }
 
 
@@ -105,6 +158,7 @@ public enum PeerMessageKind : byte
     Ping = 0x15,                // a latency probe, empty; answered with a Pong of the same id - only to a host whose reply says Ping
     ClientCallResult = 0x16,    // the answer to a ClientCall - id = the call's, payload = the result (empty for Task)
     ClientCallError = 0x17,     // the client's handler failed - id = the call's, payload = PeerError
+    Send = 0x18,                // a one-way call: name = method, payload = arguments - never answered, not even with an error
 
     // host -> client
     HandshakeReply = 0x02,      // payload = PeerHandshakeReply
@@ -119,7 +173,7 @@ public enum PeerMessageKind : byte
     FileReply = 0x51,           // payload = PeerFileReply - id = the request's
     FileDone = 0x52,            // payload = PeerFileDone - id = the request's
     MediaOpened = 0x61,
-    Pong = 0x24,                // the answer to a Ping, empty
+    Pong = 0x24,                // the answer to a Ping, payload = the host's clock (i64 little endian, microseconds)
 
     // both ways
     Disconnect = 0x40,          // payload = HubHangUp. Host: the hub ended the session. Client: it is leaving.
@@ -128,7 +182,7 @@ public enum PeerMessageKind : byte
 }
 
 
-internal sealed record PeerMessage(PeerMessageKind Kind, uint Id, string? Name, ReadOnlyMemory<byte> Payload);
+internal readonly record struct PeerMessage(PeerMessageKind Kind, uint Id, string? Name, ReadOnlyMemory<byte> Payload);
 
 
 /// <summary>
@@ -154,6 +208,12 @@ public sealed record PeerHandshakeReply(bool Accepted, string? Reason, string? H
     /// The format the host picked for this connection - absent from an older host, which only takes the client's first
     /// </summary>
     public string? Serializer { get; init; }
+
+    /// <summary>
+    /// The hub's methods, events and client calls, numbered from 1 in this order - either side may send a number in place of
+    /// its name from here on
+    /// </summary>
+    public IReadOnlyList<string>? Names { get; init; }
 }
 
 /// <summary>

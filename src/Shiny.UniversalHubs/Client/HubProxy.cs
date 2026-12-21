@@ -344,6 +344,20 @@ public abstract class HubProxy : IHubConnection, IDisposable
         => await this.ExternalInvoke(this.AssertCallable(), method, arguments, cancellationToken).ConfigureAwait(false);
 
 
+    /// <summary>
+    /// A one-way call. State is dropped while there is no link: the next one makes up for it.
+    /// </summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    protected void SendCore(string method, HubArgumentWriter arguments, HubMessageDelivery delivery = default)
+    {
+        if (!delivery.IsReplaceable || this.Status == HubClientStatus.Connected)
+        {
+            var conn = this.AssertCallable();
+            conn.External!.Send(method, this.Encode(conn, arguments), delivery);
+        }
+    }
+
+
     [EditorBrowsable(EditorBrowsableState.Never)]
     protected IAsyncEnumerable<T> StreamCore<T>(string method, HubArgumentWriter arguments, CancellationToken cancellationToken)
     {
