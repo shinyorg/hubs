@@ -1,13 +1,13 @@
 <Project>
     <PropertyGroup>
         <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
-        <HttpServerVersion>3.2.0</HttpServerVersion>
-        <ShinyVersion>7.2.2</ShinyVersion>
+        <HttpServerVersion>3.3.0</HttpServerVersion>
+        <ShinyVersion>7.3.2</ShinyVersion>
         <!-- pinned rather than taken from the installed MAUI workload, so the AppKit backend (Microsoft.Maui.Platforms.MacOS) matches it -->
         <MauiVersion>11.0.10</MauiVersion>
-        <MauiLabsVersion>0.1.0-preview.16.26575.3</MauiLabsVersion>
-        <MsftExtensionVersion>11.0.0</MsftExtensionVersion>
-        <ActorsVersion>1.0.0-beta.12</ActorsVersion>
+        <MauiLabsVersion>0.1.0-preview.18.26618.3</MauiLabsVersion>
+        <MsftExtensionVersion>11.0.1</MsftExtensionVersion>
+        <ActorsVersion>1.0.1</ActorsVersion>
     </PropertyGroup>
     <ItemGroup>
         <PackageVersion Include="Shiny.Net.HttpServer" Version="$(HttpServerVersion)"/>
@@ -16,22 +16,24 @@
         <PackageVersion Include="Shiny.Core" Version="$(ShinyVersion)"/>
         <PackageVersion Include="Shiny.BluetoothLE" Version="$(ShinyVersion)"/>
         <PackageVersion Include="Shiny.BluetoothLE.Hosting" Version="$(ShinyVersion)"/>
-        <PackageVersion Include="Xamarin.GooglePlayServices.Nearby" Version="119.5.0"/>
+        <PackageVersion Include="Xamarin.GooglePlayServices.Nearby" Version="119.5.0.1"/>
         <PackageVersion Include="Xamarin.AndroidX.Fragment.Ktx" Version="1.9.1"/>
         <PackageVersion Include="Shiny.Hosting.Maui" Version="$(ShinyVersion)"/>
         <PackageVersion Include="Shiny.Maui.Shell" Version="8.0.1"/>
-        <PackageVersion Include="Shiny.Maui.Controls" Version="3.0.1"/>
+        <PackageVersion Include="Shiny.Maui.Controls" Version="3.1.8"/>
         <!-- the sample's calls: IAudioDuplex (Shiny.Audio) and VideoEncoder / RemoteVideoView (camera) -->
-        <PackageVersion Include="Shiny.Maui.Controls.Camera" Version="3.0.1"/>
-        <PackageVersion Include="Shiny.Audio" Version="3.0.0"/>
+        <PackageVersion Include="Shiny.Maui.Controls.Camera" Version="3.1.8"/>
+        <PackageVersion Include="Shiny.Audio" Version="4.1.0"/>
         <PackageVersion Include="Shiny.Actors" Version="$(ActorsVersion)"/>
         <PackageVersion Include="Shiny.Notifications" Version="$(ShinyVersion)"/>
         <PackageVersion Include="Shiny.Net.HttpServer.Ssh" Version="$(HttpServerVersion)"/>
     </ItemGroup>
     <ItemGroup>
         <!-- the core: the argument codec, and the source generator -->
-        <PackageVersion Include="Shiny.Extensions.Serialization" Version="6.0.2"/>
+        <PackageVersion Include="Shiny.Extensions.Serialization" Version="6.0.3"/>
         <PackageVersion Include="System.Reactive" Version="7.0.0"/>
+        <!-- Roslyn stays low on purpose: the generator ships in the package, and the compiler it was built against is the
+             oldest one that can load it -->
         <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="4.14.0"/>
         <PackageVersion Include="Microsoft.CodeAnalysis.Analyzers" Version="3.11.0"/>
         <PackageVersion Include="Microsoft.Maui.Platforms.MacOS" Version="$(MauiLabsVersion)"/>
@@ -47,8 +49,8 @@
         <PackageVersion Include="Microsoft.Maui.Controls" Version="$(MauiVersion)"/>
         <!-- the browser check (tests/Shiny.UniversalHubs.Browser) -->
         <PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly" Version="$(MsftExtensionVersion)"/>
-        <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.12.0"/>
-        <PackageVersion Include="xunit.v3" Version="4.0.3"/>
-        <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.1"/>
+        <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.13.0"/>
+        <PackageVersion Include="xunit.v3" Version="4.0.4"/>
+        <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.2"/>
     </ItemGroup>
 </Project>
