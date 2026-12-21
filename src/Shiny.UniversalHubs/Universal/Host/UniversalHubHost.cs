@@ -97,11 +97,13 @@ public interface IUniversalHubHost
     /// <summary>
     /// A file finished moving, over any transport
     /// </summary>
+    [Obsolete("Take or return a HubFile in a hub method, and await its Completion instead. Goes in the next major version.")]
     event EventHandler<HubFileTransferredEventArgs>? FileTransferred;
 
     /// <summary>
     /// Progress of a file moving over L2CAP
     /// </summary>
+    [Obsolete("Take or return a HubFile in a hub method, and use its Progress instead. Goes in the next major version.")]
     event EventHandler<HubFileProgressEventArgs>? FileTransferProgress;
 }
 

@@ -12,7 +12,8 @@ namespace Sample.Hub;
 public interface IGameHub
 {
     // client -> host
-    Task<JoinResult> Join(string playerName, string? avatarFile);
+    Task<JoinResult> Join(string playerName, HubFile? avatar);
+    Task<HubFile?> GetAvatar(string file);
     Task<MoveResult> MakeMove(int cell);
     Task Rematch();
     Task SendEmote(string emoji);

@@ -30,6 +30,9 @@ public sealed class HubArgumentWriter(IHubSerializer serializer)
     public HubArgumentWriter WriteSerialized(ReadOnlySpan<byte> value) => this.Add(new SerializedArgument(value.ToArray()));
 
 
+    HubFile? file;
+
+
     /// <summary>
     /// Adds a file: its handle travels here, its bytes beside the call
     /// </summary>
@@ -37,6 +40,7 @@ public sealed class HubArgumentWriter(IHubSerializer serializer)
     {
         this.HasLanes = true;
         this.IsDurable |= file?.CanResume == true;
+        this.file = file ?? this.file;
         return this.Add(new LaneArgument((lanes, _) => file?.Send(lanes)));
     }
 
@@ -103,6 +107,15 @@ public sealed class HubArgumentWriter(IHubSerializer serializer)
             throw;
         }
     }
+
+
+    /// <summary>
+    /// The call was answered: a file the other side has all of says so - its last progress, its
+    /// <see cref="HubFile.Completion"/> - before the caller goes on
+    /// </summary>
+    internal ValueTask FileSettled() => this.file is { } sent && this.Lanes.Any(x => x.Kind == HubLaneKind.File && x.IsOver)
+        ? sent.Settled()
+        : default;
 
 
     /// <summary>

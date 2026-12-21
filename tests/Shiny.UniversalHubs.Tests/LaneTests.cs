@@ -478,6 +478,38 @@ public class LaneTests : IAsyncLifetime
     }
 
 
+    // found by the scenarios on a busy machine: the answer could be ahead of the file's own last report
+    [Fact]
+    public async Task AnAnsweredCallsFileIsDone()
+    {
+        var (_, client) = await this.Start();
+        for (var i = 0; i < 50; i++)
+        {
+            double? last = null;
+            var file = HubFile.FromStream(new MemoryStream(Content(100_000)), "x");
+            file.Progress += (_, x) => last = x.Fraction;
+            await client.Hub.Upload(file, "f");
+            Assert.Equal(1.0, last);
+            Assert.True(file.Completion.IsCompletedSuccessfully);
+        }
+    }
+
+
+    // the host answers after a few bytes, while the source has nothing more to give yet
+    [Fact]
+    public async Task ASourceWithNothingYetDoesntHoldTheAnswer()
+    {
+        var (_, client) = await this.Start();
+        var pipe = new System.IO.Pipelines.Pipe();
+        await pipe.Writer.WriteAsync(new byte[1000], Token);
+        var file = HubFile.FromStream(pipe.Reader.AsStream(), "endless");
+        var timer = Stopwatch.StartNew();
+        Assert.Equal(new string('0', 200), await client.Hub.ReadSome(file, 100));
+        Assert.True(timer.Elapsed < TimeSpan.FromMilliseconds(800), $"took {timer.Elapsed}");
+        await Assert.ThrowsAsync<HubException>(() => file.Completion.WaitAsync(TimeSpan.FromSeconds(5), Token));
+    }
+
+
     // the resume is the hub core's, so Bluetooth gets it over its L2CAP link and over GATT frames alike
     [Theory]
     [InlineData(true)]

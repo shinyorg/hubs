@@ -16,9 +16,19 @@ public interface IChatHub
     Task<ChatLine> Send(string text, string clientMessageId);
 
     /// <summary>
-    /// Sends a photo or file the visitor has already uploaded (UploadFile) as <paramref name="fileName"/>
+    /// Sends a photo or file
     /// </summary>
-    Task<ChatLine> SendFile(string fileName, bool isImage, long size, string clientMessageId);
+    Task<ChatLine> SendFile(HubFile file, bool isImage, string clientMessageId);
+
+    /// <summary>
+    /// A photo or file of this visitor's conversation, by its <see cref="ChatLine.File"/>
+    /// </summary>
+    Task<HubFile> GetFile(string file);
+
+    /// <summary>
+    /// What calls travel on, both ways, for as long as the visitor is here
+    /// </summary>
+    Task<HubMedia> OpenCalls();
 
     /// <summary>
     /// Host to client: the host answered

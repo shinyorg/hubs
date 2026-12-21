@@ -1,4 +1,5 @@
 using Shiny.UniversalHubs;
+using Sample.Calls;
 using Sample.Services;
 
 namespace Sample.Hub;
@@ -6,7 +7,7 @@ namespace Sample.Hub;
 /// <summary>
 /// Runs on the chat's owner. A new instance handles every call, so conversations live in the ChatService singleton.
 /// </summary>
-public class ChatHub(ChatService chat) : UniversalHub<IChatHub>
+public class ChatHub(ChatService chat, IHubCallRouter<ChatHub> calls) : UniversalHub<IChatHub>
 {
     public override Task OnConnectedAsync(HubConnection connection) => chat.OnVisitorConnected(connection);
 
@@ -20,8 +21,14 @@ public class ChatHub(ChatService chat) : UniversalHub<IChatHub>
     }
 
 
-    public Task<ChatLine> SendFile(string fileName, bool isImage, long size, string clientMessageId)
-        => chat.OnVisitorFile(this.Connection, fileName, isImage, size, clientMessageId);
+    public Task<ChatLine> SendFile(HubFile file, bool isImage, string clientMessageId)
+        => chat.OnVisitorFile(this.Connection, file, isImage, clientMessageId);
+
+
+    public Task<HubFile> GetFile(string file) => chat.GetVisitorFile(this.Connection, file);
+
+
+    public Task<HubMedia> OpenCalls() => Task.FromResult(calls.Open(this.Connection));
 
 
     public override Task OnDisconnectedAsync(HubConnection connection, HubDisconnect disconnect)

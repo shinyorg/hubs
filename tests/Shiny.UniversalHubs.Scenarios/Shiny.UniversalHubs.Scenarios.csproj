@@ -7,6 +7,8 @@
         only sees IUniversalHubClient / IUniversalHubHost and the transport type it was told to use.
     -->
     <PropertyGroup>
+        <!-- the file and media API before HubFile and HubMedia is tested until it goes -->
+        <NoWarn>$(NoWarn);CS0618</NoWarn>
         <TargetFramework>net11.0</TargetFramework>
         <IsPackable>false</IsPackable>
         <RootNamespace>Shiny.UniversalHubs.Scenarios</RootNamespace>

@@ -152,6 +152,7 @@ public class UniversalServerOptions
     /// Gate for file transfers, on every transport - return false to refuse. The rest of the rules are the
     /// <see cref="EnableFileTransfers"/> settings: directory, uploads/downloads allowed, overwrite and MaxUploadSize.
     /// </summary>
+    [Obsolete("Take or return a HubFile in a hub method, and check there instead. Goes in the next major version.")]
     public Func<Shiny.UniversalHubs.UniversalHubFileRequest, bool>? AuthorizeFile { get; set; }
 
     /// <summary>
@@ -163,6 +164,7 @@ public class UniversalServerOptions
     /// Serves file uploads and downloads on every transport that can carry them (L2CAP over BLE, in-band over HTTP,
     /// Multipeer and Nearby).
     /// </summary>
+    [Obsolete("Take or return a HubFile in a hub method instead. Goes in the next major version.")]
     public UniversalServerOptions EnableFileTransfers(string rootDirectory, Action<HubFileTransferOptions>? configure = null)
     {
         var options = new HubFileTransferOptions(rootDirectory);
@@ -183,6 +185,7 @@ public class UniversalServerOptions
     /// <see cref="IHubContext{THub}.MediaChannelOpened"/>.
     /// </summary>
     /// <param name="maxPacketSize">The largest packet either side may send</param>
+    [Obsolete("Return a HubMedia from a hub method instead. Goes in the next major version.")]
     public UniversalServerOptions EnableMediaChannels(int maxPacketSize = 128 * 1024)
     {
         if (maxPacketSize < 1)

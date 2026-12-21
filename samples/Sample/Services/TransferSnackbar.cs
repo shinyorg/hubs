@@ -5,10 +5,10 @@ namespace Sample.Services;
 
 /// <summary>
 /// A loading snackbar over the chat while a photo or file moves: what is moving, how far along it is and how fast -
-/// over Bluetooth a photo can take a while, and without this nothing shows until it lands. Hand it to UploadFile or
-/// DownloadFile as their progress, and dispose it when the transfer ends, whichever way.
+/// over Bluetooth a photo can take a while, and without this nothing shows until it lands. Pass it a
+/// HubFile's Progress, and dispose it when the transfer ends, whichever way.
 /// </summary>
-sealed class TransferSnackbar : IProgress<HubTransferProgress>, IAsyncDisposable
+sealed class TransferSnackbar : IAsyncDisposable
 {
     static readonly TimeSpan UpdateEvery = TimeSpan.FromMilliseconds(250);
 

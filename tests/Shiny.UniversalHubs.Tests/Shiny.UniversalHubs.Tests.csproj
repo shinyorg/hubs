@@ -1,5 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
     <PropertyGroup>
+        <!-- the file and media API before HubFile and HubMedia is tested until it goes -->
+        <NoWarn>$(NoWarn);CS0618</NoWarn>
         <TargetFramework>net11.0</TargetFramework>
         <IsPackable>false</IsPackable>
         <OutputType>Exe</OutputType>

@@ -75,7 +75,7 @@ public class GameSession
 
 
     /// <summary>
-    /// Where the host serves files from (and where client uploads land)
+    /// Where the host keeps avatars and chat files
     /// </summary>
     public static string HostFilesDirectory => Path.Combine(FileSystem.AppDataDirectory, "host-files");
 
@@ -107,6 +107,28 @@ public class GameSession
         this.IsActive = true;
         this.MyMark = Mark.X;
         this.State = await this.Game.Snapshot();
+    }
+
+
+    /// <summary>
+    /// Host only - keeps a player's avatar and returns the name it is known by, or null when it didn't arrive: the game
+    /// doesn't need one, and a stalled one mustn't hold up joining
+    /// </summary>
+    public async Task<string?> SaveAvatar(HubFile avatar, CancellationToken cancellationToken)
+    {
+        var name = $"avatar-{Guid.NewGuid():N}.jpg";
+        try
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            cts.CancelAfter(TimeSpan.FromSeconds(15));
+            await avatar.SaveTo(Path.Combine(HostFilesDirectory, name), cts.Token);
+            return name;
+        }
+        catch (Exception ex)
+        {
+            this.logger.LogWarning(ex, "Avatar didn't arrive");
+            return null;
+        }
     }
 
 
@@ -208,25 +230,8 @@ public class GameSession
         this.Transports = this.client.Transport is { } over ? [over] : [];
         try
         {
-            string? avatarFile = null;
-            if (avatarPath != null && File.Exists(avatarPath) && this.client.CanTransferFiles)
-            {
-                try
-                {
-                    // a stalled transfer must not hold up joining the game
-                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-                    avatarFile = $"avatar-{Guid.NewGuid():N}.jpg";
-                    await this.client.UploadFile(avatarPath, avatarFile, cancellationToken: cts.Token);
-                }
-                catch (Exception ex)
-                {
-                    // the game doesn't need an avatar
-                    this.logger.LogWarning(ex, "Avatar upload failed");
-                    avatarFile = null;
-                }
-            }
-
-            var result = await this.client.Hub.Join(playerName, avatarFile);
+            await using var avatar = avatarPath != null && File.Exists(avatarPath) ? HubFile.FromPath(avatarPath, "image/jpeg") : null;
+            var result = await this.client.Hub.Join(playerName, avatar);
             this.IsHost = false;
             this.IsActive = true;
             this.MyMark = result.YouAre;
@@ -290,7 +295,7 @@ public class GameSession
 
 
     /// <summary>
-    /// Resolves an avatar file name from the game state to a local path - downloading it from the host (L2CAP or HTTP) when needed
+    /// Resolves an avatar file name from the game state to a local path - asking the host for it when needed
     /// </summary>
     public async Task<string?> GetAvatar(string? file)
     {
@@ -307,14 +312,14 @@ public class GameSession
         if (File.Exists(local))
             return local;
 
-        if (!this.client.CanTransferFiles)
-            return null;
-
         try
         {
-            Directory.CreateDirectory(ClientCacheDirectory);
+            await using var avatar = await this.client.Hub.GetAvatar(file);
+            if (avatar == null)
+                return null;
+
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-            await this.client.DownloadFile(file, local, cancellationToken: cts.Token);
+            await avatar.SaveTo(local, cts.Token);
             return local;
         }
         catch (Exception ex)

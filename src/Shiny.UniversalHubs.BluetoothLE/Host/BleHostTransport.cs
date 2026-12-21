@@ -653,7 +653,9 @@ public sealed class BleHostTransport : IDynamicHubTransport, IPeerHostTransport,
                     AllowDownloads = ft.AllowDownloads,
                     OverwriteExistingUploads = ft.OverwriteExistingUploads,
                     MaxUploadSize = ft.MaxUploadSize,
+#pragma warning disable CS0618   // served until it goes
                     Authorize = this.serverOptions.AuthorizeFile is not { } authorize
+#pragma warning restore CS0618
                         ? null
                         : req => authorize(new UniversalHubFileRequest(req.Type.ToHub(), req.FileName, null, this.FindClient(req.PeerIdentifier))),
                     OnProgress = e => this.Host.OnFileProgress(new HubFileProgressEventArgs(

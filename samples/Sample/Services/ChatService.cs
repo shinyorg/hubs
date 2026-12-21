@@ -67,7 +67,6 @@ public partial class ChatService
         this.toaster = toaster;
         this.logger = logger;
 
-        this.WatchHostTransfers();
 
         // the owner's answers arrive as pushes on the proxy - a photo or file is fetched before the line is shown
         client.Hub.MessageReceived += line =>
@@ -310,6 +309,11 @@ public partial class ChatService
     public static bool IsChatFile(string fileName)
         => fileName.StartsWith(ChatFilePrefix, StringComparison.Ordinal) && Path.GetFileName(fileName) == fileName;
 
+    const string NameProperty = "name";   // the picker's copy on this device may be called something else
+
+    static string SafeName(string name) => String.Concat(Path.GetFileName(name).Select(c => Path.GetInvalidFileNameChars().Contains(c) || c == '-' ? '_' : c));
+    static string NewFileName(string safeName) => $"{ChatFilePrefix}{Guid.NewGuid():N}-{safeName}";
+
     /// <summary>
     /// The name a file was sent with, without its transfer prefix
     /// </summary>
@@ -329,13 +333,13 @@ public partial class ChatService
 
 
     /// <summary>
-    /// Sends a photo or file from this device: a visitor uploads it to the owner over the hub's file transfer (L2CAP or
-    /// HTTP) and then sends the message; the owner keeps it with its files and tells the visitor, who downloads it
+    /// Sends a photo or file from this device: a visitor sends it to the owner with the message; the owner keeps it with its
+    /// files and tells the visitor, who asks for it
     /// </summary>
     public async Task<ChatLine> SendFile(Conversation conversation, string localPath, string originalName, bool isImage, string text, string clientMessageId)
     {
-        var safe = String.Concat(Path.GetFileName(originalName).Select(c => Path.GetInvalidFileNameChars().Contains(c) || c == '-' ? '_' : c));
-        var fileName = $"{ChatFilePrefix}{Guid.NewGuid():N}-{safe}";
+        var safe = SafeName(originalName);
+        var fileName = NewFileName(safe);
         var size = new FileInfo(localPath).Length;
         ChatLine line;
 
@@ -344,12 +348,15 @@ public partial class ChatService
             if (!ReferenceEquals(this.remote, conversation) || this.client.Status != HubClientStatus.Connected)
                 throw new InvalidOperationException($"Not connected to {conversation.Name}");
 
-            await using (var progress = new TransferSnackbar(this.toaster, this.platform, isImage ? "Sending photo" : "Sending " + DisplayName(fileName)))
-                await this.client.UploadFile(localPath, fileName, progress);
-            line = await this.client.Hub.SendFile(fileName, isImage, size, clientMessageId);
+            await using (var file = HubFile.FromPath(localPath, properties: new Dictionary<string, string> { [NameProperty] = safe }))
+            await using (var snackbar = new TransferSnackbar(this.toaster, this.platform, isImage ? "Sending photo" : "Sending " + safe))
+            {
+                file.Progress += (_, progress) => snackbar.Report(progress);
+                line = await this.client.Hub.SendFile(file, isImage, clientMessageId);
+            }
 
             Directory.CreateDirectory(DownloadsDirectory);
-            File.Copy(localPath, Path.Combine(DownloadsDirectory, fileName), true);
+            File.Copy(localPath, Path.Combine(DownloadsDirectory, line.File!), true);
         }
         else
         {
@@ -366,16 +373,55 @@ public partial class ChatService
     }
 
 
-    public async Task<ChatLine> OnVisitorFile(HubConnection connection, string fileName, bool isImage, long size, string clientMessageId)
+    public async Task<ChatLine> OnVisitorFile(HubConnection connection, HubFile file, bool isImage, string clientMessageId)
     {
-        if (!IsChatFile(fileName) || !File.Exists(Path.Combine(GameSession.HostFilesDirectory, fileName)))
-            throw new InvalidOperationException("Upload the file first");
-
         var id = (string)connection.Properties["conversation"];
-        var line = new ChatLine(Guid.NewGuid().ToString("N"), clientMessageId, false, connection.Client.Name ?? "Visitor", "", DateTimeOffset.Now, fileName, isImage, size);
         var conversation = this.Find(id) ?? throw new InvalidOperationException("Not in a conversation");
+        var sender = connection.Client.Name ?? "Visitor";
+        var name = SafeName(file.Properties?.GetValueOrDefault(NameProperty) ?? file.Name);
+        var fileName = NewFileName(name);
+        var path = Path.Combine(GameSession.HostFilesDirectory, fileName);
+
+        await using (var snackbar = new TransferSnackbar(this.toaster, this.platform, $"Receiving {(isImage ? "a photo" : name)} from {sender}"))
+        {
+            file.Progress += (_, progress) => snackbar.Report(progress);
+            await file.SaveTo(path);
+        }
+
+        var line = new ChatLine(Guid.NewGuid().ToString("N"), clientMessageId, false, sender, "", DateTimeOffset.Now, fileName, isImage, new FileInfo(path).Length);
         await this.Add(conversation, line, fromPeer: true);
         return line;
+    }
+
+
+    /// <summary>
+    /// A photo or file for the visitor it was sent to - of their own conversation, and no other
+    /// </summary>
+    public async Task<HubFile> GetVisitorFile(HubConnection connection, string file)
+    {
+        var id = (string)connection.Properties["conversation"];
+        var line = (await this.actors.Get<IConversationActor>(id).Lines()).FirstOrDefault(x => x.File == file);
+        if (line == null || !IsChatFile(file))
+            throw new HubException("There is no such file");
+
+        var sending = HubFile.FromPath(Path.Combine(GameSession.HostFilesDirectory, file));
+        _ = this.ShowSending(sending, $"Sending {(line.IsImage ? "a photo" : DisplayName(file))} to {connection.Client.Name ?? "a visitor"}");
+        return sending;
+    }
+
+
+    async Task ShowSending(HubFile file, string label)
+    {
+        await using var snackbar = new TransferSnackbar(this.toaster, this.platform, label);
+        file.Progress += (_, progress) => snackbar.Report(progress);
+        try
+        {
+            await file.Completion;
+        }
+        catch (Exception ex)
+        {
+            this.logger.LogInformation(ex, "{File} didn't get there", file.Name);
+        }
     }
 
 
@@ -388,8 +434,10 @@ public partial class ChatService
             {
                 Directory.CreateDirectory(DownloadsDirectory);
                 var label = line.IsImage ? $"Receiving a photo from {line.SenderName}" : $"Receiving {DisplayName(file)}";
-                await using var progress = new TransferSnackbar(this.toaster, this.platform, label);
-                await this.client.DownloadFile(file, local, progress);
+                await using var snackbar = new TransferSnackbar(this.toaster, this.platform, label);
+                await using var arriving = await this.client.Hub.GetFile(file);
+                arriving.Progress += (_, progress) => snackbar.Report(progress);
+                await arriving.SaveTo(local);
             }
             catch (Exception ex)
             {

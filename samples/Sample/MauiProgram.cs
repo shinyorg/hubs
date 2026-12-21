@@ -86,14 +86,7 @@ public static class MauiProgram
 
         // ---- host: a universal server - each hub served over BLE, HTTP, Multipeer (Apple) and Nearby (Android) at once ----
         builder.Services.AddUniversalServer(server => server
-            .Configure(o =>
-            {
-                o.HostId = PlayerSettings.InstallId;
-                // chat photos and files, and avatars - the same rules on every transport
-                o.EnableFileTransfers(GameSession.HostFilesDirectory, ft => ft.MaxUploadSize = 25 * 1024 * 1024);
-                o.AuthorizeFile = req => IsSharedFile(req.FileName);
-                o.EnableMediaChannels();   // calls ride a media channel beside each hub connection
-            })
+            .Configure(o => o.HostId = PlayerSettings.InstallId)
             .Multipeer(MultipeerServiceType)   // Apple to Apple with no network: Wi-Fi speed instead of BLE
 #if ANDROID
             .Nearby(NearbyServiceId)            // Android to Android with no network, through Google's Nearby Connections
@@ -111,6 +104,8 @@ public static class MauiProgram
                 .UseBluetoothLE(ServiceUuid, GameHubCharacteristicUuid))
             .AddHub<ChatHub>(ChatHubName, hub => hub   // started with the app, and left running
                 .MaxClients(20)
+                .Files(25 * 1024 * 1024)          // photos and files: the biggest it takes
+                .Media(maxPacketSize: 128 * 1024)   // calls: room for a video key frame
                 .ValidateClient(info => String.IsNullOrWhiteSpace(info.Name) ? "A name is required" : null)
                 .UseHttp(ChatMdnsServiceType, allowTunnel: true)   // the only hub reachable through the tunnel
                 .UseMultipeer()
@@ -147,7 +142,7 @@ public static class MauiProgram
         // ---- calls: FaceTime the person in a chat, over Wi-Fi or Bluetooth ----
         builder.Services.AddHubCalls(calls => calls
             .Host<ChatHub>()        // visitors call this device's owner, and the owner calls them back
-            .Client<IChatHub>());   // and this device calls the owner of a chat it is visiting
+            .Client<IChatHub>(hub => hub.OpenCalls()));   // and this device calls the owner of a chat it is visiting
         builder.Services.AddHubCallsMaui();   // Shiny.Audio echo-cancelled voice + the Shiny Controls camera
         builder.Services.AddSingleton<CallService>();
 
@@ -160,12 +155,4 @@ public static class MauiProgram
 
         return builder.Build();
     }
-
-
-    // only avatars move as files, on either transport
-    // avatars (the game) and chat photos and files - nothing else moves, on either transport
-    static bool IsSharedFile(string fileName) => IsAvatar(fileName) || ChatService.IsChatFile(fileName);
-
-    static bool IsAvatar(string fileName)
-        => fileName.StartsWith("avatar-", StringComparison.Ordinal) && fileName.EndsWith(".jpg", StringComparison.Ordinal);
 }

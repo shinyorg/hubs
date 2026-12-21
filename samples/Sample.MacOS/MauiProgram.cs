@@ -60,13 +60,7 @@ public static class MauiProgram
 
         // ---- host: the same universal server as the phone app ----
         builder.Services.AddUniversalServer(server => server
-            .Configure(o =>
-            {
-                o.HostId = PlayerSettings.InstallId;
-                o.EnableFileTransfers(GameSession.HostFilesDirectory, ft => ft.MaxUploadSize = 25 * 1024 * 1024);
-                o.AuthorizeFile = req => IsSharedFile(req.FileName);
-                o.EnableMediaChannels();   // calls ride a media channel beside each hub connection
-            })
+            .Configure(o => o.HostId = PlayerSettings.InstallId)
             .Multipeer(MultipeerServiceType)   // iPhones reach the Mac with no shared network
             .HttpServer(http => http.AddQuickTunnel())
             .AddHub<GameHub>(GameHubName, hub => hub
@@ -77,6 +71,8 @@ public static class MauiProgram
                 .UseBluetoothLE(ServiceUuid, GameHubCharacteristicUuid))
             .AddHub<ChatHub>(ChatHubName, hub => hub
                 .MaxClients(20)
+                .Files(25 * 1024 * 1024)          // photos and files: the biggest it takes
+                .Media(maxPacketSize: 128 * 1024)   // calls: room for a video key frame
                 .ValidateClient(info => String.IsNullOrWhiteSpace(info.Name) ? "A name is required" : null)
                 .UseHttp(ChatMdnsServiceType, allowTunnel: true)
                 .UseMultipeer()
@@ -94,7 +90,7 @@ public static class MauiProgram
             .UseBluetoothLE(ServiceUuid, ChatHubCharacteristicUuid));
 
         // calls, as on the phones
-        builder.Services.AddHubCalls(calls => calls.Host<ChatHub>().Client<IChatHub>());
+        builder.Services.AddHubCalls(calls => calls.Host<ChatHub>().Client<IChatHub>(hub => hub.OpenCalls()));
         builder.Services.AddHubCallsMaui();
         builder.Services.AddSingleton<CallService>();
 
@@ -149,11 +145,4 @@ public static class MauiProgram
         if (editor.MinimumHeightRequest != height)
             editor.MinimumHeightRequest = height;
     }
-
-
-    // avatars (the game) and chat photos and files - nothing else moves, on either transport
-    static bool IsSharedFile(string fileName) => IsAvatar(fileName) || ChatService.IsChatFile(fileName);
-
-    static bool IsAvatar(string fileName)
-        => fileName.StartsWith("avatar-", StringComparison.Ordinal) && fileName.EndsWith(".jpg", StringComparison.Ordinal);
 }

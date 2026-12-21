@@ -882,7 +882,9 @@ internal sealed class PeerHostSession(
         if (!ft.OverwriteExistingUploads && File.Exists(path))
             return (409, "The file already exists");
         var upload = new UniversalHubFileRequest(HubTransferDirection.Upload, request.Name, request.Size, client);
+#pragma warning disable CS0618   // served until it goes
         if (transport.ServerOptions.AuthorizeFile?.Invoke(upload) == false)
+#pragma warning restore CS0618
             return (403, "The host refused the transfer");
 
         return null;
@@ -896,7 +898,9 @@ internal sealed class PeerHostSession(
         if (!File.Exists(path))
             return (404, "No such file");
         var download = new UniversalHubFileRequest(HubTransferDirection.Download, request.Name, null, client);
+#pragma warning disable CS0618   // served until it goes
         if (transport.ServerOptions.AuthorizeFile?.Invoke(download) == false)
+#pragma warning restore CS0618
             return (403, "The host refused the transfer");
 
         return null;

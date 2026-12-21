@@ -420,6 +420,7 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
             }
             var data = await answer.ConfigureAwait(false);
             answered = true;
+            await arguments.FileSettled().ConfigureAwait(false);
             return new ClientAnswer(data, serializer, lanes);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && cts.IsCancellationRequested)

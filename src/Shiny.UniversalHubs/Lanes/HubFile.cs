@@ -277,8 +277,22 @@ public sealed class HubFile : IAsyncDisposable
             outgoing.Fail(new HubException("Not sent"));
             throw;
         }
-        _ = Task.Run(() => this.Pump(lanes, outgoing, canRewind));
+        this.sending = Task.Run(() => this.Pump(lanes, outgoing, canRewind));
         return (new HubLaneHandle(outgoing.Id, this.Name, this.Length, this.ContentType, this.Properties, canRewind), outgoing);
+    }
+
+
+    Task? sending;
+    static readonly TimeSpan SettleTime = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// Waits for the sending to notice that the other side is done. Only a source that ignores its token takes longer than
+    /// a moment, and that isn't waited for.
+    /// </summary>
+    internal async ValueTask Settled()
+    {
+        if (this.sending is { IsCompleted: false } task)
+            await Task.WhenAny(task, Task.Delay(SettleTime)).ConfigureAwait(false);
     }
 
 
@@ -295,6 +309,9 @@ public sealed class HubFile : IAsyncDisposable
         Stream? reading = null;
         var turn = 0;
         long position = 0;
+        // a slow source isn't read for a receiver that has gone
+        using var wanted = CancellationTokenSource.CreateLinkedTokenSource(this.disposing.Token);
+        _ = outgoing.Ended.ContinueWith(_ => CancelQuietly(wanted), TaskScheduler.Default);
         try
         {
             // nothing is opened for a file nobody reads
@@ -316,7 +333,7 @@ public sealed class HubFile : IAsyncDisposable
                     position = from;
                 }
 
-                var read = await reading.ReadAsync(buffer, this.disposing.Token).ConfigureAwait(false);
+                var read = await reading.ReadAsync(buffer, wanted.Token).ConfigureAwait(false);
                 if (read > 0)
                 {
                     if (await outgoing.Send(buffer.AsMemory(0, read), turn, HubLaneClass.Bulk).ConfigureAwait(false))
@@ -351,7 +368,12 @@ public sealed class HubFile : IAsyncDisposable
             if (!outgoing.IsOver)
                 await GiveUp(outgoing, turn, ex).ConfigureAwait(false);
             lanes.Logger?.LogDebug(ex, "Sending {File} stopped", this.Name);
-            this.Failed(ex is OperationCanceledException ? new HubException($"{this.Name} was disposed while it was sent") : ex);
+            this.Failed(ex switch
+            {
+                OperationCanceledException when this.disposing.IsCancellationRequested => new HubException($"{this.Name} was disposed while it was sent"),
+                OperationCanceledException => outgoing.Failure ?? new HubException("The other side stopped reading"),
+                _ => ex
+            });
         }
         finally
         {
@@ -359,6 +381,19 @@ public sealed class HubFile : IAsyncDisposable
                 await reading.DisposeAsync().ConfigureAwait(false);
             else if (this.source != null)
                 await this.source.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+
+    static void CancelQuietly(CancellationTokenSource source)
+    {
+        try
+        {
+            source.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // the sending was over first
         }
     }
 

@@ -71,6 +71,7 @@ public interface IHubContext<THub> where THub : class
     /// A connected client opened its media channel (<see cref="UniversalServerOptions.EnableMediaChannels"/>), over any
     /// transport. The channel closes when the client disconnects or the hub stops.
     /// </summary>
+    [Obsolete("Return a HubMedia from a hub method instead. Goes in the next major version.")]
     event EventHandler<HubMediaChannelEventArgs>? MediaChannelOpened;
 
     /// <summary>

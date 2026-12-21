@@ -12,8 +12,9 @@ public class GameHub(GameSession session) : UniversalHub<IGameHub>
     public const string Spectators = "spectators";
 
 
-    public async Task<JoinResult> Join(string playerName, string? avatarFile)
+    public async Task<JoinResult> Join(string playerName, HubFile? avatar)
     {
+        var avatarFile = avatar == null ? null : await session.SaveAvatar(avatar, this.Context.ConnectionAborted);
         var game = session.Game;
         var mark = await game.Join(this.Context.ConnectionId, playerName, avatarFile);
         if (mark == Mark.None)
@@ -26,6 +27,15 @@ public class GameHub(GameSession session) : UniversalHub<IGameHub>
 
         await session.BroadcastState();
         return new JoinResult(mark, await game.Snapshot());
+    }
+
+
+    public async Task<HubFile?> GetAvatar(string file)
+    {
+        // only the avatars on the board, whatever name is asked for
+        var state = await session.Game.Snapshot();
+        var path = file == state.XAvatar || file == state.OAvatar ? await session.GetAvatar(file) : null;
+        return path == null ? null : HubFile.FromPath(path, "image/jpeg");
     }
 
 

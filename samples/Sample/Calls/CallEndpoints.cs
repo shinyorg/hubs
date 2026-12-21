@@ -5,25 +5,32 @@ using Shiny.UniversalHubs;
 namespace Sample.Calls;
 
 /// <summary>
-/// The client side: opens a media channel to the host each time the client connects, and hands its packets to
+/// The client side: opens the host's HubMedia for calls each time the client connects, and hands its packets to
 /// <see cref="HubCalls"/>
 /// </summary>
 internal sealed class ClientCallEndpoint<TContract> : ICallEndpoint where TContract : class
 {
     readonly IUniversalHubClient<TContract> client;
+    readonly Func<TContract, Task<HubMedia>> join;
     readonly HubCalls calls;
     readonly ILogger? logger;
     readonly SemaphoreSlim opening = new(1, 1);
     MediaLink? link;
 
 
-    public ClientCallEndpoint(IUniversalHubClient<TContract> client, HubCalls calls)
+    public ClientCallEndpoint(IUniversalHubClient<TContract> client, Func<TContract, Task<HubMedia>> join, HubCalls calls)
     {
         this.client = client;
+        this.join = join;
         this.calls = calls;
         this.logger = calls.LoggerFactory?.CreateLogger<ClientCallEndpoint<TContract>>();
 
-        client.Connected += (_, _) => _ = this.TryOpen();
+        // back after a dropped link too: the media doesn't survive one
+        client.StatusChanged += (_, e) =>
+        {
+            if (e.Status == HubClientStatus.Connected)
+                _ = this.TryOpen();
+        };
         if (client.Status == HubClientStatus.Connected)
             _ = this.TryOpen();
     }
@@ -39,8 +46,6 @@ internal sealed class ClientCallEndpoint<TContract> : ICallEndpoint where TContr
     {
         if (this.client.Status != HubClientStatus.Connected)
             throw new HubException($"Connect the {typeof(TContract).Name} client before calling");
-        if (!this.client.CanOpenMediaChannel)
-            throw new HubException("This host doesn't take calls - it has no media channels");
 
         return await this.Open(cancellationToken).ConfigureAwait(false);
     }
@@ -50,13 +55,12 @@ internal sealed class ClientCallEndpoint<TContract> : ICallEndpoint where TContr
     {
         try
         {
-            if (this.client.CanOpenMediaChannel)
-                await this.Open(CancellationToken.None).ConfigureAwait(false);
+            await this.Open(CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             // the hub still works without calls
-            this.logger?.LogInformation(ex, "Could not open a media channel to {Host}", this.client.HostName);
+            this.logger?.LogInformation(ex, "{Host} doesn't take calls", this.client.HostName);
         }
     }
 
@@ -66,13 +70,13 @@ internal sealed class ClientCallEndpoint<TContract> : ICallEndpoint where TContr
         await this.opening.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (this.link is { } open)
+            if (this.link is { IsOpen: true } open)
                 return open;
 
-            var channel = await this.client.OpenMediaChannel(cancellationToken).ConfigureAwait(false);
+            var media = await this.join(this.client.Hub).WaitAsync(cancellationToken).ConfigureAwait(false);
             // Multipeer and Nearby upgrade to Wi-Fi bandwidth, so only BLE gets the low-bandwidth profile
             var profile = this.client.Transport is BleClientTransport ? CallProfile.Ble : CallProfile.Wifi;
-            var link = new MediaLink(channel, "", profile, this.logger);
+            var link = new MediaLink(media, "", profile, this.logger);
             link.KeyFrameNeeded += (_, callId) => this.calls.OnKeyFrameNeeded(callId);
             this.link = link;
             link.Start(
@@ -108,10 +112,10 @@ internal sealed class ClientCallEndpoint<TContract> : ICallEndpoint where TContr
 
 
 /// <summary>
-/// The host side of one hub: takes a link per client media channel, keeps the host's own calls on it, and relays
+/// The host side of one hub: hands each client a link, keeps the host's own calls on it, and relays
 /// calls between clients.
 /// </summary>
-internal sealed class HostCallRouter<THub> : ICallEndpoint where THub : class
+internal sealed class HostCallRouter<THub> : ICallEndpoint, IHubCallRouter<THub> where THub : class
 {
     readonly HubCalls calls;
     readonly UniversalServerOptions? hostOptions;
@@ -120,15 +124,11 @@ internal sealed class HostCallRouter<THub> : ICallEndpoint where THub : class
     readonly ConcurrentDictionary<Guid, (MediaLink A, MediaLink B)> routes = new();
 
 
-    public HostCallRouter(IHubContext<THub> hub, UniversalServerOptions? hostOptions, HubCalls calls)
+    public HostCallRouter(UniversalServerOptions? hostOptions, HubCalls calls)
     {
         this.calls = calls;
         this.hostOptions = hostOptions;
         this.logger = calls.LoggerFactory?.CreateLogger<HostCallRouter<THub>>();
-
-        if (hostOptions?.MediaChannels == null)
-            this.logger?.LogWarning("Calls need media channels - call EnableMediaChannels() in AddUniversalServer's Configure(...)");
-        hub.MediaChannelOpened += (_, e) => this.Attach(e.Client, e.Channel);
     }
 
 
@@ -142,12 +142,14 @@ internal sealed class HostCallRouter<THub> : ICallEndpoint where THub : class
     internal int RelayedCalls => this.routes.Count;
 
 
-    void Attach(HubConnectedClient client, IHubMediaChannel channel)
+    public HubMedia Open(HubConnection connection)
     {
+        // reliable: signalling can't be lost, and MediaSender already drops the audio and video a slow link is behind on
+        var media = new HubMedia(HubMediaMode.Reliable);
         // Multipeer and Nearby upgrade to Wi-Fi bandwidth, so only BLE gets the low-bandwidth profile
-        var connectionId = client.Id;
-        var profile = HubConnection.From(client).Transport is BleHostTransport ? CallProfile.Ble : CallProfile.Wifi;
-        var link = new MediaLink(channel, connectionId, profile, this.logger);
+        var connectionId = connection.Id;
+        var profile = connection.Transport is BleHostTransport ? CallProfile.Ble : CallProfile.Wifi;
+        var link = new MediaLink(media, connectionId, profile, this.logger);
         link.KeyFrameNeeded += this.OnKeyFrameNeeded;
 
         if (this.links.TryGetValue(connectionId, out var replaced))
@@ -155,7 +157,8 @@ internal sealed class HostCallRouter<THub> : ICallEndpoint where THub : class
 
         this.links[connectionId] = link;
         link.Start(this.OnPacket, this.Detach, this.logger);
-        this.logger?.LogDebug("Media channel from {Client} over {Profile}", connectionId, profile);
+        this.logger?.LogDebug("Calls from {Client} over {Profile}", connectionId, profile);
+        return media;
     }
 
 

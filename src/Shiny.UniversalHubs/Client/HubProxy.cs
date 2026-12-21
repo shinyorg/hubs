@@ -445,6 +445,7 @@ public abstract class HubProxy : IHubConnection, IDisposable
                 ? await conn.Lanes.Call(method, arguments, cts.Token).ConfigureAwait(false)
                 : await conn.External!.Invoke(method, arguments, cts.Token).ConfigureAwait(false);
             answered = true;
+            await writer.FileSettled().ConfigureAwait(false);
             return result;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)

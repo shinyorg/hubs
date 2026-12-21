@@ -45,6 +45,15 @@ public interface IHubCalls
 }
 
 
+/// <summary>
+/// What a hub's method for calls returns: <c>Task&lt;HubMedia&gt; OpenCalls() =&gt; Task.FromResult(calls.Open(this.Connection))</c>
+/// </summary>
+public interface IHubCallRouter<THub> where THub : class
+{
+    HubMedia Open(HubConnection connection);
+}
+
+
 internal interface ICallEndpoint;
 
 
@@ -133,6 +142,9 @@ internal sealed class HubCalls : IHubCalls
         this.Logger?.LogInformation("Calling {To} ({Video})", to.Length == 0 ? "the host" : to, call.IsVideo ? "video" : "audio");
         return call;
     }
+
+
+    internal IHubCallRouter<THub> Router<THub>() where THub : class => this.Endpoint<HostCallRouter<THub>>($"Host<{typeof(THub).Name}>()");
 
 
     T Endpoint<T>(string registration) where T : class, ICallEndpoint
@@ -246,28 +258,30 @@ public sealed class HubCallsBuilder
 
     /// <summary>
     /// Calls on this host's <typeparamref name="THub"/>: it takes calls from its clients, calls them
-    /// (<see cref="IHubCalls.CallClient{THub}"/>), and relays calls between them. The host needs media channels
-    /// (UniversalServerOptions.EnableMediaChannels).
+    /// (<see cref="IHubCalls.CallClient{THub}"/>), and relays calls between them. The hub needs a method that
+    /// returns <see cref="IHubCallRouter{THub}.Open"/>, and room for a video frame: <c>hub.Media(maxPacketSize)</c>.
     /// </summary>
     public HubCallsBuilder Host<THub>() where THub : class
     {
         this.Add(typeof(HostCallRouter<THub>), (sp, calls) => new HostCallRouter<THub>(
-            sp.GetRequiredService<IHubContext<THub>>(),
             sp.GetService<UniversalServerOptions>(),
             calls
         ));
+        this.services.AddSingleton<IHubCallRouter<THub>>(sp => sp.GetRequiredService<HubCalls>().Router<THub>());
         return this;
     }
 
 
     /// <summary>
-    /// Calls through this app's <typeparamref name="TContract"/> client: it opens a media channel whenever it connects,
+    /// Calls through this app's <typeparamref name="TContract"/> client: it asks for the media whenever it connects,
     /// so it can call (<see cref="IHubCalls.CallHost{TContract}"/>, <see cref="IHubCalls.CallPeer{TContract}"/>) and be called
     /// </summary>
-    public HubCallsBuilder Client<TContract>() where TContract : class
+    /// <param name="join">The contract's method that returns the hub's <see cref="IHubCallRouter{THub}.Open"/></param>
+    public HubCallsBuilder Client<TContract>(Func<TContract, Task<HubMedia>> join) where TContract : class
     {
         this.Add(typeof(ClientCallEndpoint<TContract>), (sp, calls) => new ClientCallEndpoint<TContract>(
             sp.GetRequiredService<IUniversalHubClient<TContract>>(),
+            join,
             calls
         ));
         return this;
