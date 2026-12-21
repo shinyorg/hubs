@@ -74,6 +74,9 @@ exists on its own: its hubs, generator, files and media channels are the core he
 - `tests/Shiny.UniversalHubs.AotTests`: a plain exe published with Native AOT and run by `tests/aot-test.sh` - every
   scenario over every transport (HTTP and SSE on a real loopback socket, the rest on the fakes) and a mesh. Not in
   `Build.slnf`; CI and releases run the script.
+- `tests/Shiny.UniversalHubs.Benchmarks`: the game benchmark (`tests/benchmark.sh`, about 45 seconds): 8 players over
+  loopback WebSockets through `NetworkLink`, a TCP relay that counts bytes and can delay, narrow or stall. Not in
+  `Build.slnf` or CI; run it before and after changing the send or dispatch path.
 - `tests/Shiny.UniversalHubs.Scenarios`: the transport-agnostic scenarios - `ScenarioHub` and the client checks in
   `ScenarioCatalog` - run in CI against the fakes and on devices by the device tests.
 - `tests/Shiny.UniversalHubs.DeviceTests` (iOS, Android), `.MacOS` (AppKit), `.Runner`, `.Shared`: the device-test app
