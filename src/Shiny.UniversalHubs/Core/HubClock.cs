@@ -108,7 +108,9 @@ public sealed class HubClock
             {
                 this.offset = this.target;
                 this.slewedAt = now;
-                this.last = TimeSpan.MinValue;
+                // once synced it never goes back: a jump back waits for the time to catch up
+                if (isFirst)
+                    this.last = TimeSpan.MinValue;
             }
 
             if (this.previous is { } before)

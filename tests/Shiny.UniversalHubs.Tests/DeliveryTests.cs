@@ -212,6 +212,38 @@ public class DeliveryTests : IAsyncLifetime
 
 
     [Fact]
+    public async Task ANewerStateLeftWithAPushThatGaveUpStillArrives()
+    {
+        var (services, _, client) = await this.Start();
+        var seen = new ConcurrentQueue<int>();
+        client.Hub.World += seen.Enqueue;
+        var runtime = (HubRuntime)services.GetRequiredService<IHubContext<DeliveryHub>>().TransportEndpoint;
+        var peer = runtime.ReadyPeers.Single();
+        Task Push(int value, CancellationToken cancellationToken) => runtime.Push(
+            nameof(IDeliveryHub.World),
+            new HubArgumentWriter(new JsonHubSerializer()).Write(value),
+            new HubMessageDelivery(HubDelivery.Latest),
+            [peer],
+            cancellationToken
+        );
+
+        // the link is busy: the first waits its turn, and the second leaves its value with it and returns
+        await peer.SendLock.WaitAsync(TestContext.Current.CancellationToken);
+        using var givesUp = new CancellationTokenSource();
+        var first = Push(1, givesUp.Token);
+        Assert.False(first.IsCompleted);
+        Assert.True(Push(2, CancellationToken.None).IsCompletedSuccessfully);
+
+        givesUp.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+        peer.SendLock.Release();
+
+        await WaitFor(() => seen.Contains(2));
+        Assert.DoesNotContain(1, seen);
+    }
+
+
+    [Fact]
     public async Task AQuietStateStillArrives()
     {
         var (services, _, client) = await this.Start();

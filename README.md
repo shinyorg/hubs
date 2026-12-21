@@ -173,7 +173,8 @@ server.Authenticate(async (token, ct) => await tokens.Validate(token, ct));
 
 The hub reads `Context.User`, and `Context.UserId` is its name identifier or `sub` claim. A token only goes over an encrypted
 link (https, Multipeer, Nearby, a secure Bluetooth link, or this same device) unless the client says
-`AllowUnencryptedToken()`. One that expires without a new one ends the connection with `SignInExpired`.
+`AllowUnencryptedToken()`. One that expires without a new one, or with one for someone else, ends the connection with
+`SignInExpired`. A user with no name identifier, `sub` or name can't be told from another one, so it can't renew or resume.
 
 Two devices with no server between them can pair instead: both people compare a six-digit code once, and everything between the
 devices is encrypted from then on, on every transport, Bluetooth and plain HTTP included.

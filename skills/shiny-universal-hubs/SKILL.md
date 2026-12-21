@@ -422,7 +422,7 @@ IAsyncEnumerable<string> Transcribe(IAsyncEnumerable<byte[]> audio, Cancellation
   `server.Authenticate(async (token, ct) => principalOrNull)` (or an `IHubAuthenticator`; return `new HubSignIn(user, expires)`
   to set the expiry, else the `exp` claim); `hub.RequireUser()`. Hub: `Context.User` (`ClaimsPrincipal?`). The identity needs an
   authentication type. Tokens never go over unencrypted links (plain http on a LAN, GATT) without `o.AllowUnencryptedToken()`:
-  recommend https rather than that. Expired without a new token -> `HubDisconnectReason.SignInExpired`. Do NOT put tokens in
+  recommend https rather than that. Expired without a new token (or one for another user) -> `HubDisconnectReason.SignInExpired`; a user with no NameIdentifier / `sub` / name can never renew or resume. Do NOT put tokens in
   `HubConnectOptions.Properties`.
 - Pairing (no server, any transport, all traffic encrypted): both sides `Pairing(p => p.Confirm((device, code, ct) => ask))` on the
   server builder and client options, `hub.RequirePairing()`, and an `IHubKeyStore` in the container on both (over MAUI

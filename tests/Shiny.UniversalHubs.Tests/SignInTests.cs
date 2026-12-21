@@ -43,9 +43,13 @@ public sealed class FakeTokens : IHubAuthenticator
         if (token.StartsWith("hangs"))
             await Task.Delay(Timeout.Infinite, CancellationToken.None);
 
+        // "anon..." has no id at all
         var parts = token.Split('@');
+        Claim[] claims = token.StartsWith("anon")
+            ? [new("plan", parts.ElementAtOrDefault(1) ?? "free"), new(ClaimTypes.Role, "member")]
+            : [new("sub", parts[0]), new("plan", parts.ElementAtOrDefault(1) ?? "free"), new(ClaimTypes.Role, "member")];
         var user = new ClaimsPrincipal(new ClaimsIdentity(
-            [new("sub", parts[0]), new("plan", parts.ElementAtOrDefault(1) ?? "free"), new(ClaimTypes.Role, "member")],
+            claims,
             token.StartsWith("nobody") ? null : "Fake"
         ));
         return new HubSignIn(user, this.Expiries.TryGetValue(token, out var expires) ? expires : null);
@@ -280,6 +284,22 @@ public class SignInTests : IAsyncLifetime
 
         Assert.Equal(HubDisconnectReason.SignInExpired, (await ended.Task.WaitAsync(TimeSpan.FromSeconds(10), Token)).Reason);
         Assert.True(asked >= 2);
+    }
+
+
+    [Fact]
+    public async Task AUserWithNoIdIsNeverTakenForTheSameOne()
+    {
+        // both tokens are good, and neither says whose it is
+        this.tokens.Expiries["anon@1"] = DateTimeOffset.UtcNow.AddSeconds(1);
+        var (_, url) = await this.Host();
+        var asked = 0;
+        var client = await this.Connect(url, () => asked++ == 0 ? "anon@1" : "anon@2");
+        var ended = new TaskCompletionSource<HubDisconnect>();
+        client.Disconnected += (_, x) => ended.TrySetResult(x);
+
+        Assert.Equal(HubDisconnectReason.SignInExpired, (await ended.Task.WaitAsync(TimeSpan.FromSeconds(10), Token)).Reason);
+        Assert.Contains("anon@2", this.tokens.Seen);
     }
 
 

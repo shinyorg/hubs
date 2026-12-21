@@ -92,7 +92,8 @@ internal sealed partial class HubRuntime
             return (null, SignInFirst);
 
         var (signIn, rejection) = await this.Authenticate(token, cancellationToken).ConfigureAwait(false);
-        if (signIn == null || UserIdOf(signIn.User) == UserIdOf(current.User))
+        // a user with no id can't be told from another one: it has to sign in again
+        if (signIn == null || (UserIdOf(signIn.User) is { } id && id == UserIdOf(current.User)))
             return (signIn, rejection);
 
         this.logger?.LogWarning("{Client} has a token for another user", peer.Client);

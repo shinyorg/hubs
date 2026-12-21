@@ -353,13 +353,28 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
         }
         catch (OperationCanceledException)
         {
-            peer.TakeWaiting(item);
+            // a newer push may have left its value with this one and returned: it still goes out
+            if (peer.CancelWaiting(item) is { } newer)
+                _ = this.DeliverNewer(peer, newer);
             throw;
         }
 
         // whatever is newest by now
         var newest = peer.TakeWaiting(item);
         await this.FinishState(peer, newest, peer.IsHeld ? Task.CompletedTask : null, cancellationToken).ConfigureAwait(false);
+    }
+
+
+    async Task DeliverNewer(HostPeer peer, QueuedSend item)
+    {
+        try
+        {
+            await this.DeliverStateLater(peer, item, this.lifetime.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // the hub is stopping
+        }
     }
 
 
@@ -688,12 +703,20 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
             // off the link that just failed, with what it didn't get kept for the next try
             this.peers.TryRemove(new KeyValuePair<string, HostPeer>(peer.Id, peer));
             peer.Lanes?.Detach();
-            peer.FailResume(replay.Skip(delivered));
+            var expired = peer.FailResume(replay.Skip(delivered));
             this.Instances?.Dropped(peer);
 
-            // a hold that started with this resume has no timer yet
-            if (claim == ResumeClaim.WasAttached)
+            if (expired != null)
+            {
+                // its window ran out while it was trying, and nothing would end it now
+                this.logger?.LogInformation("{Client} did not resume on {Hub} in time", peer.Client, this.Name);
+                _ = Task.Run(() => this.End(peer, expired));
+            }
+            else if (claim == ResumeClaim.WasAttached)
+            {
+                // a hold that started with this resume has no timer yet
                 this.ExpireLater(peer, generation);
+            }
             return true;
         }
         finally
@@ -1640,6 +1663,26 @@ internal sealed class HostPeer(string id, HubOptions options)
 
 
     /// <summary>
+    /// <paramref name="item"/> stopped waiting - returns a newer value of its state that a push left with it, which still has
+    /// to be sent: it stays waiting, so a push meanwhile replaces it rather than start waiting too
+    /// </summary>
+    public QueuedSend? CancelWaiting(QueuedSend item)
+    {
+        lock (this.waiting)
+        {
+            var key = (item.Name, item.Delivery.Key);
+            if (!this.waiting.TryGetValue(key, out var newest))
+                return null;
+            if (!ReferenceEquals(newest, item))
+                return newest;
+
+            this.waiting.Remove(key);
+            return null;
+        }
+    }
+
+
+    /// <summary>
     /// Its turn came - returns the newest value of the state <paramref name="item"/> belongs to
     /// </summary>
     public QueuedSend TakeWaiting(QueuedSend item)
@@ -1697,7 +1740,15 @@ internal sealed class HostPeer(string id, HubOptions options)
     {
         lock (this.holdGate)
         {
-            if (this.state != HoldState.Held || (generation != null && generation != this.generation))
+            if (generation != null && generation != this.generation)
+                return null;
+            if (this.state == HoldState.Resuming && generation != null)
+            {
+                // the resume decides: if it fails, the client is gone
+                this.windowEnded = true;
+                return null;
+            }
+            if (this.state != HoldState.Held)
                 return null;
 
             this.state = HoldState.Gone;
@@ -1715,10 +1766,12 @@ internal sealed class HostPeer(string id, HubOptions options)
             {
                 case HoldState.Held:
                     this.state = HoldState.Resuming;
+                    this.windowEnded = false;
                     return (ResumeClaim.WasHeld, this.generation);
 
                 case HoldState.Attached:
                     this.state = HoldState.Resuming;
+                    this.windowEnded = false;
                     this.held = new();
                     this.holdReason = new HubDisconnect(HubDisconnectReason.ClientTimeout);
                     this.Overflowed = false;
@@ -1754,12 +1807,19 @@ internal sealed class HostPeer(string id, HubOptions options)
 
 
     /// <summary>
-    /// The new link failed during the resume - back to held, so the client can try again inside the window
+    /// The new link failed during the resume - back to held, so the client can try again inside the window. Returns why it
+    /// is gone instead when the window ended during the resume.
     /// </summary>
-    public void FailResume(IEnumerable<QueuedSend> undelivered)
+    public HubDisconnect? FailResume(IEnumerable<QueuedSend> undelivered)
     {
         lock (this.holdGate)
         {
+            if (this.state == HoldState.Resuming && this.windowEnded)
+            {
+                this.state = HoldState.Gone;
+                this.held = null;
+                return this.holdReason ?? new HubDisconnect(HubDisconnectReason.ClientTimeout);
+            }
             if (this.state == HoldState.Resuming)
             {
                 this.state = HoldState.Held;
@@ -1767,6 +1827,7 @@ internal sealed class HostPeer(string id, HubOptions options)
                 kept.AddRange(this.held ?? []);
                 this.held = kept;
             }
+            return null;
         }
     }
 
@@ -1809,6 +1870,10 @@ internal sealed class HostPeer(string id, HubOptions options)
             return true;
         }
     }
+
+
+    // the hold's window ended while a resume was under way
+    bool windowEnded;
 
 
     enum HoldState

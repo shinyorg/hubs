@@ -488,3 +488,52 @@ public class HostFixesTests : IAsyncLifetime
         public void Closed() => this.received.Writer.TryComplete();
     }
 }
+
+
+/// <summary>
+/// A held client's window, when it ends in the middle of a resume
+/// </summary>
+public class ResumeWindowTests
+{
+    [Fact]
+    public void AResumeThatFailsAfterTheWindowEndedEndsTheClient()
+    {
+        var peer = new HostPeer("p", new HubOptions());
+        var generation = peer.BeginHold(new HubDisconnect(HubDisconnectReason.ClientTimeout))!.Value;
+        Assert.Equal(ResumeClaim.WasHeld, peer.ClaimForResume().Claim);
+
+        // the window ends while the resume is under way: that resume decides
+        Assert.Null(peer.TryExpireHold(generation));
+        Assert.Equal(HubDisconnectReason.ClientTimeout, peer.FailResume([])?.Reason);
+        Assert.Equal(ResumeClaim.Refused, peer.ClaimForResume().Claim);
+    }
+
+
+    [Fact]
+    public void AResumeThatFailsInsideTheWindowIsHeldAgain()
+    {
+        var peer = new HostPeer("p", new HubOptions());
+        var generation = peer.BeginHold(new HubDisconnect(HubDisconnectReason.ClientTimeout))!.Value;
+        peer.ClaimForResume();
+        Assert.Null(peer.FailResume([]));
+
+        // its timer still ends it
+        Assert.NotNull(peer.TryExpireHold(generation));
+    }
+
+
+    [Fact]
+    public void AResumeThatSucceedsAfterTheWindowEndedStays()
+    {
+        var peer = new HostPeer("p", new HubOptions());
+        var generation = peer.BeginHold(new HubDisconnect(HubDisconnectReason.ClientTimeout))!.Value;
+        peer.ClaimForResume();
+        Assert.Null(peer.TryExpireHold(generation));
+        peer.FinishResume();
+
+        // attached: a later failure of another link is a new hold, not this window
+        Assert.Null(peer.TryExpireHold(generation));
+        Assert.Equal(ResumeClaim.WasAttached, peer.ClaimForResume().Claim);
+        Assert.Null(peer.FailResume([]));
+    }
+}

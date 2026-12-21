@@ -594,6 +594,34 @@ public class GameTests : IAsyncLifetime
     // ---- the clock and the interpolator, on a made-up time ----
 
     [Fact]
+    public void TheClockNeverGoesBackOnceSynced()
+    {
+        var local = TimeSpan.FromSeconds(100);
+        var clock = new HubClock(() => local);
+
+        // a 100 ms trip: the host is 50 seconds ahead
+        clock.Measured(local - TimeSpan.FromMilliseconds(100), local + TimeSpan.FromSeconds(50) - TimeSpan.FromMilliseconds(50));
+        var before = clock.Now;
+
+        // a 10 ms trip says it is 300 ms less than that: too far to slew, so it jumps - but not back
+        local += TimeSpan.FromMilliseconds(10);
+        clock.Measured(local - TimeSpan.FromMilliseconds(10), local + TimeSpan.FromSeconds(50) - TimeSpan.FromMilliseconds(305));
+        var previous = before;
+        for (var i = 0; i < 60; i++)
+        {
+            var now = clock.Now;
+            Assert.True(now >= previous, $"{now} came after {previous}");
+            previous = now;
+            local += TimeSpan.FromMilliseconds(10);
+        }
+
+        // and then it runs on the new offset
+        local += TimeSpan.FromSeconds(1);
+        Assert.Equal(local + TimeSpan.FromSeconds(50) - TimeSpan.FromMilliseconds(300), clock.Now);
+    }
+
+
+    [Fact]
     public void TheClockTrustsTheShortestTrip()
     {
         var local = TimeSpan.FromSeconds(100);
