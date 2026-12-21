@@ -438,6 +438,56 @@ public sealed class JsonHubSerializer(ISerializer? serializer = null) : IHubSeri
 ## Files and media
 
 ```csharp
+public sealed class HubFile : IAsyncDisposable
+{
+    public static HubFile FromPath(string path, string? contentType = null, IReadOnlyDictionary<string, string>? properties = null);
+    public static HubFile FromStream(Stream stream, string name, long? length = null, string? contentType = null, IReadOnlyDictionary<string, string>? properties = null);
+    public string Name { get; }          // from a peer: no folder in it, otherwise only their word
+    public long? Length { get; }
+    public string? ContentType { get; }
+    public IReadOnlyDictionary<string, string>? Properties { get; }
+    public event EventHandler<HubTransferProgress>? Progress;
+    public Task Completion { get; }      // fails when it stopped early
+    public Stream OpenRead();            // once
+    public Task SaveTo(string path, CancellationToken cancellationToken = default);
+}
+
+public enum HubMediaMode { Live, Reliable }
+public readonly record struct HubMediaPacket(string? From, ReadOnlyMemory<byte> Data);
+public sealed class HubMedia : IAsyncDisposable
+{
+    public HubMedia(HubMediaMode mode = HubMediaMode.Live, int? maxPacketSize = null);
+    public HubMediaMode Mode { get; }
+    public int MaxPacketSize { get; }
+    public bool IsOpen { get; }
+    public event EventHandler? Dropped;
+    public Task Completion { get; }      // never fails
+    public ValueTask Send(ReadOnlyMemory<byte> packet, CancellationToken cancellationToken = default);
+    public IAsyncEnumerable<HubMediaPacket> Receive(CancellationToken cancellationToken = default);   // one reader
+    public Task RelayTo(HubMedia other, CancellationToken cancellationToken = default);
+}
+
+public interface IHubMediaRooms { HubMediaRoom Get(string name); }   // host, singleton
+public sealed class HubMediaRoom
+{
+    public string Name { get; }
+    public IReadOnlyCollection<string> Members { get; }
+    public HubMedia Join(string memberId, HubMediaMode mode = HubMediaMode.Live, int? maxPacketSize = null);
+}
+
+// UniversalHubBuilder
+UniversalHubBuilder Files(long? maxSize);                                       // 100 MB unless set, null = no limit
+UniversalHubBuilder Media(int maxPacketSize = 64 * 1024, int maxOpen = 4);
+
+// a transport of your own carries lanes: IHubPeerChannel / IHubConnectionTransport
+HubLaneSettings? Lanes { get; }                    // (ChunkSize, Window) - null: no files, media or client streams
+ValueTask SendLane(HubLaneMessage message);        // done once the payload may be reused
+// and hands arrivals, in order, to IHubEndpoint.LaneReceived / IHubConnectionTransportEvents.LaneReceived
+```
+
+Everything below is obsolete (the API before `HubFile` / `HubMedia`), kept for v4:
+
+```csharp
 public enum HubTransferDirection { Upload, Download }
 public sealed record HubFileTransferResult(HubTransferDirection Direction, string FileName, long BytesTransferred, TimeSpan Elapsed);
 public sealed record HubTransferProgress(long BytesPerSecond, long? BytesToTransfer, long BytesTransferred) { public double? Fraction { get; } }

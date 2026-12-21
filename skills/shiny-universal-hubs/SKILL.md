@@ -206,6 +206,16 @@ triggers:
   - SUH010
   - SUH011
   - SUH012
+  - SUH013
+  - HubFile
+  - HubMedia
+  - HubMediaMode
+  - IHubMediaRooms
+  - upload a file to a hub
+  - download a file from a hub
+  - group call over a hub
+  - client streaming
+  - IAsyncEnumerable hub argument
   - HubDelivery
   - one-way hub call
   - fire and forget hub method
@@ -302,7 +312,7 @@ public class GameHub(IGameStore store) : UniversalHub<IGameHub>   // new instanc
   (`All`, `Others`, `Caller`, `Client(id)`, `Group(name)`, ...), `this.Groups`, `this.Connection`.
 - Keep state in singletons or `Context.Items` - hub instances don't live between calls.
 - Outside a hub: inject `IHubContext<GameHub>` (`Clients`, `Groups`, `ConnectedClients`, `Disconnect`, `Start`, `Stop`,
-  `ClientConnected/Disconnected`, `MediaChannelOpened`).
+  `ClientConnected/Disconnected`).
 - Method, event and client call names travel on the wire - renaming one breaks deployed clients.
 
 ### One-way calls and state (games, cursors, sensors)
@@ -322,6 +332,31 @@ void Fire(int tick);                                                        // o
 - `Latest` calls without a link are dropped; other one-way calls throw `HubDisconnectedException`. State pushes aren't held
   for resume. A client over `UniversalServerOptions.MaxQueuedBytes` (8 MB) is disconnected as `TooSlow`.
 - Replaced over HTTP / SSE / the BLE L2CAP link. Multipeer, Nearby and BLE GATT deliver it like anything else.
+
+### Files, media, client streams
+
+Arguments and results of hub methods, on every transport, nothing to enable:
+
+```csharp
+Task<string> Upload(HubFile photo, string album);
+Task<HubFile> Download(string id);
+Task<HubMedia> JoinCall(string callId);
+Task<int> Track(IAsyncEnumerable<GpsPoint> points);          // client stream
+IAsyncEnumerable<string> Transcribe(IAsyncEnumerable<byte[]> audio, CancellationToken ct);
+```
+
+- `HubFile.FromPath(path, contentType?, properties?)` / `FromStream(stream, name, length?, ...)`; read with `OpenRead()` or
+  `SaveTo(path)`, once; `Progress` (event), `Completion`. Dispose a received one (`await using`).
+- Refuse a file by throwing `HubException` before reading: nothing is sent. Never store it under the sender's `Name`.
+- Files from a path or a seekable stream carry on after a dropped link, with their call. Streams and media don't.
+- `HubMedia` modes: `Live` (default, drops the oldest, raises `Dropped`), `Reliable`. `Send`, `Receive()` ->
+  `HubMediaPacket(From, Data)`, `RelayTo(other)`, `Completion`.
+- Group call: inject `IHubMediaRooms`, `return Task.FromResult(rooms.Get(callId).Join(this.Context.ConnectionId));`
+- Limits: `hub.Files(maxSize)` (100 MB, null = none), `hub.Media(maxPacketSize, maxOpen)` (64 KB, 4).
+- One file and one stream per call. Not inside other types, not in events or `void` methods (SUH013). Client calls can take
+  and return files and media, not streams.
+- Do NOT generate `EnableFileTransfers`, `AuthorizeFile`, `UploadFile`, `DownloadFile`, `EnableMediaChannels`,
+  `OpenMediaChannel`, `MediaChannelOpened`: obsolete in v4.
 
 ### Client calls (host -> client with an answer)
 
@@ -394,7 +429,7 @@ copy (generic, nested, abstract, base class, name clash).
 
 ```csharp
 services.AddUniversalServer(server => server
-    .Configure(o => { o.LocalName = "Host"; o.EnableFileTransfers(dir); o.EnableMediaChannels(); })
+    .Configure(o => { o.LocalName = "Host"; })
     .Multipeer("mygame-mc")
     .Nearby("com.mycompany.mygame")
     .AddHub<GameHub>("game", hub => hub
@@ -497,8 +532,8 @@ await client.Disable<BleClientTransport>();       // Enable / Solo / IsEnabled /
 
 - Connect tries the host's transports in priority order; refusals (full, ValidateClient, serializer mismatch) are not
   retried. `Allow<T>()` restricts, `Only<T>()` = just that one.
-- `client.Transport` is the transport in use; `Status`, `StatusChanged`, `Disconnected`, `Rename`, `UploadFile`,
-  `DownloadFile`, `OpenMediaChannel` work on every transport.
+- `client.Transport` is the transport in use; `Status`, `StatusChanged`, `Disconnected`, `Rename`, files and
+  media work on every transport.
 - HTTP client options: `UseHttp(type, h => { h.ConnectTimeout; h.RediscoverTimeout; h.MessageHandlerFactory; h.MaxMessageSize; })`.
 - Several connections to one contract (one per host): `services.AddUniversalHubClientFactory<IGameHub>("game", o => ...)`,
   then `IUniversalHubClientFactory<IGameHub>.Create()` - a new client with its own transports each call. Disconnect each
@@ -563,13 +598,9 @@ your `JsonSerializerContext` with `Json.AddContext(...)`). Per transport: `hub.S
   replayed (`ResumeBufferSize` 128). Client status `Reconnecting` meanwhile; `AutomaticReconnect` on the client options.
 - `HubDisconnect(Reason, Message)`: `ClientDisconnect`, `ClientTimeout`, `ServerDisconnect`, `ServerShutdown`,
   `ConnectionFailed`.
-- Files: `o.EnableFileTransfers(dir, ft => ...)` + `o.AuthorizeFile` (all transports); client `UploadFile`,
-  `UploadStream`, `DownloadFile` -> `HubFileTransferResult`, progress `HubTransferProgress`.
 - Link quality: `client.MeasureLatency()` / `Latency` / `LatencyChanged` on every transport (or
   `o.LatencyInterval = TimeSpan.FromSeconds(2)` at registration; off by default); `client.ReadSignalStrength()` is dBm
   over BLE, null elsewhere; `host.SignalStrength` at discovery. `CanMeasureLatency` is false for hosts before 3.1.
-- Media channels: `o.EnableMediaChannels(maxPacketSize)`; `client.OpenMediaChannel()` -> `IHubMediaChannel`
-  (`Send`, `Receive`, `Completion`); host `IHubContext.MediaChannelOpened`.
 
 ## Dynamic hubs
 
@@ -599,6 +630,7 @@ await client.Hub.Invoke("Answer", [json]);
 | SUH010 | Unsupported client call (needs get/set, a delegate returning Task / Task<T>, by-value parameters, token last) |
 | SUH011 | (warning) A type left out of an exported contract - the client declares it itself |
 | SUH012 | `[HubDelivery]` that makes no sense: on a method that returns something, a `Key` with `Reliable`, or a `Key` that isn't an argument of a number, string, enum or Guid type |
+| SUH013 | A `HubFile`, `HubMedia` or stream where it can't work: inside another type, in an event or `void` method, two files or streams in one call, a stream inside a `Task` |
 
 ## Platform setup
 

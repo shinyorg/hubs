@@ -74,7 +74,7 @@ public class GameHub(IGameStore store) : UniversalHub<IGameHub>
 ```
 
 Push from outside a hub with `IHubContext<GameHub>`: `context.Clients.Group("red").StateChanged(state)`,
-`context.Clients.User("allan")...`, `ConnectedClients`, `Disconnect(id)`, `DisconnectUser(id)`, `MediaChannelOpened`,
+`context.Clients.User("allan")...`, `ConnectedClients`, `Disconnect(id)`, `DisconnectUser(id)`,
 `Start()` / `Stop()`.
 
 ### One-way calls and state
@@ -105,6 +105,37 @@ public interface IArenaHub
   while there's no link are dropped; other one-way calls throw `HubDisconnectedException`.
 - State is replaced over HTTP and the Bluetooth L2CAP link. Multipeer and Nearby queue in the platform, and Bluetooth GATT
   sends everything in turn, so more of it arrives there.
+
+### Files, media and streams
+
+A hub method can take or return them like any other value, on every transport, with nothing to configure:
+
+```csharp
+Task<string> Upload(HubFile photo, string album);
+Task<HubFile> Download(string photoId);
+Task<HubMedia> JoinCall(string callId);
+Task<int> Track(IAsyncEnumerable<GpsPoint> points);
+```
+
+```csharp
+// client
+var photo = HubFile.FromPath(path, "image/jpeg");
+photo.Progress += (_, p) => Show(p.Fraction);
+var id = await client.Hub.Upload(photo, "Holidays");
+
+// host
+public async Task<string> Upload(HubFile photo, string album) { await photo.SaveTo(PathOf(...)); ... }
+public Task<HubMedia> JoinCall(string callId) => Task.FromResult(rooms.Get(callId).Join(this.Context.ConnectionId));
+```
+
+- **`HubFile`**: nothing is sent until the other side reads it, and a slow reader slows the sender. After a dropped link the
+  file goes on from where it was, and its call completes. 100 MB at most from a client unless `hub.Files(maxSize)` says
+  otherwise.
+- **`HubMedia`**: packets both ways for live audio and video. `Live` drops the oldest when the link is behind, `Reliable`
+  keeps them all. `IHubMediaRooms` is a group call: everyone hears everyone else.
+- **`IAsyncEnumerable<T>`** as an argument streams from the client as the host reads it.
+
+`EnableFileTransfers`, `UploadFile`, `EnableMediaChannels` and `OpenMediaChannel` are obsolete and go in the next major version.
 
 ### Client calls
 
@@ -171,9 +202,6 @@ services.AddUniversalServer(server => server
     .Configure(o =>
     {
         o.LocalName = "Allan's iPad";                              // advertised by every transport that advertises
-        o.EnableFileTransfers(filesDir, ft => ft.MaxUploadSize = 25 * 1024 * 1024);
-        o.AuthorizeFile = req => req.FileName.StartsWith("avatar-");   // every transport
-        o.EnableMediaChannels();
     })
     .Multipeer("mygame-mc")                       // transport-wide settings, where a transport has them
     .Nearby("com.mycompany.mygame")
@@ -535,8 +563,7 @@ client.Hub.StateChanged += state => ...;
   don't answer pings report `CanMeasureLatency = false`. `await client.ReadSignalStrength()` reads the Bluetooth link's
   RSSI in dBm, and is null on transports with no such number.
 - **Client calls** are answered by assigning the contract's delegate properties: `client.Hub.Confirm = q => ...`.
-- **Everything else** - the proxy, events, `Status`, `Disconnected`, `Rename`, `UploadFile` / `DownloadFile`,
-  `OpenMediaChannel` - works the same on every transport.
+- **Everything else** - the proxy, events, `Status`, `Disconnected`, `Rename`, files and media - works the same on every transport.
 - **Several connections to one hub contract** (one per host): `services.AddUniversalHubClientFactory<IGameHub>("game", o => ...)`
   registers `IUniversalHubClientFactory<IGameHub>`, whose `Create()` makes a new client - its own transports and
   connection - each time.
@@ -556,20 +583,6 @@ Every disconnect carries a `HubDisconnect`: a `HubDisconnectReason` (`ClientDisc
 `ServerDisconnect`, `ServerShutdown`, `ConnectionFailed`, `TooSlow`) and an optional message, the same on every transport and on both
 sides. The host sees it in `OnDisconnectedAsync` and `IHubContext.ClientDisconnected`; the client in `Disconnected`,
 `StatusChanged` and `HubDisconnectedException.Disconnect`.
-
-## Media channels
-
-An ordered, two-way packet pipe beside a hub connection, for live audio and video. It rides the hub session on every
-transport (over Bluetooth, the L2CAP link; on a GATT-frame connection, its own L2CAP channel):
-
-```csharp
-server.Configure(o => o.EnableMediaChannels());                    // host, off by default
-hubContext.MediaChannelOpened += (_, e) => Serve(e.Client, e.Channel);
-
-var channel = await client.OpenMediaChannel();                     // client
-await channel.Send(packet);
-await foreach (var p in channel.Receive()) { ... }
-```
 
 ## Mesh
 

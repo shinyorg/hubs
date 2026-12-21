@@ -28,6 +28,11 @@ exists on its own: its hubs, generator, files and media channels are the core he
   - Root: `PeerProtocol`, `PeerLink` (`IPeerConnection`), `PeerMediaChannel`, `UniversalHubProtocol`,
     `WebSocketPeerConnection` (the peer link over any message pipe: a WebSocket, or a channel of the Bluetooth L2CAP link;
     files chunked in-band).
+  - `Lanes/`: files (`HubFile`), media (`HubMedia`, rooms in `HubMediaRooms.cs`) and client streams (`HubStreamLane`) beside
+    the calls. `HubLanes` is a connection's lanes, `HubLane` one of them: credit, resume, and calls that outlive the link
+    (`HubLaneMessageKind.Call` / `Reply`). All of it is transport-free: a transport passes `HubLaneMessage`s on
+    (`Lanes` / `SendLane` / `LaneReceived`), peer links as `PeerMessageKind` 0x71-0x77, GATT as `FrameKind.Lane`.
+    `EnableFileTransfers` and `EnableMediaChannels` are the obsolete API before it.
   - `HubDiagnostics.cs`: the Meter and ActivitySource (tags: hub, method, transport - never a connection or user).
     `Host/CallGate.cs`: each client's place in line for calls and streams; a transport that runs calls in the background
     takes the slot in arrival order first (`HubRuntime.QueueCall`).
@@ -133,6 +138,8 @@ exists on its own: its hubs, generator, files and media channels are the core he
 - **Five versioned wires.** A breaking change bumps the version and the handshake refuses mismatches; additive optional
   fields don't bump. Hub methods and events travel by name, so renaming one breaks deployed clients.
   - BLE: `FrameCodec.ProtocolVersion` and the `FrameKind` values. Never renumber a `FrameKind`.
+  - Lanes, over both: `HubLaneMessageKind` values (never renumber), their payloads, and `HubLaneHandle`, the JSON in the
+    argument's place.
   - Peer links (HTTP, Multipeer, Nearby, the Bluetooth L2CAP link): `PeerProtocol.Version` - the message layout,
     `PeerMessageKind` values (never renumber), the control records, Multipeer's advertisement keys and invitation context
     (`MultipeerProtocol.EncodeInvitation`: the hub name, then the app's bytes - additive: older hosts ignore it, older
@@ -142,7 +149,7 @@ exists on its own: its hubs, generator, files and media channels are the core he
     own framing (`BleLinkFrameKind`, never renumber) and its GATT record (`BleLinkProtocol.CharacteristicUuid`) carry
     `BleLinkProtocol.Version`: a client only uses a link record of its version, and the host refuses an `Open` of
     another with `Close`.
-  - Additive handshake flags (`HandshakeAck.Ping`, `PeerHandshakeReply.Ping`) say what an older host can't do; a client
+  - Additive handshake flags (`HandshakeAck.Ping`, `HandshakeAck.Lanes`, `PeerHandshakeReply.Ping`) say what an older host can't do; a client
     never sends what the host didn't announce. The other way round, `HandshakeInfo.ClientCalls` / `HubHandshake.ClientCalls`
     say the client answers client calls; the host never calls a client that didn't.
   - HTTP: `UniversalHubProtocol.Version` - the WebSocket and SSE routes and the mDNS TXT keys (`sse` lists the SSE hubs).
