@@ -30,6 +30,12 @@ internal sealed class HubLanes(bool isHost, HubLaneLimits limits, ILogger? logge
 
 
     public HubLaneLimits Limits => limits;
+
+    /// <summary>
+    /// What carries the lanes may lose a <see cref="HubLaneClass.Live"/> message (a mesh): live media isn't counted then, as
+    /// what never arrives would use up what the sender may send
+    /// </summary>
+    public bool LosesPackets { get; init; }
     public ILogger? Logger => logger;
 
     /// <summary>
@@ -51,6 +57,23 @@ internal sealed class HubLanes(bool isHost, HubLaneLimits limits, ILogger? logge
         {
             lock (this.gate)
                 return this.lanes.Count;
+        }
+    }
+
+
+    /// <summary>
+    /// How long since anything moved on any of them - none for open media, which may be silent, and null without lanes
+    /// </summary>
+    public TimeSpan? Quiet
+    {
+        get
+        {
+            lock (this.gate)
+            {
+                return this.lanes.Count == 0
+                    ? null
+                    : this.lanes.Values.Min(x => x.Kind == HubLaneKind.Media ? TimeSpan.Zero : x.Quiet);
+            }
         }
     }
 

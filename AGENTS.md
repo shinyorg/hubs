@@ -59,13 +59,17 @@ exists on its own: its hubs, generator, files and media channels are the core he
   is plain .NET behind `IMultipeerLink`.
 - `src/Shiny.UniversalHubs.Nearby`: Nearby. `NearbyLink` (channels, framing, files) is plain .NET behind `INearbyRadio`;
   the radios are `Platforms/Android` (Google Play services) and `Platforms/Apple` (`[LibraryImport]` into the bridge).
-- `src/Shiny.UniversalHubs.Mesh` (net11.0, no platform code): the mesh on top of the hubs. `server.Mesh(name, identity,
-  ...)` adds the link hub (`MeshLinkHub` over the internal `IMeshLink` contract, its own `MeshHubSerializer`) and
-  registers `MeshNode` (`IMesh`); it leaves `HostId` to the app (a dialer learns the node id, proven, at Hello). Each link is an ordinary hub connection, dialed through
+- `src/Shiny.UniversalHubs.Mesh` (net11.0, no platform code): the mesh on top of the hubs. `server.Mesh<TContract, TNode>(name, ...)`
+  adds the link hub (`MeshLinkHub` over the internal `IMeshLink` contract, its own binary `MeshHubSerializer`) and registers
+  `MeshRuntime` (`IMesh`); it leaves `HostId` to the app (a dialer learns the node id, proven, at Hello). Transports are added
+  through the core's `ITwoWayTransportBuilder`. Each link is an ordinary hub connection, dialed through
   `IUniversalHubClientFactory<IMeshLink>` (`OutboundMeshLink`) or taken by the hub (`InboundMeshLink`); Hello / Join prove
-  both keys. `MeshNode.cs` is links and the receive pipeline, `.Delivery` acks / retries / requests, `.Files`, `.Media`;
-  `MeshState.cs` the dedup cache, catch-up store, per-author ordering and routes. Every envelope is signed
-  (`MeshIdentity`, ECDSA P-256; node id = start of the key's SHA-256); relays change only Ttl, Hops and Attempt.
+  both keys. `MeshContract.cs`, `MeshNode.cs` and `MeshProxy.cs` are what apps and generated code see. `MeshRuntime.cs` is links
+  and the receive pipeline, `.Delivery` acks / retries / keys, `.Calls` requests and running the app's node. `MeshChannel.cs` is
+  one call's lanes (the core's `HubLanes`, `LosesPackets`) over the mesh. `MeshState.cs` has the dedup cache, catch-up store,
+  ordering and routes, `MeshSeal.cs` the encryption. Every envelope is signed (`MeshIdentity`, ECDSA P-256; node id = start of the
+  key's SHA-256); relays change only Ttl, Hops and Attempt. What is for one node is sealed (a new message kind must be too):
+  check the signature, open it, and only then mark it handled and ack it.
 - `native/ShinyNearbyBridge`: Google's NearbyConnections Swift package behind `@_cdecl` C functions. `build.sh` makes
   `build/ios` and `build/macos` xcframeworks; run it before building the Nearby package or a sample for iOS / macOS.
   Its folder must not be named `nearby` (SwiftPM takes it for Google's package and reports a cycle).
@@ -103,9 +107,8 @@ exists on its own: its hubs, generator, files and media channels are the core he
   compile for macOS too: no MAUI `MainThread` (inject Shiny's `IPlatform`). Only `MauiProgram` and the app delegate are
   Mac-only, and it registers Shiny's macOS BLE stacks itself. Build it with `--no-incremental` after editing
   `samples/Sample`: incremental builds can skip the linked files.
-- `samples/Sample.Mesh`: MAUI, iOS and Android - the mesh on its own. `Services/MeshApp.cs` is every topic's handler
-  (profile and post broadcasts, notes, ping requests, files) plus the media stream; pages are the room, the nodes and a
-  node.
+- `samples/Sample.Mesh`: MAUI, iOS and Android - the mesh on its own. `Services/ChatNode.cs` is the contract
+  and the node, `Services/MeshApp.cs` the state and the calls; pages are the room, the nodes and a node.
 
 ## Rules
 
@@ -163,9 +166,10 @@ exists on its own: its hubs, generator, files and media channels are the core he
     the host names its pick in the reply. `HubSerializers` holds the order (transport, hub, app, JSON). A connection's
     format never changes, resumes included: read and write with `HostPeer.Serializer` / the proxy `Connection`'s, never the
     hub's. `HubArgumentWriter` holds values and encodes at send, before anything awaits.
-  - Mesh: `MeshProtocol.Version` - the link hub's contract (`IMeshLink`, methods by name), `MeshEnvelope`'s layout and
-    what its signature covers (`MeshProtocol.SignedBytes`, `ProofBytes`), `MeshKind` values (never renumber) and the
-    system topics (`mesh.*`). Checked at Hello / Join. App topics are names: renaming one breaks older nodes.
+  - Mesh: `MeshProtocol.Version` - the link hub's contract (`IMeshLink`, methods by name), `MeshEnvelopeCodec`'s layout, what
+    is signed and sealed (`MeshProtocol.SignedBytes`, `SealContext`, `ProofBytes`, the `shiny-mesh-*` labels in `MeshSeal`),
+    `MeshRequest`'s layout and `MeshKind` values (never renumber). Checked at Hello / Join, with the serializer's name. App
+    methods are names: renaming one breaks older nodes. `BleUuid.FromName` can't change either: deployed nodes find each other by it.
 - **Transport-free cores.** `HubRuntime` (host) and `HubClientProtocol` / `HubProxy.ConnectExternal` (client) don't know
   about any transport. Keep logic in the cores, testable without hardware.
 - **Who gets in is decided before a session exists, by one acceptor** (`server.Accept(...)` / `IHubAcceptor`). Every

@@ -36,6 +36,7 @@ public static class NearbyExtensions
         if (server.IsSetUp<NearbyHostTransport>())
             throw new InvalidOperationException("Nearby can only be set up once per universal server");
 
+        server.TransportOptions[typeof(NearbyHostTransport)] = options;
         server.SetUpTransport<NearbyHostTransport>((services, _) =>
         {
             services.AddNearbyLink();
@@ -89,6 +90,37 @@ public static class NearbyExtensions
             services => services.AddNearbyLink()
         );
     }
+
+
+    /// <summary>
+    /// Hosts and connects over Google's Nearby Connections. Skipped where a platform lacks it.
+    /// </summary>
+    /// <param name="serviceId">
+    /// The app's id unless given, or what <c>server.Nearby(...)</c> was. Give one when the app's id differs between platforms.
+    /// iOS and macOS apps list <see cref="NearbyProtocol.BonjourServices"/> for it in NSBonjourServices.
+    /// </param>
+    public static T UseNearby<T>(this T builder, string? serviceId = null) where T : class, ITwoWayTransportBuilder
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        var known = (builder.Server.TransportOptions.GetValueOrDefault(typeof(NearbyHostTransport)) as NearbyHostOptions)?.ServiceId;
+        var id = serviceId ?? known ?? AppId ?? builder.Name;
+        if (known != null && known != id)
+            throw new InvalidOperationException($"The server's Nearby service id is {known}, not {id} - a device has one");
+        if (known == null)
+            builder.Server.Nearby(id);
+
+        builder.AddTransport(hub => hub.UseNearby(), client => client.UseNearby(id));
+        return builder;
+    }
+
+
+#if ANDROID
+    static string? AppId => Android.App.Application.Context.PackageName;
+#elif IOS || MACOS
+    static string? AppId => Foundation.NSBundle.MainBundle.BundleIdentifier;
+#else
+    static string? AppId => null;
+#endif
 
 
     static void AddNearbyLink(this IServiceCollection services)

@@ -37,6 +37,7 @@ public static class MultipeerExtensions
         if (server.IsSetUp<MultipeerHostTransport>())
             throw new InvalidOperationException("Multipeer can only be set up once per universal server");
 
+        server.TransportOptions[typeof(MultipeerHostTransport)] = options;
         server.SetUpTransport<MultipeerHostTransport>((services, _) =>
         {
             services.AddMultipeerLink();
@@ -88,6 +89,29 @@ public static class MultipeerExtensions
             ),
             services => services.AddMultipeerLink()
         );
+    }
+
+
+    /// <summary>
+    /// Hosts and connects over Apple's MultipeerConnectivity. Skipped on platforms without it.
+    /// </summary>
+    /// <param name="serviceType">
+    /// <c>{name}-mc</c> unless given, or what <c>server.Multipeer(...)</c> was - it can't be the mDNS name, as Multipeer uses
+    /// Bonjour too. iOS apps list <c>_{serviceType}._tcp</c> and <c>_{serviceType}._udp</c> in NSBonjourServices.
+    /// </param>
+    /// <param name="displayName">This device's Multipeer name</param>
+    public static T UseMultipeer<T>(this T builder, string? serviceType = null, string? displayName = null) where T : class, ITwoWayTransportBuilder
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        var known = (builder.Server.TransportOptions.GetValueOrDefault(typeof(MultipeerHostTransport)) as MultipeerHostOptions)?.ServiceType;
+        var type = serviceType ?? known ?? $"{builder.Name}-mc";
+        if (known != null && known != type)
+            throw new InvalidOperationException($"The server's Multipeer service type is {known}, not {type} - a device has one");
+        if (known == null)
+            builder.Server.Multipeer(type, o => o.DisplayName = displayName);
+
+        builder.AddTransport(hub => hub.UseMultipeer(), client => client.UseMultipeer(type, o => o.DisplayName = displayName ?? o.DisplayName));
+        return builder;
     }
 
 

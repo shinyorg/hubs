@@ -68,6 +68,7 @@ static class LaneTypes
     static string Plain(string type) => IsNullable(type) ? type.Substring(0, type.Length - 1) : type;
 
     public static bool IsStream(string type) => type.StartsWith(StreamType, System.StringComparison.Ordinal);
+    public static bool IsLane(string type) => Plain(type) is FileType or MediaType || IsStream(type);
     static string Item(string type) => Plain(type).Substring(StreamType.Length, Plain(type).Length - StreamType.Length - 1);
 
 

@@ -105,6 +105,8 @@ public sealed class MeshIdentity : IDisposable
 internal sealed class MeshKeyring
 {
     // only keys that hash to their id are kept, so a forged key can never displace the real one
+    // - and importing one again is all that forgetting them costs
+    const int MaxKeys = 4096;
     readonly ConcurrentDictionary<string, ECDsa> keys = new();
 
     public bool Verify(string nodeId, byte[] publicKey, byte[] data, byte[] signature)
@@ -118,8 +120,12 @@ internal sealed class MeshKeyring
         ECDsa? key = null;
         if (this.keys.TryGetValue(nodeId, out var known))
             key = known;
-        else if (MeshIdentity.NodeIdFor(publicKey) == nodeId)
-            key = Import(publicKey) is { } imported ? this.keys.GetOrAdd(nodeId, imported) : null;
+        else if (MeshIdentity.NodeIdFor(publicKey) == nodeId && Import(publicKey) is { } imported)
+        {
+            if (this.keys.Count >= MaxKeys)
+                this.keys.Clear();
+            key = this.keys.GetOrAdd(nodeId, imported);
+        }
         return key;
     }
 

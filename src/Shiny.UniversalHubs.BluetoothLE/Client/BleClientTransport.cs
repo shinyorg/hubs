@@ -52,6 +52,21 @@ public static class BleClientExtensions
     }
 
 
+    /// <summary>
+    /// Hosts and connects over Bluetooth LE
+    /// </summary>
+    /// <param name="serviceUuid">The GATT service - made from the name unless given. An advertisement has room for one 128-bit one.</param>
+    /// <param name="characteristicUuid">The hub's characteristic - made from the name unless given</param>
+    public static T UseBluetoothLE<T>(this T builder, string? serviceUuid = null, string? characteristicUuid = null) where T : class, ITwoWayTransportBuilder
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        var service = serviceUuid ?? BleUuid.FromName(builder.Name);
+        var characteristic = characteristicUuid ?? BleUuid.FromName(builder.Name + "/hub");
+        builder.AddTransport(hub => hub.UseBluetoothLE(service, characteristic), client => client.UseBluetoothLE(service, characteristic));
+        return builder;
+    }
+
+
     static void AddBluetoothLE(IServiceCollection services)
     {
 #if IOS || MACCATALYST

@@ -8,7 +8,7 @@ using MeshSample.Services;
 namespace MeshSample.Pages;
 
 /// <summary>
-/// One node: a note (acked), a ping (request / reply), a file (acked chunks) and a stream (best-effort media) - each
+/// One node: a note (acked), a ping (a call with an answer), a file and a stream (best-effort media) - each
 /// crossing however many hops lie between
 /// </summary>
 [ShellMap<NodePage>("Node")]
@@ -67,10 +67,10 @@ public partial class NodeViewModel(ShellServices shell, IPlatform platform, Mesh
         var file = await FilePicker.Default.PickAsync();
         if (file != null)
         {
-            var progress = new Progress<HubTransferProgress>(p => this.Progress = p.BytesToTransfer is > 0
+            void Report(HubTransferProgress p) => platform.InvokeOnMainThread(() => this.Progress = p.BytesToTransfer is > 0
                 ? $"Sending {file.FileName}: {(double)p.BytesTransferred / p.BytesToTransfer.Value:P0}, {p.BytesPerSecond / 1024} KB/s"
                 : $"Sending {file.FileName}: {p.BytesTransferred / 1024} KB");
-            await this.Run($"Sending {file.FileName}…", () => app.SendFile(this.nodeId, file, progress));
+            await this.Run($"Sending {file.FileName}…", () => app.SendFile(this.nodeId, file, Report));
         }
     }
 

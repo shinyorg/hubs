@@ -15,6 +15,11 @@ internal sealed class FakeMeshAir
     sealed record Browser(string Device, string ServiceType, IObserver<MultipeerSighting> Observer);
     sealed record Session(string ClientDevice, string HostDevice, FakeMultipeerConnection Client, FakeMultipeerConnection Host);
 
+    /// <summary>
+    /// Sees every message on the air: who sent it, to whom, and its bytes
+    /// </summary>
+    public Action<string, string, byte[]>? Overheard { get; set; }
+
     readonly object gate = new();
     readonly List<Ad> ads = new();
     readonly List<Browser> browsers = new();
@@ -146,6 +151,8 @@ internal sealed class FakeMeshAir
 
         var client = new FakeMultipeerConnection(ad.DisplayName);
         var host = new FakeMultipeerConnection(device);
+        client.InBetween = m => this.Hear(device, ad.Device, m);
+        host.InBetween = m => this.Hear(ad.Device, device, m);
         client.Other = host;
         host.Other = client;
         lock (this.gate)
@@ -157,6 +164,13 @@ internal sealed class FakeMeshAir
 
         ad.Advertising.Accepted(host, result);
         return client;
+    }
+
+
+    byte[] Hear(string from, string to, byte[] message)
+    {
+        this.Overheard?.Invoke(from, to, message);
+        return message;
     }
 
 

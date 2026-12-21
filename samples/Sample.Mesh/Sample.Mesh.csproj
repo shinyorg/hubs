@@ -43,6 +43,7 @@
         <ProjectReference Include="..\..\src\Shiny.UniversalHubs.Multipeer\Shiny.UniversalHubs.Multipeer.csproj" />
         <ProjectReference Include="..\..\src\Shiny.UniversalHubs.Nearby\Shiny.UniversalHubs.Nearby.csproj" />
         <ProjectReference Include="..\..\src\Shiny.UniversalHubs.Mesh\Shiny.UniversalHubs.Mesh.csproj" />
+        <ProjectReference Include="..\..\src\Shiny.UniversalHubs.SourceGenerators\Shiny.UniversalHubs.SourceGenerators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     </ItemGroup>
 
 </Project>

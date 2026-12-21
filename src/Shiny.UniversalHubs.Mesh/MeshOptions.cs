@@ -12,7 +12,7 @@ public sealed class MeshOptions
     public int MaxNeighbors { get; set; } = 4;
 
     /// <summary>
-    /// How many links a message may cross, unless its topic says otherwise (1-255)
+    /// How many links a message may cross, unless its method says otherwise (1-255)
     /// </summary>
     public int DefaultTtl { get; set; } = 8;
 
@@ -23,7 +23,8 @@ public sealed class MeshOptions
     public TimeSpan OrderingWindow { get; set; } = TimeSpan.FromSeconds(2);
 
     /// <summary>
-    /// How long SendTo, Ask, a file piece or a media channel opening keeps trying
+    /// How long a call to one node keeps trying, and waits for its answer. With a file or media it counts from when that last
+    /// moved.
     /// </summary>
     public TimeSpan DeliveryTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
@@ -63,9 +64,25 @@ public sealed class MeshOptions
     public int FileWindow { get; set; } = 8;
 
     /// <summary>
-    /// How long a file being received may go without a piece before it is dropped
+    /// The largest file this node takes - null for any
     /// </summary>
-    public TimeSpan FileIdleTimeout { get; set; } = TimeSpan.FromMinutes(2);
+    public long? MaxFileSize { get; set; } = HubLaneLimits.DefaultMaxFileSize;
+
+    /// <summary>
+    /// The largest media packet this node takes. Each is one message on every link, so a small one gets through sooner.
+    /// </summary>
+    public int MaxMediaPacketSize { get; set; } = 16 * 1024;
+
+    /// <summary>
+    /// How many calls run at once, all nodes' together - the rest wait. Ones with files or media are counted apart.
+    /// </summary>
+    public int MaxConcurrentCalls { get; set; } = 32;
+
+    /// <summary>
+    /// How often this node replaces the key others encrypt for it with. The one before it opens late messages for as long
+    /// again, and then nothing recorded earlier can be opened any more, by anyone.
+    /// </summary>
+    public TimeSpan EncryptionKeyLifetime { get; set; } = TimeSpan.FromHours(1);
 
     /// <summary>
     /// The clock - tests swap it
@@ -88,6 +105,12 @@ public sealed class MeshOptions
             throw new InvalidOperationException("FileChunkSize must be 1 KB - 128 KB");
         if (this.FileWindow < 1)
             throw new InvalidOperationException("FileWindow must be at least 1");
+        if (this.MaxMediaPacketSize is < 64 or > 128 * 1024)
+            throw new InvalidOperationException("MaxMediaPacketSize must be 64 bytes - 128 KB");
+        if (this.MaxConcurrentCalls < 1)
+            throw new InvalidOperationException("MaxConcurrentCalls must be at least 1");
+        if (this.EncryptionKeyLifetime < TimeSpan.FromMinutes(1))
+            throw new InvalidOperationException("EncryptionKeyLifetime must be at least a minute");
         if (this.StoreCapacity < 0)
             throw new InvalidOperationException("StoreCapacity can't be negative");
         if (this.DeliveryTimeout <= TimeSpan.Zero || this.RetryInterval <= TimeSpan.Zero)

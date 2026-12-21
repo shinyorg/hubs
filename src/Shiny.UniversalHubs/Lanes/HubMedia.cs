@@ -314,6 +314,7 @@ public sealed class HubMedia : IAsyncDisposable
 
     long Start(HubLane opened)
     {
+        opened.IsLossy = this.Mode == HubMediaMode.Live && opened.Owner.LosesPackets;
         opened.Sink = this.Arrived;
         opened.PacketLimit = x => Volatile.Write(ref this.maxPacketSize, Math.Clamp(x, 1, this.maxPacketSize));
         lock (this.gate)
@@ -346,6 +347,8 @@ public sealed class HubMedia : IAsyncDisposable
     {
         using var buffer = new PooledBuffer();
         var numbers = new Dictionary<string, int>(StringComparer.Ordinal);
+        // what loses live messages has to be told that these can't be
+        var order = this.Mode == HubMediaMode.Reliable && opened.Owner.LosesPackets ? HubLaneClass.Ordered : HubLaneClass.Live;
         try
         {
             while (true)
@@ -357,7 +360,7 @@ public sealed class HubMedia : IAsyncDisposable
                 {
                     buffer.Clear();
                     Write(buffer, packet, numbers);
-                    await opened.Send(buffer.WrittenMemory, turn, HubLaneClass.Live).ConfigureAwait(false);
+                    await opened.Send(buffer.WrittenMemory, turn, order).ConfigureAwait(false);
                     if (this.Mode == HubMediaMode.Reliable)
                         this.room.Release();
                 }

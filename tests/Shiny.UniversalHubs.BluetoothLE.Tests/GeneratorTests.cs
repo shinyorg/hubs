@@ -390,4 +390,94 @@ public class GeneratorTests
         var (clientDiagnostics, _) = Run(export.Replace("#if SHINY_UNIVERSALHUBS_CONTRACT_EXPORT", "").Replace("#endif // SHINY_UNIVERSALHUBS_CONTRACT_EXPORT", ""));
         Assert.DoesNotContain(clientDiagnostics, IsRealError);
     }
+
+
+    // ------------------------------------------------------------------ meshes
+
+    [Fact]
+    public void AMeshContractGetsAProxyBroadcastsAndADispatcher()
+    {
+        var (diagnostics, sources) = Run(Usings + """
+            namespace Demo;
+            [MeshContract] public interface IChat
+            {
+                Task Post(string text);
+                [MeshDirect] Task Note(string text);
+                [MeshBroadcast(MaxHops = 2, CatchUp = false)] Task Typing();
+                Task<int> Ping(int value, CancellationToken cancellationToken);
+                Task Photo(HubFile photo);
+                Task<HubFile?> Avatar();
+                Task<HubMedia> Call(HubMedia mine);
+            }
+            public class ChatNode(IServiceProvider services) : MeshNode<IChat>
+            {
+                public Task Post(string text) => this.Sender.Note("thanks");
+                public Task Note(string text, CancellationToken cancellationToken) => this.All.Typing();
+                public Task Typing() => Task.CompletedTask;
+                public Task<int> Ping(int value, CancellationToken cancellationToken) => Task.FromResult(value);
+                public Task Photo(HubFile photo) => Task.CompletedTask;
+                public Task<HubFile?> Avatar() => Task.FromResult<HubFile?>(null);
+                public Task<HubMedia> Call(HubMedia mine) => Task.FromResult(new HubMedia());
+            }
+            """);
+
+        Assert.Empty(diagnostics);
+        var client = Assert.Single(sources, x => x.Contains("class ChatMeshClient"));
+        Assert.Contains("this.CallCore<int>(\"Ping\"", client);
+        Assert.Contains("this.CallVoidCore(\"Photo\"", client);
+        Assert.Contains("this.SendCore(\"Post\"", client);
+
+        // only what every node can take at once
+        var broadcasts = client[client.IndexOf("class ChatMeshExtensions")..];
+        Assert.Contains("\"Post\"", broadcasts);
+        Assert.Contains("all.SendCore(\"Typing\", all.CreateArguments(), 2, false, default)", broadcasts);
+        foreach (var name in (string[])["Note", "Ping", "Photo", "Avatar", "Call"])
+            Assert.DoesNotContain($"\"{name}\"", broadcasts);
+
+        var dispatcher = Assert.Single(sources, x => x.Contains("Demo_ChatNode_MeshDispatcher"));
+        Assert.Contains("method is \"Post\" or \"Typing\"", dispatcher);
+        Assert.Contains("node.Note(", dispatcher);
+    }
+
+
+    [Theory]
+    [InlineData("void Post(string text);", "SUH014")]
+    [InlineData("event Action<string> Posted;", "SUH014")]
+    [InlineData("string Name { get; }", "SUH014")]
+    [InlineData("IAsyncEnumerable<int> Feed();", "SUH014")]
+    [InlineData("Task Upload(IAsyncEnumerable<int> items);", "SUH014")]
+    [InlineData("[MeshDirect, MeshBroadcast(MaxHops = 1)] Task Post(string text);", "SUH015")]
+    [InlineData("[MeshBroadcast(CatchUp = false)] Task<int> Ping();", "SUH015")]
+    [InlineData("[MeshBroadcast] Task Photo(HubFile file);", "SUH015")]
+    [InlineData("[MeshBroadcast(MaxHops = 0)] Task Post(string text);", "SUH015")]
+    [InlineData("[MeshBroadcast(MaxHops = 256)] Task Post(string text);", "SUH015")]
+    [InlineData("Task Post(string text); Task Post(int number);", "SUH003")]
+    [InlineData("Task Sender();", "SUH009")]
+    public void MeshContractMistakesAreCaught(string member, string id)
+    {
+        var (diagnostics, sources) = Run(Usings + $$"""
+            namespace Demo;
+            [MeshContract] public interface IChat { {{member}} }
+            """);
+        Assert.Contains(diagnostics, x => x.Id == id);
+        Assert.DoesNotContain(sources, x => x.Contains("class ChatMeshClient"));
+    }
+
+
+    [Fact]
+    public void MeshNodeMistakesAreCaught()
+    {
+        var (missing, _) = Run(Usings + """
+            namespace Demo;
+            [MeshContract] public interface IChat { Task Post(string text); }
+            public class ChatNode : MeshNode<IChat> { }
+            """);
+        var (unmarked, _) = Run(Usings + """
+            namespace Demo;
+            public interface IChat { Task Post(string text); }
+            public class ChatNode : MeshNode<IChat> { public Task Post(string text) => Task.CompletedTask; }
+            """);
+        Assert.Single(missing, x => x.Severity == DiagnosticSeverity.Error);
+        Assert.Contains(unmarked, x => x.Severity == DiagnosticSeverity.Error && x.GetMessage().Contains("[MeshContract]"));
+    }
 }

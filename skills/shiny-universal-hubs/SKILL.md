@@ -223,6 +223,8 @@ triggers:
   - SUH011
   - SUH012
   - SUH013
+  - SUH014
+  - SUH015
   - HubFile
   - HubMedia
   - HubMediaMode
@@ -254,15 +256,18 @@ triggers:
   - MeshIdentity
   - MeshBuilder
   - MeshOptions
-  - IMeshHandler
+  - MeshContract
+  - MeshNode
+  - MeshDirect
+  - MeshBroadcast
+  - MeshAll
+  - ITwoWayTransportBuilder
   - HubDiagnostics
   - MaxConcurrentCalls
   - CallsInOrder
   - AllowedOrigins
-  - IMeshRequestHandler
-  - IMeshFileHandler
   - IMeshTrust
-  - MeshMessage
+  - end-to-end encryption between devices
   - MeshDeliveryException
   - MeshRequestException
   - MeshProtocol
@@ -293,7 +298,7 @@ full API.
 | `Shiny.UniversalHubs.Http` | `UseHttp` - a WebSocket per hub connection on Shiny.Net.HttpServer, mDNS, tunnels; `UseHttpSse` - the same over Server-Sent Events + POSTs (no WebSockets). Replaces the HttpServer Switchboard |
 | `Shiny.UniversalHubs.Multipeer` | `UseMultipeer` - Apple only (iOS, Mac Catalyst, macOS) |
 | `Shiny.UniversalHubs.Nearby` | `UseNearby` - Android, iOS, macOS |
-| `Shiny.UniversalHubs.Mesh` | `server.Mesh(...)` / `IMesh` - a multi-hop mesh over the transports above (net11.0) |
+| `Shiny.UniversalHubs.Mesh` | `server.Mesh<IChat, ChatNode>(...)` / `IMesh` - a multi-hop mesh over the transports above (net11.0) |
 
 Projects that declare contracts or hubs get the generator from the `Shiny.UniversalHubs` package.
 
@@ -577,37 +582,48 @@ Devices out of each other's range talk through the ones between them. Every node
 few neighbours; messages hop from neighbour to neighbour, signed by their author.
 
 ```csharp
-var identity = MeshIdentity.LoadOrCreate(Path.Combine(FileSystem.AppDataDirectory, "mesh.key"));   // keep across launches
-services.AddUniversalServer(server => server
-    .Multipeer("fieldnet")
-    .Mesh("fieldnet", identity, mesh => mesh                      // one mesh per server; HostId is left alone
-        .Hub(hub => hub.UseMultipeer().UseBluetoothLE(ServiceUuid, MeshCharacteristicUuid))     // required
-        .Links(o => o.UseMultipeer("fieldnet").UseBluetoothLE(ServiceUuid, MeshCharacteristicUuid))   // required
-        .Configure(o => { o.MaxNeighbors = 4; o.DefaultTtl = 8; })
-        .Topic<ChatPost, FieldChat>("chat", FieldJson.Default.ChatPost)       // handler: IMeshHandler<ChatPost>
-        .Topic<Position>("pos", FieldJson.Default.Position, ttl: 2)           // send-only topic
-        .Request<WhoIs, Profile, FieldChat>("whois", FieldJson.Default.WhoIs, FieldJson.Default.Profile)
-        .Files<FieldChat>(receivedDirectory)                                  // IMeshFileHandler: Accept, Received
-        .MediaChannels()                                                      // take media channels
-        .Trust<FieldTrust>()));                                               // IMeshTrust: whose messages to believe
+[MeshContract]
+public interface IChat
+{
+    Task Post(string text);                                        // everyone, or one node
+    [MeshDirect] Task Note(string text);                           // one node only
+    [MeshBroadcast(MaxHops = 2, CatchUp = false)] Task Typing();   // goes 2 links, and isn't kept for late comers
+    Task<Pong> Ping();                                             // one node: it answers,
+    Task Photo(HubFile photo);                                     // or takes a file
+    Task Call(HubMedia media);                                     // or media
+}
 
-await mesh.Start();                                        // IMesh
-await mesh.Broadcast(new ChatPost(...));                   // everyone within ttl; stored for catch-up
-await mesh.SendTo(nodeId, new ChatPost(...));              // completes on ack; MeshDeliveryException after DeliveryTimeout
-var p = await mesh.Ask<WhoIs, Profile>(nodeId, new WhoIs());   // MeshRequestException when the handler throws
-await mesh.SendFile(nodeId, path, progress: p);            // acked pieces, SHA-256 checked
-await using var ch = await mesh.OpenMediaChannel(nodeId); // IHubMediaChannel, best effort
-mesh.Neighbors / mesh.Nodes / NeighborsChanged / MediaChannelOpened
+public class ChatNode(ChatStore store) : MeshNode<IChat>           // what this device does; a new one per message, like a hub
+{
+    public Task Post(string text) => store.AddPost(this.Context.NodeId, text, this.Context.Hops);
+    public Task Note(string text) => this.Sender.Note("Got it");   // also this.All, this.Node(id), this.Mesh
+    ...
+}
+
+services.AddUniversalServer(server => server
+    .Mesh<IChat, ChatNode>("fieldnet", mesh => mesh                // each transport once: it hosts and connects
+        .UseHttp().UseMultipeer().UseNearby().UseBluetoothLE()));
+
+await mesh.Start();                                                // IMesh
+await mesh.All<IChat>().Post("Anyone at camp 2?");
+var bob = mesh.Node<IChat>(bobsNodeId);
+await bob.Note("On my way");                                       // done once Bob's device has it
+var pong = await bob.Ping();
+await bob.Photo(HubFile.FromPath(path));
 ```
 
-- Handlers get `MeshMessage<T>(Body, From, Sequence, Hops, Sent, IsBroadcast)`; each author's broadcasts (and direct
-  messages) arrive in order, gaps waiting up to `OrderingWindow`.
-- Messages types use source-generated `JsonTypeInfo<T>` (AOT); one topic per type; names may not start with `mesh.`.
-- Neighbours that link up later catch up on stored broadcasts (`StoreCapacity`, `StoreLifetime`). Direct messages,
-  requests and file pieces follow learned routes and flood on retry (`RetryInterval`, `DeliveryTimeout`).
-- A full node (`MaxNeighbors`) still takes a node with no links, dropping a neighbour that has others. Who may link is the
-  server's acceptor (the dialer's node id is in the `mesh.node` handshake property, proven after).
-- `MeshProtocol.Version` is the mesh's wire; a link between versions is refused.
+- `MeshNode<T>` has `Context` (`NodeId`, `Hops`, `Sent`, `IsBroadcast`), `Sender`, `All`, `Node(id)`, `Mesh`. State goes in a singleton.
+- Contract methods return `Task` / `Task<T>`, token last. No `void`, events, properties or `IAsyncEnumerable`. A result, `HubFile`
+  or `HubMedia` means one node only; the others are also on `mesh.All<T>()`, unless `[MeshDirect]`.
+- Optional: `.Configure(o => ...)`, `.Serializer(...)` (one for the whole mesh, default the app's JSON - register the types' context with
+  `Json.AddContext`), `.Identity(...)` (default: kept in `IHubKeyStore`, else a file), `.Trust<T>()`. One mesh per server.
+- Names from the mesh name (max 12 characters): iOS `NSBonjourServices` needs `_{name}._tcp`, `_{name}-mc._tcp`, `_{name}-mc._udp`, and for
+  Nearby `NearbyProtocol.BonjourServices(serviceId)`. `UseNearby` defaults to the app's id: pass one when it differs between platforms.
+- Calls to one node are always encrypted end to end; broadcasts never are. Don't broadcast secrets.
+- `MeshDeliveryException` = not reached within `DeliveryTimeout`; `MeshRequestException` = the method threw. Only a `HubException`'s message travels.
+- An author's messages start in order and may overlap. Late joiners catch up on broadcasts (`StoreCapacity`, `StoreLifetime`).
+- Who may link is the server's acceptor (the dialer's node id is in the `mesh.node` handshake property, proven after).
+- A custom transport joins a mesh with an extension method on `ITwoWayTransportBuilder` that calls `AddTransport(hub => ..., client => ...)`.
 
 ## Serializers
 
@@ -663,6 +679,8 @@ await client.Hub.Invoke("Answer", [json]);
 | SUH011 | (warning) A type left out of an exported contract - the client declares it itself |
 | SUH012 | `[HubDelivery]` that makes no sense: on a method that returns something, a `Key` with `Reliable`, or a `Key` that isn't an argument of a number, string, enum or Guid type |
 | SUH013 | A `HubFile`, `HubMedia` or stream where it can't work: inside another type, in an event or `void` method, two files or streams in one call, a stream inside a `Task` |
+| SUH014 | A member a mesh contract can't have: an event, property, `void` method or stream |
+| SUH015 | `[MeshBroadcast]` with `[MeshDirect]`, on a method only one node can take, or `MaxHops` outside 1-255 |
 
 ## Platform setup
 

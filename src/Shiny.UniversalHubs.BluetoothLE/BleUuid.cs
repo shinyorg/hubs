@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace Shiny.UniversalHubs;
 
@@ -23,6 +25,20 @@ internal static class BleUuid
             throw new ArgumentException($"'{uuid}' must be a 128-bit UUID, or a 16-bit or 32-bit one (eg. 180F)", paramName);
 
         return guid.ToString();
+    }
+
+
+    static readonly Guid nameSpace = new("6f1d3c52-8a0e-4c1b-9d57-2e4b7a90c6f3");
+
+    /// <summary>
+    /// The UUID a name always has (RFC 9562, version 5). Deployed devices find each other by it, so it can't change.
+    /// </summary>
+    public static string FromName(string name)
+    {
+        var id = SHA1.HashData([.. nameSpace.ToByteArray(bigEndian: true), .. Encoding.UTF8.GetBytes(name)]).AsSpan(0, 16);
+        id[6] = (byte)((id[6] & 0x0F) | 0x50);
+        id[8] = (byte)((id[8] & 0x3F) | 0x80);
+        return new Guid(id, bigEndian: true).ToString();
     }
 
 

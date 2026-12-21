@@ -5,7 +5,7 @@ namespace Shiny.UniversalHubs;
 
 /// <summary>
 /// The mesh's wire: <see cref="Version"/> covers the link hub's contract, the envelope layout, <c>MeshKind</c> values
-/// (never renumber), what is signed, and the system topics. Two nodes of different versions never link.
+/// (never renumber), what is signed, and how messages are sealed. Two nodes of different versions never link.
 /// </summary>
 public static class MeshProtocol
 {
@@ -13,17 +13,6 @@ public static class MeshProtocol
     /// The mesh wire version. A breaking change bumps it; a link between nodes of different versions is refused.
     /// </summary>
     public const int Version = 1;
-
-    /// <summary>
-    /// Topics starting with this are the mesh's own (files, media): an app topic may not
-    /// </summary>
-    public const string SystemTopicPrefix = "mesh.";
-
-    internal const string FileOfferTopic = "mesh.file.offer";
-    internal const string FileDoneTopic = "mesh.file.done";
-    internal const string FileCancelTopic = "mesh.file.cancel";
-    internal const string MediaOpenTopic = "mesh.media.open";
-    internal const string MediaCloseTopic = "mesh.media.close";
 
     /// <summary>
     /// The handshake property a dialer puts its node id in, for the app's acceptor - a claim; the link's own
@@ -35,6 +24,7 @@ public static class MeshProtocol
     internal const int MaxAttempts = 8;
 
     static readonly byte[] envelopeLabel = "shiny-mesh-envelope-v1"u8.ToArray();
+    static readonly byte[] sealLabel = "shiny-mesh-context-v1"u8.ToArray();
     static readonly byte[] proofLabel = "shiny-mesh-proof-v1"u8.ToArray();
 
 
@@ -43,20 +33,38 @@ public static class MeshProtocol
     /// </summary>
     internal static byte[] SignedBytes(MeshEnvelope e)
     {
-        using var ms = new MemoryStream(128 + e.Payload.Length);
+        using var ms = new MemoryStream(256 + e.Payload.Length);
         ms.Write(envelopeLabel);
-        WriteString(ms, e.Id);
+        WriteHead(ms, e);
+        WriteBytes(ms, e.Payload);
+        return ms.ToArray();
+    }
+
+
+    /// <summary>
+    /// What a sealed payload is tied to: the envelope it is in, author and destination included
+    /// </summary>
+    internal static byte[] SealContext(MeshEnvelope e)
+    {
+        using var ms = new MemoryStream(256);
+        ms.Write(sealLabel);
+        WriteHead(ms, e);
+        return ms.ToArray();
+    }
+
+
+    static void WriteHead(MemoryStream ms, MeshEnvelope e)
+    {
+        ms.Write(e.Id.ToByteArray(bigEndian: true));
         ms.WriteByte((byte)e.Kind);
-        WriteString(ms, e.Origin);
+        ms.WriteByte((byte)e.Flags);
         WriteBytes(ms, e.OriginKey);
         WriteLong(ms, e.Epoch);
         WriteLong(ms, e.Sequence);
         WriteString(ms, e.Destination);
-        WriteString(ms, e.Topic);
-        WriteString(ms, e.Correlation);
+        WriteString(ms, e.Method);
+        WriteString(ms, e.Correlation?.ToString("N"));
         WriteLong(ms, e.Sent.ToUnixTimeMilliseconds());
-        WriteBytes(ms, e.Payload);
-        return ms.ToArray();
     }
 
 

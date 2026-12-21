@@ -79,6 +79,45 @@ public sealed class UniversalHubGenerator : IIncrementalGenerator
                 spc.AddSource(HintName(contract.Namespace, contract.ProxyName), Emitter.ClientProxy(contract));
         });
 
+        // mesh contracts - what one node, and every node, can be called with
+        var meshContracts = context.SyntaxProvider.ForAttributeWithMetadataName(
+            ModelBuilder.MeshAttributeName,
+            static (node, _) => node is InterfaceDeclarationSyntax,
+            static (ctx, _) => ModelBuilder.BuildMeshContract((INamedTypeSymbol)ctx.TargetSymbol, true)
+        );
+        context.RegisterSourceOutput(meshContracts, static (spc, contract) =>
+        {
+            foreach (var d in contract.Diagnostics)
+                spc.ReportDiagnostic(d.ToDiagnostic());
+
+            if (contract.Diagnostics.Count == 0)
+                spc.AddSource(HintName(contract.Namespace, contract.ProxyName), Emitter.MeshClient(contract));
+        });
+
+        // mesh nodes - dispatchers, and the proxies of a contract whose own assembly has none
+        var meshNodes = context.SyntaxProvider.CreateSyntaxProvider(
+            static (node, _) => node is ClassDeclarationSyntax { BaseList: not null },
+            static (ctx, _) => ctx.SemanticModel.GetDeclaredSymbol((ClassDeclarationSyntax)ctx.Node) is INamedTypeSymbol symbol
+                ? ModelBuilder.BuildMeshNode(symbol, ctx.SemanticModel.Compilation)
+                : null
+        ).Where(static x => x != null);
+        context.RegisterSourceOutput(meshNodes.Collect(), static (spc, all) =>
+        {
+            var external = new HashSet<string>();
+            foreach (var node in all.Distinct())
+            {
+                foreach (var d in node!.Diagnostics)
+                    spc.ReportDiagnostic(d.ToDiagnostic());
+
+                if (node.Diagnostics.Count == 0 && node.Contract.Diagnostics.Count == 0)
+                {
+                    spc.AddSource(HintName("Shiny.UniversalHubs.Generated", node.MetadataSafeName + "_MeshDispatcher"), Emitter.MeshDispatcher(node));
+                    if (!node.Contract.IsLocal && !node.Contract.HasReferencedProxy && external.Add(node.Contract.FullName))
+                        spc.AddSource(HintName(node.Contract.Namespace, node.Contract.ProxyName), Emitter.MeshClient(node.Contract));
+                }
+            }
+        });
+
         // hubs - dispatchers, IHubContext<THub>.Clients, and push senders for external contracts
         context.RegisterSourceOutput(hubs.Collect(), static (spc, all) =>
         {

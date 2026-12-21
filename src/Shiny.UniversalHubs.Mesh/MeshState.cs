@@ -3,16 +3,16 @@ namespace Shiny.UniversalHubs;
 /// <summary>
 /// Keys seen lately, bounded by count and age - what stops a flood from going round forever
 /// </summary>
-internal sealed class SeenCache(int capacity, TimeSpan lifetime)
+internal sealed class SeenCache<T>(int capacity, TimeSpan lifetime) where T : notnull
 {
     readonly object gate = new();
-    readonly Dictionary<string, DateTimeOffset> seen = new();
-    readonly Queue<(string Key, DateTimeOffset At)> order = new();
+    readonly Dictionary<T, DateTimeOffset> seen = new();
+    readonly Queue<(T Key, DateTimeOffset At)> order = new();
 
     /// <summary>
     /// True the first time <paramref name="key"/> is seen (within its lifetime)
     /// </summary>
-    public bool Add(string key, DateTimeOffset now)
+    public bool Add(T key, DateTimeOffset now)
     {
         lock (this.gate)
         {
@@ -22,6 +22,12 @@ internal sealed class SeenCache(int capacity, TimeSpan lifetime)
                 this.order.Enqueue((key, now));
             return added;
         }
+    }
+
+    public bool Contains(T key)
+    {
+        lock (this.gate)
+            return this.seen.ContainsKey(key);
     }
 
     void Prune(DateTimeOffset now)
@@ -43,7 +49,7 @@ internal sealed class MeshStore(MeshOptions options)
 {
     readonly object gate = new();
     readonly LinkedList<(MeshEnvelope Envelope, DateTimeOffset At)> items = new();
-    readonly HashSet<string> ids = new();
+    readonly HashSet<Guid> ids = new();
 
     public void Add(MeshEnvelope envelope, DateTimeOffset now)
     {
@@ -56,16 +62,16 @@ internal sealed class MeshStore(MeshOptions options)
     }
 
     /// <summary>
-    /// What a neighbour whose newest per author is <paramref name="has"/> lacks, oldest first
+    /// What a neighbour whose newest per author and line is <paramref name="has"/> lacks, oldest first
     /// </summary>
-    public List<MeshEnvelope> Missing(IReadOnlyDictionary<string, MeshSummaryEntry> has, DateTimeOffset now)
+    public List<MeshEnvelope> Missing(IReadOnlyDictionary<(string, string), MeshSummaryEntry> has, DateTimeOffset now)
     {
         lock (this.gate)
         {
             this.Prune(now);
             return this.items
                 .Select(x => x.Envelope)
-                .Where(e => !has.TryGetValue(e.Origin, out var h) || e.Epoch > h.Epoch || (e.Epoch == h.Epoch && e.Sequence > h.Sequence))
+                .Where(e => !has.TryGetValue((e.Origin, e.Line), out var h) || e.Epoch > h.Epoch || (e.Epoch == h.Epoch && e.Sequence > h.Sequence))
                 .OrderBy(e => e.Origin, StringComparer.Ordinal)
                 .ThenBy(e => e.Epoch)
                 .ThenBy(e => e.Sequence)
@@ -88,48 +94,72 @@ internal sealed class MeshStore(MeshOptions options)
 
 
 /// <summary>
+/// One count of an author's messages: what it sent to this node alone (<paramref name="Name"/> null), its broadcasts (""), or
+/// the broadcasts of one method
+/// </summary>
+internal readonly record struct MeshLine(string Origin, string? Name)
+{
+    public bool IsBroadcast => this.Name != null;
+}
+
+
+/// <summary>
 /// Puts each author's messages back in order: a message that came early waits for the ones before it, for
-/// <see cref="MeshOptions.OrderingWindow"/> at most. Broadcasts and direct messages are counted apart.
+/// <see cref="MeshOptions.OrderingWindow"/> at most. A broadcast that comes after that is dropped; a direct message, whose
+/// sender was told it arrived, is handed over late.
 /// </summary>
 internal sealed class MeshOrdering(TimeSpan window)
 {
-    sealed class Inbox
+    // authors are free to make up, so only this many are kept count of: the ones heard from last
+    const int MaxLines = 4096;
+    // missing direct messages remembered per author
+    const int MaxMissing = 1024;
+
+    sealed class Inbox(bool isStored)
     {
+        public bool IsStored => isStored;
         public long Epoch;
+        public DateTimeOffset LastHeard;
         public long Next;   // 0: not known yet - the first message heard waits, unless it is the author's first
         public readonly SortedDictionary<long, Func<Task>> Held = new();
+        public readonly SortedSet<long> Missing = new();
         public DateTimeOffset? HeldSince;
     }
 
     readonly object gate = new();
-    readonly Dictionary<(string Origin, bool Broadcast), Inbox> inboxes = new();
+    readonly Dictionary<MeshLine, Inbox> inboxes = new();
 
 
     /// <summary>
     /// What may be handed over now, in order
     /// </summary>
-    public List<Func<Task>> Offer(string origin, bool broadcast, long epoch, long sequence, Func<Task> deliver, DateTimeOffset now)
+    /// <param name="isStored">Neighbours catch each other up on this line, so what came before the first message may still come</param>
+    public List<Func<Task>> Offer(MeshLine line, long epoch, long sequence, Func<Task> deliver, DateTimeOffset now, bool isStored = true)
     {
         var ready = new List<Func<Task>>();
         lock (this.gate)
         {
-            if (!this.inboxes.TryGetValue((origin, broadcast), out var inbox))
+            if (!this.inboxes.TryGetValue(line, out var inbox))
             {
-                inbox = new Inbox { Epoch = epoch };
-                this.inboxes[(origin, broadcast)] = inbox;
+                if (this.inboxes.Count >= MaxLines)
+                    this.inboxes.Remove(this.inboxes.MinBy(x => x.Value.LastHeard).Key);
+                inbox = new Inbox(isStored) { Epoch = epoch };
+                this.inboxes[line] = inbox;
             }
 
+            inbox.LastHeard = now;
             if (epoch > inbox.Epoch)
             {
                 // the author started again: what waited from before goes now, then counting starts over
-                Release(inbox, ready);
+                Release(line, inbox, ready);
                 inbox.Epoch = epoch;
                 inbox.Next = 0;
+                inbox.Missing.Clear();
             }
 
-            var current = epoch == inbox.Epoch;
+            var current = epoch == inbox.Epoch && sequence > 0;
             var fresh = current && (inbox.Next == 0 || sequence >= inbox.Next);
-            if (fresh && (sequence == inbox.Next || (inbox.Next == 0 && sequence == 1)))
+            if (fresh && (sequence == inbox.Next || (inbox.Next == 0 && (sequence == 1 || !isStored))))
             {
                 ready.Add(deliver);
                 inbox.Next = sequence + 1;
@@ -139,6 +169,10 @@ internal sealed class MeshOrdering(TimeSpan window)
             {
                 inbox.Held.TryAdd(sequence, deliver);
                 inbox.HeldSince ??= now;
+            }
+            else if (current && inbox.Missing.Remove(sequence))
+            {
+                ready.Add(deliver);
             }
         }
         return ready;
@@ -153,37 +187,53 @@ internal sealed class MeshOrdering(TimeSpan window)
         var ready = new List<Func<Task>>();
         lock (this.gate)
         {
-            foreach (var inbox in this.inboxes.Values.Where(x => x.HeldSince is { } since && now - since >= window))
-                Release(inbox, ready);
+            foreach (var (line, inbox) in this.inboxes.Where(x => x.Value.HeldSince is { } since && now - since >= window))
+                Release(line, inbox, ready);
         }
         return ready;
     }
 
 
     /// <summary>
-    /// The newest broadcast handed over per author - what a neighbour need not send again
+    /// The newest broadcast handed over per author and line - what a neighbour need not send again
     /// </summary>
     public List<MeshSummaryEntry> Summary()
     {
         lock (this.gate)
         {
             return this.inboxes
-                .Where(x => x.Key.Broadcast && x.Value.Next > 0)
-                .Select(x => new MeshSummaryEntry(x.Key.Origin, x.Value.Epoch, x.Value.Next - 1))
+                .Where(x => x.Key.IsBroadcast && x.Value.IsStored && x.Value.Next > 0)
+                .Select(x => new MeshSummaryEntry(x.Key.Origin, x.Value.Epoch, x.Value.Next - 1, x.Key.Name!))
                 .ToList();
         }
     }
 
 
-    static void Release(Inbox inbox, List<Func<Task>> ready)
+    static void Release(MeshLine line, Inbox inbox, List<Func<Task>> ready)
     {
         if (inbox.Held.Count > 0)
         {
-            ready.AddRange(inbox.Held.Values);
-            inbox.Next = inbox.Held.Keys.Last() + 1;
+            var next = Math.Max(inbox.Next, 1);
+            foreach (var (sequence, deliver) in inbox.Held)
+            {
+                if (!line.IsBroadcast)
+                    Miss(inbox, next, sequence);
+                ready.Add(deliver);
+                next = sequence + 1;
+            }
+            inbox.Next = next;
             inbox.Held.Clear();
         }
         inbox.HeldSince = null;
+    }
+
+
+    static void Miss(Inbox inbox, long from, long until)
+    {
+        for (var i = Math.Max(from, until - MaxMissing); i < until; i++)
+            inbox.Missing.Add(i);
+        while (inbox.Missing.Count > MaxMissing)
+            inbox.Missing.Remove(inbox.Missing.Min);
     }
 
 

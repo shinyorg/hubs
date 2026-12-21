@@ -61,6 +61,11 @@ internal sealed class HubLane(HubLanes lanes, uint id, HubLaneKind kind, bool re
     public long? MaxBytes { get; set; }
 
     /// <summary>
+    /// Messages may go missing on the way, so neither side counts them
+    /// </summary>
+    public bool IsLossy { get; set; }
+
+    /// <summary>
     /// Takes each message as it arrives, instead of <see cref="Read"/>. Must not wait. Set before <see cref="Accept"/>.
     /// </summary>
     public Action<ReadOnlyMemory<byte>>? Sink { get; set; }
@@ -151,7 +156,7 @@ internal sealed class HubLane(HubLanes lanes, uint id, HubLaneKind kind, bool re
             lock (this.gate)
             {
                 this.ThrowIfOver();
-                if (lanes.IsAttached && !this.mustResume && this.sent < this.limit)
+                if (lanes.IsAttached && !this.mustResume && (this.sent < this.limit || (this.IsLossy && this.limit > 0)))
                     return (this.sent, this.epoch);
             }
             await this.senderSignal.Wait().ConfigureAwait(false);
@@ -368,6 +373,9 @@ internal sealed class HubLane(HubLanes lanes, uint id, HubLaneKind kind, bool re
     /// </summary>
     public void Consumed(int length)
     {
+        if (this.IsLossy)
+            return;
+
         long grant;
         lock (this.gate)
         {
@@ -469,7 +477,7 @@ internal sealed class HubLane(HubLanes lanes, uint id, HubLaneKind kind, bool re
                 return;
 
             this.received += this.Weight(payload.Length);
-            if (!this.accepts || this.received - this.Weight(payload.Length) >= this.granted)
+            if (!this.accepts || (!this.IsLossy && this.received - this.Weight(payload.Length) >= this.granted))
                 problem = new HubProtocolException("The other side sent more than it was allowed to");
             else if (this.MaxBytes is { } max && this.received > max)
                 problem = new HubException($"The other side sent more than the {max} bytes this hub takes");

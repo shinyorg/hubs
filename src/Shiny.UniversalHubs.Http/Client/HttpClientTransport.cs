@@ -49,6 +49,21 @@ public static class HttpHubClientExtensions
     }
 
 
+    /// <summary>
+    /// Hosts and connects over HTTP, finding each other over mDNS on the local network
+    /// </summary>
+    /// <param name="mdnsServiceType"><c>_{name}._tcp</c> unless given - iOS apps list it in NSBonjourServices</param>
+    /// <param name="configure">Timeouts and the HTTP stack, for connecting</param>
+    public static T UseHttp<T>(this T builder, string? mdnsServiceType = null, Action<HttpClientTransportOptions>? configure = null) where T : class, ITwoWayTransportBuilder
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        var type = mdnsServiceType ?? $"_{builder.Name}._tcp";
+        UniversalHubProtocol.ValidateServiceType(type);
+        builder.AddTransport(hub => hub.UseHttp(type), client => client.UseHttp(type, configure));
+        return builder;
+    }
+
+
     static UniversalHubClientOptions AddSse(UniversalHubClientOptions options, HttpClientTransportOptions http)
         => options.UseTransport(
             sp => new HttpSseClientTransport(

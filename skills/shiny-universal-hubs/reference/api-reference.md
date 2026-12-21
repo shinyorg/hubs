@@ -732,33 +732,52 @@ public interface IDynamicHubCalls
 ## Mesh (`Shiny.UniversalHubs.Mesh`)
 
 ```csharp
-public static UniversalServerBuilder Mesh(this UniversalServerBuilder server, string name, MeshIdentity identity, Action<MeshBuilder> configure);
-// adds the link hub (named name, MaxClients null, its own JSON serializer), leaves HostId alone,
-// registers IUniversalHubClientFactory<link>, IMesh. One mesh per server.
+[AttributeUsage(Interface)] public sealed class MeshContractAttribute : Attribute;
+[AttributeUsage(Method)] public sealed class MeshDirectAttribute : Attribute;               // never broadcast
+[AttributeUsage(Method)] public sealed class MeshBroadcastAttribute : Attribute { public int MaxHops { get; set; } public bool CatchUp { get; set; } = true; }
+// generated per contract: {Name}MeshClient (one node), {Name}MeshExtensions (on MeshAll<T>)
 
-public sealed class MeshBuilder
+public static UniversalServerBuilder Mesh<TContract, TNode>(this UniversalServerBuilder server, string name, Action<MeshBuilder> configure) where TNode : MeshNode<TContract>;
+// adds the link hub (named name), leaves HostId alone, registers IMesh. One mesh per server.
+
+public abstract class MeshNode<TContract>                         // one instance and DI scope per message
 {
-    public MeshBuilder Hub(Action<UniversalHubBuilder> configure);                 // required: the link hub's transports
-    public MeshBuilder Links(Action<UniversalHubClientOptions> configure);         // required: how to dial neighbours (AutomaticReconnect forced off)
+    public MeshCallerContext Context { get; }
+    public IMesh Mesh { get; }
+    public TContract Sender { get; }
+    public MeshAll<TContract> All { get; }
+    public TContract Node(string nodeId);
+}
+public sealed record MeshCallerContext(string NodeId, int Hops, DateTimeOffset Sent, bool IsBroadcast);
+
+public sealed class MeshBuilder : ITwoWayTransportBuilder         // at least one transport
+{
+    // from the transport packages, in the order to try them:
+    //   UseHttp(string? mdnsServiceType = null, Action<HttpClientTransportOptions>? configure = null)      _{name}._tcp
+    //   UseMultipeer(string? serviceType = null, string? displayName = null)                                {name}-mc
+    //   UseNearby(string? serviceId = null)                                                                 the app's id
+    //   UseBluetoothLE(string? serviceUuid = null, string? characteristicUuid = null)                       v5 UUIDs of the name
     public MeshBuilder Configure(Action<MeshOptions> configure);
-    public MeshBuilder Topic<T, THandler>(string name, JsonTypeInfo<T> typeInfo, int? ttl = null) where THandler : class, IMeshHandler<T>;
-    public MeshBuilder Topic<T>(string name, JsonTypeInfo<T> typeInfo, int? ttl = null);                 // send only
-    public MeshBuilder Request<TRequest, TResult, THandler>(string name, JsonTypeInfo<TRequest> request, JsonTypeInfo<TResult> result) where THandler : class, IMeshRequestHandler<TRequest, TResult>;
-    public MeshBuilder Request<TRequest, TResult>(string name, JsonTypeInfo<TRequest> request, JsonTypeInfo<TResult> result);   // ask only
-    public MeshBuilder Files<THandler>(string directory) where THandler : class, IMeshFileHandler;     // without it, files are refused
-    public MeshBuilder MediaChannels(int maxPacketSize = 16 * 1024);                                    // without it, media channels are refused
+    public MeshBuilder Serializer(IHubSerializer serializer);     // the whole mesh's; default the app's IHubSerializer
+    public MeshBuilder Identity(MeshIdentity identity);           // default: IHubKeyStore, else a file in the app's data folder
     public MeshBuilder Trust<TTrust>() where TTrust : class, IMeshTrust;
+    public MeshBuilder Trust(Func<IServiceProvider, IMeshTrust> create);
     public MeshBuilder Trust(Func<string, ReadOnlyMemory<byte>, CancellationToken, ValueTask<bool>> trust);
 }
-// handlers / trust are resolved from DI (TryAddSingleton when not registered). Topic names: unique, not "mesh.*";
-// one topic and one request topic per type. Mistakes throw at registration.
+
+public interface ITwoWayTransportBuilder                          // in the core, for transports to extend
+{
+    string Name { get; }
+    UniversalServerBuilder Server { get; }
+    void AddTransport(Action<UniversalHubBuilder> host, Action<UniversalHubClientOptions> client);
+}
 
 public sealed class MeshOptions
 {
     public int MaxNeighbors { get; set; } = 4;                    // a full node still takes a node with no links
     public int DefaultTtl { get; set; } = 8;                      // 1-255
     public TimeSpan OrderingWindow { get; set; } = 2s;
-    public TimeSpan DeliveryTimeout { get; set; } = 30s;          // SendTo, Ask, file pieces, media open
+    public TimeSpan DeliveryTimeout { get; set; } = 30s;          // calls to one node; with a file or media, since it last moved
     public TimeSpan RetryInterval { get; set; } = 1s;             // doubles, up to 8x
     public int StoreCapacity { get; set; } = 1000;                // broadcasts kept for catch-up
     public TimeSpan StoreLifetime { get; set; } = 1h;
@@ -766,43 +785,30 @@ public sealed class MeshOptions
     public TimeSpan TrustLifetime { get; set; } = 5min;
     public int FileChunkSize { get; set; } = 16 KB;               // 1-128 KB
     public int FileWindow { get; set; } = 8;
-    public TimeSpan FileIdleTimeout { get; set; } = 2min;
+    public long? MaxFileSize { get; set; } = 100 MB;
+    public int MaxMediaPacketSize { get; set; } = 16 KB;
+    public int MaxConcurrentCalls { get; set; } = 32;             // ones with files or media are counted apart
+    public TimeSpan EncryptionKeyLifetime { get; set; } = 1h;
     public TimeProvider TimeProvider { get; set; } = TimeProvider.System;
 }
 
 public interface IMesh
 {
-    string NodeId { get; }
+    string NodeId { get; }                                         // throws before Start, unless Identity(...) was given
     bool IsRunning { get; }
-    Task Start(CancellationToken cancellationToken = default);     // StartHub<link hub>, then discover and dial
+    Task Start(CancellationToken cancellationToken = default);
     Task Stop();
+    MeshAll<T> All<T>() where T : class;                           // the contract's broadcasts
+    T Node<T>(string nodeId) where T : class;                      // the contract, on one node, encrypted
     IReadOnlyList<MeshNeighbor> Neighbors { get; }
     event EventHandler? NeighborsChanged;
     IReadOnlyList<MeshNodeInfo> Nodes { get; }                     // heard lately, with the route
-    Task Broadcast<T>(T body, CancellationToken cancellationToken = default);
-    Task SendTo<T>(string nodeId, T body, CancellationToken cancellationToken = default);          // on ack
-    Task<TResult> Ask<TRequest, TResult>(string nodeId, TRequest request, CancellationToken cancellationToken = default);
-    Task<MeshFileTransferResult> SendFile(string nodeId, string filePath, string? remoteFileName = null, IProgress<HubTransferProgress>? progress = null, CancellationToken cancellationToken = default);
-    Task<IHubMediaChannel> OpenMediaChannel(string nodeId, CancellationToken cancellationToken = default);   // ConnectionId = the other node id
-    event EventHandler<MeshMediaChannelEventArgs>? MediaChannelOpened;
 }
 
-public interface IMeshHandler<T> { Task OnMessage(MeshMessage<T> message, CancellationToken cancellationToken); }   // one at a time, in order per author
-public interface IMeshRequestHandler<TRequest, TResult> { Task<TResult> OnRequest(MeshMessage<TRequest> request, CancellationToken cancellationToken); }
-public interface IMeshFileHandler
-{
-    ValueTask<bool> Accept(MeshFileOffer offer, CancellationToken cancellationToken);
-    Task Received(MeshReceivedFile file, CancellationToken cancellationToken);
-}
 public interface IMeshTrust { ValueTask<bool> TrustOrigin(string nodeId, ReadOnlyMemory<byte> publicKey, CancellationToken cancellationToken); }
 
-public sealed record MeshMessage<T>(T Body, string From, long Sequence, int Hops, DateTimeOffset Sent, bool IsBroadcast);
 public sealed record MeshNeighbor(string NodeId, bool Dialed, int Neighbors, DateTimeOffset LinkedAt);
 public sealed record MeshNodeInfo(string NodeId, string Via, int Hops, DateTimeOffset LastHeard);
-public sealed record MeshFileOffer(string From, string FileName, long Size);
-public sealed record MeshReceivedFile(string From, string FileName, string FilePath, long Size);
-public sealed record MeshFileTransferResult(string NodeId, string FileName, long Size, TimeSpan Elapsed);
-public sealed record MeshMediaChannelEventArgs(string NodeId, IHubMediaChannel Channel);
 
 public sealed class MeshIdentity : IDisposable          // ECDSA P-256
 {
@@ -817,12 +823,11 @@ public sealed class MeshIdentity : IDisposable          // ECDSA P-256
 }
 
 public class MeshDeliveryException : HubException { public string NodeId { get; } }       // not acked / answered in time
-public class MeshRequestException : HubException { public string? RemoteErrorType { get; } }   // handler threw, refused, no handler
+public class MeshRequestException : HubException { public string? RemoteErrorType { get; } }   // the node's method threw, or it has none of that name
 
 public static class MeshProtocol
 {
     public const int Version = 1;                        // the mesh wire; a link between versions is refused
-    public const string SystemTopicPrefix = "mesh.";
     public const string NodeIdProperty = "mesh.node";    // the dialer's claimed node id in the handshake properties
 }
 ```

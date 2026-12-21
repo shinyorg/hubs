@@ -114,6 +114,11 @@ public sealed class UniversalServerBuilder
     internal Dictionary<Type, Action<IServiceCollection, UniversalServerBuilder>> TransportSetups { get; } = new();
 
     /// <summary>
+    /// The options of the transports set up once for the whole server, for <see cref="ITwoWayTransportBuilder"/> to share
+    /// </summary>
+    internal Dictionary<Type, object> TransportOptions { get; } = new();
+
+    /// <summary>
     /// Registrations an add-on transport makes once the server is set up
     /// </summary>
     internal List<Action<IServiceCollection>> ServiceActions { get; } = new();

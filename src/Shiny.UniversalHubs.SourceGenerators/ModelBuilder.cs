@@ -5,7 +5,7 @@ using Microsoft.CodeAnalysis.CSharp;
 
 namespace Shiny.UniversalHubs.SourceGenerators;
 
-static class ModelBuilder
+static partial class ModelBuilder
 {
     public const string AttributeName = "Shiny.UniversalHubs.UniversalHubContractAttribute";
     public const string DeliveryAttributeName = "Shiny.UniversalHubs.HubDeliveryAttribute";
@@ -481,37 +481,7 @@ static class ModelBuilder
             ));
         }
 
-        var bindings = new List<HubMethodBinding>();
-        var contractMethods = new[] { contract }.Concat(contract.AllInterfaces)
-            .SelectMany(x => x.GetMembers())
-            .OfType<IMethodSymbol>()
-            .Where(x => x.MethodKind == MethodKind.Ordinary && !x.IsStatic)
-            .ToList();
-
-        foreach (var cm in contractMethods)
-        {
-            var wireParams = cm.Parameters.Where(x => !IsCancellationToken(x.Type)).Select(x => x.Type).ToList();
-            var match = AllMembers(hub)
-                .OfType<IMethodSymbol>()
-                .Where(x => x.Name == cm.Name && x.MethodKind == MethodKind.Ordinary && !x.IsStatic && !x.IsGenericMethod && x.DeclaredAccessibility == Accessibility.Public)
-                .Select(x => (Method: x, PassToken: Matches(x, wireParams, cm.ReturnType)))
-                .FirstOrDefault(x => x.PassToken != null);
-
-            if (match.Method == null)
-            {
-                var sig = $"{cm.ReturnType.ToDisplayString()} {cm.Name}({string.Join(", ", wireParams.Select(x => x.ToDisplayString()))})";
-                diagnostics.Add(DiagnosticInfo.Create(
-                    Diagnostics.HubMethodMismatch,
-                    location,
-                    $"'{hub.Name}' does not implement '{sig}' from {contract.Name} (a trailing CancellationToken parameter is optional{(cm.ReturnsVoid ? ", and it may return Task" : "")})"
-                ));
-            }
-            else
-            {
-                bindings.Add(new HubMethodBinding(cm.Name, match.PassToken!.Value, !match.Method.ReturnsVoid));
-            }
-        }
-
+        var bindings = Bind(hub, contract, diagnostics);
         var ns = hub.ContainingNamespace.IsGlobalNamespace ? null : hub.ContainingNamespace.ToDisplayString();
         return new HubModel(
             hub.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
@@ -524,6 +494,46 @@ static class ModelBuilder
             BuildConstructors(hub),
             diagnostics.ToArray()
         );
+    }
+
+
+    /// <summary>
+    /// The public methods of <paramref name="type"/> that implement the contract's, with a diagnostic for each one missing
+    /// </summary>
+    static List<HubMethodBinding> Bind(INamedTypeSymbol type, INamedTypeSymbol contract, List<DiagnosticInfo> diagnostics)
+    {
+        var location = type.Locations.FirstOrDefault();
+        var bindings = new List<HubMethodBinding>();
+        var contractMethods = new[] { contract }.Concat(contract.AllInterfaces)
+            .SelectMany(x => x.GetMembers())
+            .OfType<IMethodSymbol>()
+            .Where(x => x.MethodKind == MethodKind.Ordinary && !x.IsStatic)
+            .ToList();
+
+        foreach (var cm in contractMethods)
+        {
+            var wireParams = cm.Parameters.Where(x => !IsCancellationToken(x.Type)).Select(x => x.Type).ToList();
+            var match = AllMembers(type)
+                .OfType<IMethodSymbol>()
+                .Where(x => x.Name == cm.Name && x.MethodKind == MethodKind.Ordinary && !x.IsStatic && !x.IsGenericMethod && x.DeclaredAccessibility == Accessibility.Public)
+                .Select(x => (Method: x, PassToken: Matches(x, wireParams, cm.ReturnType)))
+                .FirstOrDefault(x => x.PassToken != null);
+
+            if (match.Method == null)
+            {
+                var sig = $"{cm.ReturnType.ToDisplayString()} {cm.Name}({string.Join(", ", wireParams.Select(x => x.ToDisplayString()))})";
+                diagnostics.Add(DiagnosticInfo.Create(
+                    Diagnostics.HubMethodMismatch,
+                    location,
+                    $"'{type.Name}' does not implement '{sig}' from {contract.Name} (a trailing CancellationToken parameter is optional{(cm.ReturnsVoid ? ", and it may return Task" : "")})"
+                ));
+            }
+            else
+            {
+                bindings.Add(new HubMethodBinding(cm.Name, match.PassToken!.Value, !match.Method.ReturnsVoid));
+            }
+        }
+        return bindings;
     }
 
 

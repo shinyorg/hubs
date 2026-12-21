@@ -51,6 +51,14 @@ static class Diagnostics
         "SUH013", "Files, media and streams can't be used like this", "{0}", Category, DiagnosticSeverity.Error, true);
 
 
+    public static readonly DiagnosticDescriptor UnsupportedMeshMember = new(
+        "SUH014", "Unsupported in a mesh contract", "{0}", Category, DiagnosticSeverity.Error, true);
+
+
+    public static readonly DiagnosticDescriptor InvalidMeshBroadcast = new(
+        "SUH015", "[MeshBroadcast] can't be used like this", "{0}", Category, DiagnosticSeverity.Error, true);
+
+
     public static DiagnosticDescriptor ById(string id) => id switch
     {
         "SUH001" => HubMethodMismatch,
@@ -65,6 +73,8 @@ static class Diagnostics
         "SUH011" => ContractTypeNotExported,
         "SUH012" => InvalidDelivery,
         "SUH013" => InvalidLane,
+        "SUH014" => UnsupportedMeshMember,
+        "SUH015" => InvalidMeshBroadcast,
         _ => UnsupportedParameter
     };
 }

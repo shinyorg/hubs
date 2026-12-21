@@ -84,6 +84,13 @@ public partial class RoomViewModel(ShellServices shell, IPlatform platform, Mesh
     }
 
 
+    partial void OnTextChanged(string value)
+    {
+        if (!String.IsNullOrEmpty(value))
+            _ = this.Try(app.IAmTyping);
+    }
+
+
     void OnChanged(object? sender, EventArgs e) => platform.InvokeOnMainThread(this.Refresh);
 
 
@@ -97,6 +104,8 @@ public partial class RoomViewModel(ShellServices shell, IPlatform platform, Mesh
             : neighbors == 0
                 ? $"You are {app.MyName} ({mesh.NodeId[..6]}) - looking for neighbours…"
                 : $"You are {app.MyName} - {neighbors} neighbour{(neighbors == 1 ? "" : "s")}{(further == 0 ? "" : $", {further} further away")}";
+        if (app.Typist is { } typist)
+            this.Status = $"{typist} is typing…";
         this.NodesText = $"Nodes ({mesh.Nodes.Count})";
 
         foreach (var line in app.Room.Skip(this.Lines.Count))

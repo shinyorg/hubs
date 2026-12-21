@@ -6,34 +6,60 @@ using Shiny.UniversalHubs.Tests;
 namespace Shiny.UniversalHubs.AotTests;
 
 public record Chat(string Text);
-public record Ask(string Text);
 public record Answer(string Text);
 
 [JsonSerializable(typeof(Chat))]
-[JsonSerializable(typeof(Ask))]
 [JsonSerializable(typeof(Answer))]
+[JsonSerializable(typeof(string))]
 partial class MeshJson : JsonSerializerContext;
 
 
-sealed class Inbox : IMeshHandler<Chat>, IMeshRequestHandler<Ask, Answer>, IMeshFileHandler
+[MeshContract]
+public interface ITalk
+{
+    Task Post(Chat chat);
+    [MeshDirect] Task Note(Chat chat);
+    [MeshBroadcast(MaxHops = 3, CatchUp = false)] Task Typing();
+    Task<Answer> Ask(string text);
+    Task Photo(HubFile photo);
+    Task<HubFile> Fetch();
+    Task Listen(HubMedia media);
+}
+
+
+public sealed class Inbox
 {
     public ConcurrentQueue<string> Texts { get; } = new();
-    public ConcurrentQueue<MeshReceivedFile> Files { get; } = new();
+    public long FileBytes;
+    public int Packets;
+}
 
-    public Task OnMessage(MeshMessage<Chat> message, CancellationToken cancellationToken)
+
+public sealed class TalkNode(Inbox inbox) : MeshNode<ITalk>
+{
+    public Task Post(Chat chat) => this.Heard(chat.Text);
+    public Task Note(Chat chat) => this.Heard(chat.Text);
+    public Task Typing() => this.Heard("typing");
+    public Task<Answer> Ask(string text) => Task.FromResult(new Answer(text.ToUpperInvariant()));
+    public Task<HubFile> Fetch() => Task.FromResult(HubFile.FromStream(new MemoryStream(new byte[50_000]), "fetched.bin", 50_000));
+
+    public async Task Photo(HubFile photo)
     {
-        this.Texts.Enqueue(message.Body.Text);
-        return Task.CompletedTask;
+        using var bytes = new MemoryStream();
+        await using (var stream = photo.OpenRead())
+            await stream.CopyToAsync(bytes);
+        Interlocked.Add(ref inbox.FileBytes, bytes.Length);
     }
 
-    public Task<Answer> OnRequest(MeshMessage<Ask> request, CancellationToken cancellationToken)
-        => Task.FromResult(new Answer(request.Body.Text.ToUpperInvariant()));
-
-    public ValueTask<bool> Accept(MeshFileOffer offer, CancellationToken cancellationToken) => ValueTask.FromResult(true);
-
-    public Task Received(MeshReceivedFile file, CancellationToken cancellationToken)
+    public async Task Listen(HubMedia media)
     {
-        this.Files.Enqueue(file);
+        await foreach (var _ in media.Receive())
+            Interlocked.Increment(ref inbox.Packets);
+    }
+
+    Task Heard(string text)
+    {
+        inbox.Texts.Enqueue(text);
         return Task.CompletedTask;
     }
 }
@@ -44,82 +70,81 @@ sealed class Inbox : IMeshHandler<Chat>, IMeshRequestHandler<Ask, Answer>, IMesh
 /// </summary>
 static class MeshChecks
 {
-    const string ServiceType = "aot-mc";
-
     public static async Task<int> Run()
     {
-        var root = Path.Combine(Path.GetTempPath(), "universalhubs-aot-mesh", Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(root);
+        Json.AddContext(MeshJson.Default);
         var air = new FakeMeshAir();
         air.InRange("A", "B");
         air.InRange("B", "C");
-        ServiceProvider[] nodes = [Node(air, "A", root), Node(air, "B", root), Node(air, "C", root)];
+        ServiceProvider[] nodes = [Node(air, "A"), Node(air, "B"), Node(air, "C")];
         var meshes = nodes.Select(x => x.GetRequiredService<IMesh>()).ToArray();
         var last = nodes[2].GetRequiredService<Inbox>();
-        var lastId = meshes[2].NodeId;
         var failed = 0;
 
         foreach (var mesh in meshes)
             await mesh.Start();
+        var all = meshes[0].All<ITalk>();
+        var far = meshes[0].Node<ITalk>(meshes[2].NodeId);
 
         failed += await Check("Mesh links", () => Until(() => meshes[1].Neighbors.Count == 2));
         failed += await Check("Mesh broadcast", async () =>
         {
-            await meshes[0].Broadcast(new Chat("hello"));
-            await Until(() => last.Texts.Contains("hello"));
+            await all.Post(new Chat("hello"));
+            await all.Typing();
+            await Until(() => last.Texts.Contains("hello") && last.Texts.Contains("typing"));
         });
-        failed += await Check("Mesh direct", async () =>
+        failed += await Check("Mesh message to one node, encrypted", async () =>
         {
-            await meshes[0].SendTo(lastId, new Chat("just you"));
+            await far.Note(new Chat("just you"));
             await Until(() => last.Texts.Contains("just you"));
         });
-        failed += await Check("Mesh request", async () =>
+        failed += await Check("Mesh call", async () =>
         {
-            var answer = await meshes[0].Ask<Ask, Answer>(lastId, new Ask("shout"));
+            var answer = await far.Ask("shout");
             if (answer.Text != "SHOUT")
                 throw new InvalidOperationException($"answered {answer.Text}");
         });
-        failed += await Check("Mesh file", async () =>
+        failed += await Check("Mesh files", async () =>
         {
-            var path = Path.Combine(root, "photo.bin");
-            await File.WriteAllBytesAsync(path, new byte[100_000]);
-            await meshes[0].SendFile(lastId, path);
-            await Until(() => last.Files.Any(x => x.Size == 100_000));
+            await far.Photo(HubFile.FromStream(new MemoryStream(new byte[100_000]), "photo.bin", 100_000));
+            if (last.FileBytes != 100_000)
+                throw new InvalidOperationException($"{last.FileBytes} bytes arrived");
+
+            await using var fetched = await far.Fetch();
+            using var bytes = new MemoryStream();
+            await using (var stream = fetched.OpenRead())
+                await stream.CopyToAsync(bytes);
+            if (bytes.Length != 50_000)
+                throw new InvalidOperationException($"{bytes.Length} bytes came back");
         });
         failed += await Check("Mesh media", async () =>
         {
-            var arrived = 0;
-            meshes[2].MediaChannelOpened += async (_, e) =>
-            {
-                await foreach (var packet in e.Channel.Receive())
-                    Interlocked.Increment(ref arrived);
-            };
-            await using var channel = await meshes[0].OpenMediaChannel(lastId);
-            await channel.Send(new byte[200]);
-            await Until(() => Volatile.Read(ref arrived) == 1);
+            var media = new HubMedia(HubMediaMode.Reliable);
+            var call = far.Listen(media);
+            for (var i = 0; i < 50; i++)
+                await media.Send(new byte[200]);
+            await media.DisposeAsync();
+            await call;
+            if (last.Packets != 50)
+                throw new InvalidOperationException($"{last.Packets} packets arrived");
         });
 
         foreach (var mesh in meshes)
             await mesh.Stop();
         foreach (var node in nodes)
             await node.DisposeAsync();
-        Directory.Delete(root, true);
         return failed;
     }
 
 
-    static ServiceProvider Node(FakeMeshAir air, string name, string root) => new ServiceCollection()
+    static ServiceProvider Node(FakeMeshAir air, string name) => new ServiceCollection()
         .AddLogging()
+        .AddSingleton<Inbox>()
         .AddSingleton(air.Device(name))
         .AddUniversalServer(server => server
-            .Multipeer(ServiceType, o => o.DisplayName = name)
-            .Mesh("aotmesh", MeshIdentity.Create(), mesh => mesh
-                .Hub(h => h.UseMultipeer())
-                .Links(o => o.UseMultipeer(ServiceType, mc => mc.DisplayName = name))
-                .Topic<Chat, Inbox>("chat", MeshJson.Default.Chat)
-                .Request<Ask, Answer, Inbox>("ask", MeshJson.Default.Ask, MeshJson.Default.Answer)
-                .Files<Inbox>(Path.Combine(root, name))
-                .MediaChannels()))
+            .Mesh<ITalk, TalkNode>("aotmesh", mesh => mesh
+                .UseMultipeer(displayName: name)
+                .Identity(MeshIdentity.Create())))
         .BuildServiceProvider();
 
 

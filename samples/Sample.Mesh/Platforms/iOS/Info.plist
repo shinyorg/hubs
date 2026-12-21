@@ -49,9 +49,9 @@
 	<string>The local network links this phone with others nearby running the mesh</string>
 	<key>NSBonjourServices</key>
 	<array>
-		<string>_unimeshdemo._tcp</string>
-		<string>_unimesh-mc._tcp</string>
-		<string>_unimesh-mc._udp</string>
+		<string>_meshdemo._tcp</string>
+		<string>_meshdemo-mc._tcp</string>
+		<string>_meshdemo-mc._udp</string>
 	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>

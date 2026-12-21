@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 
@@ -11,12 +12,19 @@ namespace Shiny.UniversalHubs;
 internal abstract class MeshLink
 {
     const int QueueSize = 1024;
+    const int LiveQueueSize = 32;
+    const int LiveInARow = 4;
     const int InFlight = 16;
 
     readonly Channel<MeshEnvelope> queue = Channel.CreateBounded<MeshEnvelope>(
         new BoundedChannelOptions(QueueSize) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
+    // media is only worth something fresh: a short line of its own, ahead of the rest
+    readonly Channel<MeshEnvelope> live = Channel.CreateBounded<MeshEnvelope>(
+        new BoundedChannelOptions(LiveQueueSize) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
+    readonly AsyncSignal waiting = new();
     readonly SemaphoreSlim window = new(InFlight, InFlight);
     readonly CancellationTokenSource closing = new();
+    int liveSent;
 
 
     protected MeshLink(string nodeId, string dialer, DateTimeOffset linkedAt)
@@ -40,7 +48,11 @@ internal abstract class MeshLink
     public ILogger? Logger { get; init; }
 
 
-    public void Enqueue(MeshEnvelope envelope) => this.queue.Writer.TryWrite(envelope);
+    public void Enqueue(MeshEnvelope envelope)
+    {
+        (envelope.Kind == MeshKind.LanePacket ? this.live : this.queue).Writer.TryWrite(envelope);
+        this.waiting.Set();
+    }
 
 
     public void StartPump() => _ = this.Pump();
@@ -50,16 +62,42 @@ internal abstract class MeshLink
     {
         try
         {
-            await foreach (var envelope in this.queue.Reader.ReadAllAsync(this.closing.Token).ConfigureAwait(false))
+            while (true)
             {
+                // the room first and the message after it: while there is none, newer media takes the place of older
                 await this.window.WaitAsync(this.closing.Token).ConfigureAwait(false);
-                _ = this.SendOne(envelope);
+                _ = this.SendOne(await this.Next().ConfigureAwait(false));
             }
         }
         catch (OperationCanceledException)
         {
             // closed
         }
+    }
+
+
+    async ValueTask<MeshEnvelope> Next()
+    {
+        MeshEnvelope? next;
+        while (!this.TryNext(out next))
+        {
+            this.closing.Token.ThrowIfCancellationRequested();
+            await this.waiting.Wait().ConfigureAwait(false);
+        }
+        return next;
+    }
+
+
+    // media goes first, but a link too slow for all of it still has to get the rest across
+    bool TryNext([NotNullWhen(true)] out MeshEnvelope? next)
+    {
+        if (this.liveSent < LiveInARow && this.live.Reader.TryRead(out next))
+        {
+            this.liveSent++;
+            return true;
+        }
+        this.liveSent = 0;
+        return this.queue.Reader.TryRead(out next) || this.live.Reader.TryRead(out next);
     }
 
 
@@ -106,8 +144,10 @@ internal abstract class MeshLink
     public void StopPump()
     {
         this.queue.Writer.TryComplete();
+        this.live.Writer.TryComplete();
         if (!this.closing.IsCancellationRequested)
             this.closing.Cancel();
+        this.waiting.Set();
     }
 }
 
@@ -135,7 +175,7 @@ internal sealed class InboundMeshLink(string nodeId, string dialer, DateTimeOffs
 /// <summary>
 /// The mesh's link hub: what a neighbour that connected to this node calls. Everything goes straight to the node.
 /// </summary>
-internal sealed class MeshLinkHub(MeshNode node) : UniversalHub<IMeshLink>
+internal sealed class MeshLinkHub(MeshRuntime node) : UniversalHub<IMeshLink>
 {
     public Task<MeshHello> Hello(MeshHello hello) => Task.FromResult(node.InboundHello(this.Connection, hello));
 

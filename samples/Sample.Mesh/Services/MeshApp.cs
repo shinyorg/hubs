@@ -1,35 +1,8 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
-using System.Text.Json.Serialization;
 using Shiny.UniversalHubs;
 
 namespace MeshSample.Services;
-
-/// <summary>
-/// The name a node goes by - broadcast when it joins and whenever it changes
-/// </summary>
-public record Profile(string Name, string Platform);
-
-/// <summary>
-/// A line in the room, broadcast to every node
-/// </summary>
-public record Post(string Text);
-
-/// <summary>
-/// A private message to one node
-/// </summary>
-public record Note(string Text);
-
-public record Ping(DateTimeOffset Sent);
-public record Pong(string Name, int Neighbors);
-
-[JsonSerializable(typeof(Profile))]
-[JsonSerializable(typeof(Post))]
-[JsonSerializable(typeof(Note))]
-[JsonSerializable(typeof(Ping))]
-[JsonSerializable(typeof(Pong))]
-public partial class MeshJson : JsonSerializerContext;
-
 
 /// <summary>One line in the room</summary>
 /// <param name="Hops">How many devices it crossed: 1 straight from its author, 0 for this device's own</param>
@@ -52,15 +25,9 @@ public record NodeEvent(string Text, bool Mine, DateTimeOffset At)
 
 
 /// <summary>
-/// The app's side of the mesh: it handles every topic (the mesh resolves it from DI as their handler) and keeps what
-/// came in for the pages.
+/// What this phone knows and does in the mesh: what came in (<see cref="ChatNode"/> puts it here) and the calls the pages make
 /// </summary>
-public class MeshApp(IMesh mesh) :
-    IMeshHandler<Profile>,
-    IMeshHandler<Post>,
-    IMeshHandler<Note>,
-    IMeshRequestHandler<Ping, Pong>,
-    IMeshFileHandler
+public class MeshApp(IMesh mesh)
 {
     const int StreamPacketsPerSecond = 20;
     const int StreamSeconds = 5;
@@ -71,6 +38,8 @@ public class MeshApp(IMesh mesh) :
     readonly Dictionary<string, Profile> profiles = new();
     readonly Dictionary<string, List<NodeEvent>> events = new();
     bool started;
+    DateTimeOffset typedAt;
+    (string NodeId, DateTimeOffset At)? typing;
 
     public IMesh Mesh => mesh;
 
@@ -100,7 +69,6 @@ public class MeshApp(IMesh mesh) :
                 return;
             this.started = true;
         }
-        mesh.MediaChannelOpened += this.OnStream;
         await mesh.Start();
         await this.AnnounceMe();
     }
@@ -109,7 +77,7 @@ public class MeshApp(IMesh mesh) :
     /// <summary>
     /// Tells every node this one's name. Late comers get it too: broadcasts are kept, and handed to nodes that link up later.
     /// </summary>
-    public Task AnnounceMe() => mesh.Broadcast(new Profile(this.MyName, DeviceInfo.Current.Platform.ToString()));
+    public Task AnnounceMe() => mesh.All<IChat>().Introduce(new Profile(this.MyName, DeviceInfo.Current.Platform.ToString()));
 
 
     public string NameOf(string nodeId)
@@ -147,7 +115,7 @@ public class MeshApp(IMesh mesh) :
 
     public async Task Post(string text)
     {
-        await mesh.Broadcast(new Post(text));
+        await mesh.All<IChat>().Post(text);
         this.AddLine(new RoomLine(this.MyName, text, 0, DateTimeOffset.Now));
     }
 
@@ -157,7 +125,7 @@ public class MeshApp(IMesh mesh) :
     /// </summary>
     public async Task SendNote(string nodeId, string text)
     {
-        await mesh.SendTo(nodeId, new Note(text));
+        await mesh.Node<IChat>(nodeId).Note(text);
         this.AddEvent(nodeId, $"✉️ {text}", true);
     }
 
@@ -165,132 +133,116 @@ public class MeshApp(IMesh mesh) :
     public async Task PingNode(string nodeId)
     {
         var watch = Stopwatch.StartNew();
-        var pong = await mesh.Ask<Ping, Pong>(nodeId, new Ping(DateTimeOffset.Now));
+        var pong = await mesh.Node<IChat>(nodeId).Ping();
         this.AddEvent(nodeId, $"🏓 {pong.Name} answered in {watch.ElapsedMilliseconds} ms - it has {pong.Neighbors} neighbour{(pong.Neighbors == 1 ? "" : "s")}", true);
     }
 
 
-    public async Task SendFile(string nodeId, FileResult file, IProgress<HubTransferProgress> progress)
+    public async Task SendFile(string nodeId, FileResult picked, Action<HubTransferProgress> progress)
     {
-        // the mesh reads from a path: copy the picked file somewhere it can
-        var path = Path.Combine(FileSystem.CacheDirectory, file.FileName);
-        await using (var source = await file.OpenReadAsync())
-        await using (var target = File.Create(path))
-            await source.CopyToAsync(target);
+        await using var source = await picked.OpenReadAsync();
+        var file = HubFile.FromStream(source, picked.FileName, source.CanSeek ? source.Length : null);
+        var sent = 0L;
+        file.Progress += (_, p) =>
+        {
+            sent = p.BytesTransferred;
+            progress(p);
+        };
 
-        try
-        {
-            var result = await mesh.SendFile(nodeId, path, file.FileName, progress);
-            var kb = result.Size / 1024.0;
-            var seconds = Math.Max(result.Elapsed.TotalSeconds, 0.001);
-            this.AddEvent(nodeId, $"📎 Sent {result.FileName} ({kb:N0} KB in {result.Elapsed.TotalSeconds:N1} s, {kb / seconds:N0} KB/s)", true);
-        }
-        finally
-        {
-            File.Delete(path);
-        }
+        // done once the other phone's method is, so once it has saved the file
+        var watch = Stopwatch.StartNew();
+        await mesh.Node<IChat>(nodeId).SendFile(file);
+        var kb = sent / 1024.0;
+        var seconds = Math.Max(watch.Elapsed.TotalSeconds, 0.001);
+        this.AddEvent(nodeId, $"📎 Sent {picked.FileName} ({kb:N0} KB in {seconds:N1} s, {kb / seconds:N0} KB/s)", true);
     }
 
 
     /// <summary>
-    /// Opens a media channel and sends numbered packets for a few seconds - the other end counts what arrived. Media is
-    /// best effort: nothing is retried, so a busy hop shows up as loss rather than delay.
+    /// Sends numbered packets for a few seconds, and hears how many arrived. Live media is best effort: nothing is retried, so
+    /// a busy hop shows up as loss rather than delay.
     /// </summary>
     public async Task Stream(string nodeId)
     {
         var total = StreamPacketsPerSecond * StreamSeconds;
-        await using var channel = await mesh.OpenMediaChannel(nodeId);
-        var packet = new byte[Math.Min(StreamPacketSize, channel.MaxPacketSize)];
+        var media = new HubMedia(maxPacketSize: StreamPacketSize);
+        var call = mesh.Node<IChat>(nodeId).Stream(media, total);
         var interval = TimeSpan.FromSeconds(1.0 / StreamPacketsPerSecond);
 
-        for (var i = 0; i < total; i++)
+        await using (media)
         {
-            BinaryPrimitives.WriteInt32BigEndian(packet, i);
-            BinaryPrimitives.WriteInt32BigEndian(packet.AsSpan(4), total);
-            await channel.Send(packet);
-            await Task.Delay(interval);
-        }
-        this.AddEvent(nodeId, $"📡 Streamed {total} packets of {packet.Length} bytes", true);
-    }
-
-
-    async void OnStream(object? sender, MeshMediaChannelEventArgs args)
-    {
-        var received = 0;
-        var expected = 0;
-        try
-        {
-            await using var channel = args.Channel;
-            await foreach (var packet in channel.Receive())
+            for (var i = 0; i < total && !call.IsCompleted; i++)
             {
-                received++;
-                expected = packet.Length >= 8 ? BinaryPrimitives.ReadInt32BigEndian(packet.Span[4..]) : expected;
+                var packet = new byte[StreamPacketSize];
+                BinaryPrimitives.WriteInt32BigEndian(packet, i);
+                await media.Send(packet);
+                await Task.Delay(interval);
             }
         }
-        catch (Exception ex)
+        var arrived = await call;
+        this.AddEvent(nodeId, $"📡 Streamed {total} packets of {StreamPacketSize} bytes, {arrived} arrived", true);
+    }
+
+
+    /// <summary>
+    /// Tells everyone, but not at every key
+    /// </summary>
+    public async Task IAmTyping()
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (mesh.IsRunning && now - this.typedAt > TimeSpan.FromSeconds(2))
         {
-            Debug.WriteLine($"Stream from {args.NodeId} ended: {ex.Message}");
+            this.typedAt = now;
+            await mesh.All<IChat>().Typing();
         }
-
-        var lost = expected == 0 ? "" : $" of {expected} ({100.0 * (expected - received) / expected:N0}% lost)";
-        this.AddEvent(args.NodeId, $"📡 Stream ended: {received} packets{lost}", false);
     }
 
 
-    // ---------------------------------------------------------------- handlers (the mesh calls these)
+    // ---------------------------------------------------------------- what came in
 
-    public Task OnMessage(MeshMessage<Profile> message, CancellationToken cancellationToken)
+    public string ReceivedFolder => Directory.CreateDirectory(Path.Combine(FileSystem.AppDataDirectory, "received")).FullName;
+
+    /// <summary>
+    /// Who typed within the last few seconds
+    /// </summary>
+    public string? Typist
+    {
+        get
+        {
+            lock (this.gate)
+                return this.typing is { } x && DateTimeOffset.UtcNow - x.At < TimeSpan.FromSeconds(4) ? this.NameOf(x.NodeId) : null;
+        }
+    }
+
+
+    public void SomeoneTypes(string nodeId)
     {
         lock (this.gate)
-            this.profiles[message.From] = message.Body;
+            this.typing = (nodeId, DateTimeOffset.UtcNow);
         this.Changed?.Invoke(this, EventArgs.Empty);
-        return Task.CompletedTask;
     }
 
 
-    public Task OnMessage(MeshMessage<Post> message, CancellationToken cancellationToken)
-    {
-        this.AddLine(new RoomLine(this.NameOf(message.From), message.Body.Text, message.Hops, message.Sent));
-        return Task.CompletedTask;
-    }
-
-
-    public Task OnMessage(MeshMessage<Note> message, CancellationToken cancellationToken)
-    {
-        this.AddEvent(message.From, $"✉️ {message.Body.Text}", false);
-        return Task.CompletedTask;
-    }
-
-
-    public Task<Pong> OnRequest(MeshMessage<Ping> request, CancellationToken cancellationToken)
-    {
-        this.AddEvent(request.From, "🏓 Pinged you", false);
-        return Task.FromResult(new Pong(this.MyName, mesh.Neighbors.Count));
-    }
-
-
-    public ValueTask<bool> Accept(MeshFileOffer offer, CancellationToken cancellationToken)
-        => ValueTask.FromResult(offer.Size <= 50 * 1024 * 1024);
-
-
-    public Task Received(MeshReceivedFile file, CancellationToken cancellationToken)
-    {
-        this.AddEvent(file.From, $"📎 Received {file.FileName} ({file.Size / 1024.0:N0} KB)", false);
-        return Task.CompletedTask;
-    }
-
-
-    // ----------------------------------------------------------------
-
-    void AddLine(RoomLine line)
+    public void Met(string nodeId, Profile profile)
     {
         lock (this.gate)
+            this.profiles[nodeId] = profile;
+        this.Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+
+    public void AddLine(RoomLine line)
+    {
+        lock (this.gate)
+        {
             this.room.Add(line);
+            this.typing = null;
+        }
         this.Changed?.Invoke(this, EventArgs.Empty);
     }
 
 
-    void AddEvent(string nodeId, string text, bool mine)
+    public void AddEvent(string nodeId, string text, bool mine)
     {
         lock (this.gate)
         {

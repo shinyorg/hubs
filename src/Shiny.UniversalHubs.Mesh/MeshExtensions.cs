@@ -1,46 +1,44 @@
 using System.Diagnostics.CodeAnalysis;
-using System.Text.Json.Serialization.Metadata;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Microsoft.Extensions.Logging;
 
 namespace Shiny.UniversalHubs;
 
 public static class MeshExtensions
 {
     /// <summary>
-    /// Makes this device a node of the mesh named <paramref name="name"/>: it hosts the mesh's link hub (the hub name is
-    /// <paramref name="name"/>) and links up with neighbours hosting it too.
-    /// Resolve <see cref="IMesh"/> and call Start.
+    /// Makes this device a node of the mesh named <paramref name="name"/>. Resolve <see cref="IMesh"/> and call Start.
     /// <code>
     /// services.AddUniversalServer(server => server
-    ///     .Multipeer("fieldnet")
-    ///     .Mesh("fieldnet", identity, mesh => mesh
-    ///         .Hub(hub => hub.UseMultipeer().UseBluetoothLE(ServiceUuid, MeshCharacteristicUuid))
-    ///         .Links(o => o.UseMultipeer("fieldnet").UseBluetoothLE(ServiceUuid, MeshCharacteristicUuid))
-    ///         .Topic&lt;ChatPost, FieldChat&gt;("chat", FieldJson.Default.ChatPost)));
+    ///     .Mesh&lt;IChat, ChatNode&gt;("meshdemo", mesh => mesh
+    ///         .UseHttp()
+    ///         .UseMultipeer()
+    ///         .UseBluetoothLE()));
     /// </code>
     /// </summary>
+    /// <typeparam name="TContract">The [MeshContract] interface: what nodes can call on each other</typeparam>
+    /// <typeparam name="TNode">What this device does when others call it</typeparam>
     /// <param name="server">The universal server being set up</param>
-    /// <param name="name">The mesh's name - its link hub's name on every transport</param>
-    /// <param name="identity">This node's key pair - keep it across launches (<see cref="MeshIdentity.LoadOrCreate"/>)</param>
-    /// <param name="configure">The link hub's transports, how to dial neighbours, topics, requests, files and media</param>
-    public static UniversalServerBuilder Mesh(this UniversalServerBuilder server, string name, MeshIdentity identity, Action<MeshBuilder> configure)
+    /// <param name="name">The mesh's name, the same on every node. Transports name themselves after it, so keep it short.</param>
+    /// <param name="configure">The transports, at least one, and anything else</param>
+    public static UniversalServerBuilder Mesh<TContract, TNode>(this UniversalServerBuilder server, string name, Action<MeshBuilder> configure)
+        where TContract : class
+        where TNode : MeshNode<TContract>
     {
         ArgumentNullException.ThrowIfNull(server);
-        ArgumentNullException.ThrowIfNull(identity);
         ArgumentNullException.ThrowIfNull(configure);
         UniversalServerExtensions.ValidateHubName(name);
         if (server.Hubs.Any(x => x.HubType == typeof(MeshLinkHub)))
             throw new InvalidOperationException("A universal server can be part of one mesh only");
 
-        var mesh = new MeshBuilder(name, identity);
+        var mesh = new MeshBuilder(server, name, MeshDispatchers.Get(typeof(TNode)));
         configure(mesh);
         mesh.Validate();
 
         server.AddHub<MeshLinkHub>(name, hub =>
         {
-            mesh.HubConfiguration!(hub);
+            foreach (var (host, _) in mesh.Transports)
+                host(hub);
             // neighbours are counted and chosen by the node, which needs room to hear out one more before it decides
             // nodes prove who they are at Hello / Join, and the mesh limits its own work
             hub.MaxClients(null).MaxConcurrentCalls(null).AllowAnyone();
@@ -50,7 +48,8 @@ public static class MeshExtensions
         {
             services.AddUniversalHubClientFactory<IMeshLink>(name, o =>
             {
-                mesh.LinkConfiguration!(o);
+                foreach (var (_, client) in mesh.Transports)
+                    client(o);
                 o.AutomaticReconnect = false;   // a dropped link is dropped; the node links up again when it sees the neighbour
                 o.Serializer(MeshHubSerializer.Instance);
             });
@@ -58,8 +57,8 @@ public static class MeshExtensions
                 register(services);
 
             services.AddSingleton(mesh.Settings);
-            services.AddSingleton<MeshNode>();
-            services.AddSingleton<IMesh>(sp => sp.GetRequiredService<MeshNode>());
+            services.AddSingleton<MeshRuntime>();
+            services.AddSingleton<IMesh>(sp => sp.GetRequiredService<MeshRuntime>());
         });
         return server;
     }
@@ -67,40 +66,39 @@ public static class MeshExtensions
 
 
 /// <summary>
-/// Sets up a node: the link hub's transports, how it dials neighbours, and its topics, requests, files and media
+/// Sets up a node. Each transport is added once and covers both ways: others connect to this node over it, and this node to them.
 /// </summary>
-public sealed class MeshBuilder
+public sealed class MeshBuilder : ITwoWayTransportBuilder
 {
-    internal MeshBuilder(string name, MeshIdentity identity)
-        => this.Settings = new MeshSettings(name, identity);
-
-    internal MeshSettings Settings { get; }
-    internal Action<UniversalHubBuilder>? HubConfiguration { get; private set; }
-    internal Action<UniversalHubClientOptions>? LinkConfiguration { get; private set; }
-    internal List<Action<IServiceCollection>> Registrations { get; } = new();
-
-
-    /// <summary>
-    /// The transports the link hub is served over - neighbours connect to this node through them
-    /// (<c>hub => hub.UseMultipeer().UseNearby().UseBluetoothLE(...)</c>)
-    /// </summary>
-    public MeshBuilder Hub(Action<UniversalHubBuilder> configure)
+    internal MeshBuilder(UniversalServerBuilder server, string name, IMeshDispatcher dispatcher)
     {
-        ArgumentNullException.ThrowIfNull(configure);
-        this.HubConfiguration = configure;
-        return this;
+        this.Server = server;
+        this.Settings = new MeshSettings(name, dispatcher);
     }
 
+    internal MeshSettings Settings { get; }
+    internal List<(Action<UniversalHubBuilder> Host, Action<UniversalHubClientOptions> Client)> Transports { get; } = new();
+    internal List<Action<IServiceCollection>> Registrations { get; } = new();
 
     /// <summary>
-    /// The transports this node finds neighbours and connects to them over - the client side of
-    /// <see cref="Hub"/>'s (<c>o => o.UseMultipeer("fieldnet").UseNearby("com.acme.fieldnet")</c>)
+    /// The mesh's name
     /// </summary>
-    public MeshBuilder Links(Action<UniversalHubClientOptions> configure)
+    public string Name => this.Settings.Name;
+
+    /// <summary>
+    /// The universal server this node is part of
+    /// </summary>
+    public UniversalServerBuilder Server { get; }
+
+
+    /// <summary>
+    /// For transports to add themselves with - call their UseHttp, UseBluetoothLE and so on
+    /// </summary>
+    public void AddTransport(Action<UniversalHubBuilder> host, Action<UniversalHubClientOptions> client)
     {
-        ArgumentNullException.ThrowIfNull(configure);
-        this.LinkConfiguration = configure;
-        return this;
+        ArgumentNullException.ThrowIfNull(host);
+        ArgumentNullException.ThrowIfNull(client);
+        this.Transports.Add((host, client));
     }
 
 
@@ -113,79 +111,25 @@ public sealed class MeshBuilder
 
 
     /// <summary>
-    /// A message topic this node sends and handles. <typeparamref name="THandler"/> is resolved from DI (registered as a
-    /// singleton when it isn't already).
+    /// What messages are written with, in the whole mesh: every node needs the same one, and two with different ones don't
+    /// link. The app's own <see cref="IHubSerializer"/> unless given, and that is JSON.
     /// </summary>
-    /// <param name="name">The topic's name - the same on every node</param>
-    /// <param name="typeInfo">The message type's source generated JSON metadata</param>
-    /// <param name="ttl">How many links this topic's messages may cross - DefaultTtl when null</param>
-    public MeshBuilder Topic<T, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] THandler>(
-        string name,
-        JsonTypeInfo<T> typeInfo,
-        int? ttl = null
-    ) where THandler : class, IMeshHandler<T>
+    public MeshBuilder Serializer(IHubSerializer serializer)
     {
-        this.Registrations.Add(s => s.TryAddSingleton<THandler>());
-        return this.AddTopic(new MeshTopic<T>(name, typeInfo, ToTtl(ttl), sp => sp.GetRequiredService<THandler>()));
-    }
-
-
-    /// <summary>
-    /// A message topic this node only sends - messages of it that reach this node are relayed but not handled
-    /// </summary>
-    public MeshBuilder Topic<T>(string name, JsonTypeInfo<T> typeInfo, int? ttl = null)
-        => this.AddTopic(new MeshTopic<T>(name, typeInfo, ToTtl(ttl), null));
-
-
-    /// <summary>
-    /// A request topic this node asks and answers (<see cref="IMesh.Ask{TRequest, TResult}"/>)
-    /// </summary>
-    public MeshBuilder Request<TRequest, TResult, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] THandler>(
-        string name,
-        JsonTypeInfo<TRequest> requestInfo,
-        JsonTypeInfo<TResult> resultInfo
-    ) where THandler : class, IMeshRequestHandler<TRequest, TResult>
-    {
-        this.Registrations.Add(s => s.TryAddSingleton<THandler>());
-        return this.AddRequest(new MeshRequestTopic<TRequest, TResult>(name, requestInfo, resultInfo, sp => sp.GetRequiredService<THandler>()));
-    }
-
-
-    /// <summary>
-    /// A request topic this node only asks
-    /// </summary>
-    public MeshBuilder Request<TRequest, TResult>(string name, JsonTypeInfo<TRequest> requestInfo, JsonTypeInfo<TResult> resultInfo)
-        => this.AddRequest(new MeshRequestTopic<TRequest, TResult>(name, requestInfo, resultInfo, null));
-
-
-    /// <summary>
-    /// Takes files other nodes send (<see cref="IMesh.SendFile"/>) into <paramref name="directory"/>, as
-    /// <typeparamref name="THandler"/> decides. Without it, every file offered is refused. Sending needs nothing.
-    /// </summary>
-    public MeshBuilder Files<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] THandler>(string directory)
-        where THandler : class, IMeshFileHandler
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
-        if (this.Settings.FilesDirectory != null)
-            throw new InvalidOperationException("Files can only be set up once");
-
-        this.Settings.FilesDirectory = directory;
-        this.Settings.FileHandler = sp => sp.GetRequiredService<THandler>();
-        this.Registrations.Add(s => s.TryAddSingleton<THandler>());
+        ArgumentNullException.ThrowIfNull(serializer);
+        this.Settings.Serializer = serializer;
         return this;
     }
 
 
     /// <summary>
-    /// Lets other nodes open media channels to this one (<see cref="IMesh.MediaChannelOpened"/>). Opening one needs
-    /// nothing. <paramref name="maxPacketSize"/> is the largest packet either end may send.
+    /// This node's key pair, for an app that keeps it itself. Without it the node makes one the first time and keeps it in the
+    /// app's <see cref="IHubKeyStore"/>, or a file in the app's data folder when there is none.
     /// </summary>
-    public MeshBuilder MediaChannels(int maxPacketSize = 16 * 1024)
+    public MeshBuilder Identity(MeshIdentity identity)
     {
-        if (maxPacketSize is < 64 or > 128 * 1024)
-            throw new ArgumentOutOfRangeException(nameof(maxPacketSize), "A mesh media packet is 64 bytes - 128 KB");
-
-        this.Settings.MediaMaxPacketSize = maxPacketSize;
+        ArgumentNullException.ThrowIfNull(identity);
+        this.Settings.Identity = identity;
         return this;
     }
 
@@ -197,8 +141,18 @@ public sealed class MeshBuilder
     public MeshBuilder Trust<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TTrust>()
         where TTrust : class, IMeshTrust
     {
-        this.Settings.Trust = sp => sp.GetRequiredService<TTrust>();
         this.Registrations.Add(s => s.TryAddSingleton<TTrust>());
+        return this.Trust(sp => sp.GetRequiredService<TTrust>());
+    }
+
+
+    /// <summary>
+    /// Decides whose messages to believe with what <paramref name="create"/> makes, once
+    /// </summary>
+    public MeshBuilder Trust(Func<IServiceProvider, IMeshTrust> create)
+    {
+        ArgumentNullException.ThrowIfNull(create);
+        this.Settings.Trust = create;
         return this;
     }
 
@@ -210,57 +164,14 @@ public sealed class MeshBuilder
     {
         ArgumentNullException.ThrowIfNull(trust);
         var instance = new FuncTrust(trust);
-        this.Settings.Trust = _ => instance;
-        return this;
-    }
-
-
-    MeshBuilder AddTopic(MeshTopic topic)
-    {
-        this.ValidateName(topic.Name);
-        if (this.Settings.Topics.Any(x => x.Type == topic.Type))
-            throw new InvalidOperationException($"{topic.Type.Name} already has a topic - a type can carry one topic only");
-
-        this.Settings.Topics.Add(topic);
-        return this;
-    }
-
-
-    MeshBuilder AddRequest(MeshRequestTopic topic)
-    {
-        this.ValidateName(topic.Name);
-        if (this.Settings.Requests.Any(x => x.RequestType == topic.RequestType))
-            throw new InvalidOperationException($"{topic.RequestType.Name} already has a request topic - a type can carry one only");
-
-        this.Settings.Requests.Add(topic);
-        return this;
-    }
-
-
-    void ValidateName(string name)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        if (name.StartsWith(MeshProtocol.SystemTopicPrefix, StringComparison.Ordinal))
-            throw new ArgumentException($"Topics starting with '{MeshProtocol.SystemTopicPrefix}' are the mesh's own", nameof(name));
-        if (this.Settings.Topics.Any(x => x.Name == name) || this.Settings.Requests.Any(x => x.Name == name))
-            throw new InvalidOperationException($"The topic '{name}' is already registered");
-    }
-
-
-    static byte? ToTtl(int? ttl)
-    {
-        if (ttl is < 1 or > 255)
-            throw new ArgumentOutOfRangeException(nameof(ttl), "A topic's Ttl is 1-255");
-        return (byte?)ttl;
+        return this.Trust(_ => instance);
     }
 
 
     internal void Validate()
     {
-        if (this.HubConfiguration is null)
-            throw new InvalidOperationException("The mesh needs Hub(...): the transports its link hub is served over");
-        if (this.LinkConfiguration is null)
-            throw new InvalidOperationException("The mesh needs Links(...): the transports it connects to neighbours over");
+        if (this.Transports.Count == 0)
+            throw new InvalidOperationException("The mesh needs a transport - UseHttp(), UseBluetoothLE(), UseMultipeer() or UseNearby()");
         this.Settings.Options.Validate();
     }
 
@@ -273,15 +184,12 @@ public sealed class MeshBuilder
 }
 
 
-internal sealed class MeshSettings(string name, MeshIdentity identity)
+internal sealed class MeshSettings(string name, IMeshDispatcher dispatcher)
 {
     public string Name { get; } = name;
-    public MeshIdentity Identity { get; } = identity;
+    public IMeshDispatcher Dispatcher { get; } = dispatcher;
     public MeshOptions Options { get; } = new();
-    public List<MeshTopic> Topics { get; } = new();
-    public List<MeshRequestTopic> Requests { get; } = new();
-    public string? FilesDirectory { get; set; }
-    public Func<IServiceProvider, IMeshFileHandler>? FileHandler { get; set; }
-    public int? MediaMaxPacketSize { get; set; }
+    public MeshIdentity? Identity { get; set; }
+    public IHubSerializer? Serializer { get; set; }
     public Func<IServiceProvider, IMeshTrust>? Trust { get; set; }
 }
