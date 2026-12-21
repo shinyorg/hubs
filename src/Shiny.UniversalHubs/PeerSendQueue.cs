@@ -15,6 +15,11 @@ internal readonly record struct PeerSend(PeerMessageKind Kind, uint Id, string? 
 
     public HubMessageDelivery Delivery { get; init; }
 
+    /// <summary>
+    /// For a lane's message: what it may wait behind
+    /// </summary>
+    public HubLaneClass Lane { get; init; }
+
     public int Size => PeerProtocol.Measure(this);
 }
 
@@ -28,7 +33,7 @@ internal sealed class PeerQueueFullException(long limit)
 
 /// <summary>
 /// What a link has to send, in lanes: control (handshake replies, pings) goes first; then state (only the newest value of
-/// each), messages (everything, in order) and files take turns, so none of them starves another. What is on the wire and
+/// each), live media, messages (everything, in order) and files take turns, so none of them starves another. What is on the wire and
 /// not yet read is limited too (<see cref="FlightWindow"/>): past that, waiting here is better, because here a newer state
 /// can still replace an older one.
 /// </summary>
@@ -44,7 +49,8 @@ internal sealed class PeerSendQueue(long maxQueuedBytes)
         Control = 0,
         State = 1,
         Messages = 2,
-        Files = 3
+        Files = 3,
+        Live = 4
     }
 
     internal readonly record struct Item(Lane Lane, PeerSend Message, ReadOnlyMemory<byte> Raw, TaskCompletionSource? Sent)
@@ -63,10 +69,11 @@ internal sealed class PeerSendQueue(long maxQueuedBytes)
     readonly Queue<Item> control = new();
     readonly Queue<Item> messages = new();
     readonly Queue<Item> files = new();
+    readonly Queue<Item> live = new();
     // the newest value of each state, and the order they are sent in: a newer value keeps the older one's place
     readonly Queue<StateKey> stateOrder = new();
     readonly Dictionary<StateKey, Item> states = new();
-    Lane last = Lane.Files;
+    Lane last = Lane.Live;
     long queued;
     bool completed;
 
@@ -101,6 +108,19 @@ internal sealed class PeerSendQueue(long maxQueuedBytes)
     /// Queues a file's frame - <paramref name="sent"/> completes once it has gone out
     /// </summary>
     public bool TryAddFile(ReadOnlyMemory<byte> frame, TaskCompletionSource? sent) => this.TryAdd(new Item(Lane.Files, default, frame, sent));
+
+
+    /// <summary>
+    /// Queues part of a file or a live packet - <paramref name="sent"/> completes once it has gone out. Its sender waits for
+    /// that before the next, so there is never much of it here.
+    /// </summary>
+    public bool TryAddLane(in PeerSend message, TaskCompletionSource sent)
+        => this.TryAdd(new Item(message.Lane == HubLaneClass.Live ? Lane.Live : Lane.Files, message, default, sent));
+
+    /// <summary>
+    /// Queues a small message ahead of everything else
+    /// </summary>
+    public bool TryAddControl(in PeerSend message) => this.TryAdd(new Item(Lane.Control, message, default, null));
 
 
     bool TryAdd(in Item item)
@@ -141,6 +161,10 @@ internal sealed class PeerSendQueue(long maxQueuedBytes)
                 this.files.Enqueue(item);
                 return false;
 
+            case Lane.Live:
+                this.live.Enqueue(item);
+                return false;
+
             default:
                 var size = item.Size;
                 // one message always fits, however large
@@ -171,12 +195,13 @@ internal sealed class PeerSendQueue(long maxQueuedBytes)
             var mayBulk = this.completed || this.Flight.HasRoom;
 
             // from the lane after the one that went last
-            for (var i = 1; i <= 3; i++)
+            for (var i = 1; i <= LaneCount; i++)
             {
-                var lane = (Lane)(((int)this.last - 1 + i) % 3 + 1);
+                var lane = (Lane)(((int)this.last - 1 + i) % LaneCount + 1);
                 var taken = !blocked(lane) && lane switch
                 {
                     Lane.State => mayState && this.TryDequeueState(room, out item),
+                    Lane.Live => mayState && this.TryDequeue(this.live, room, out item),
                     Lane.Messages => mayBulk && this.TryDequeue(this.messages, room, out item),
                     _ => mayBulk && this.TryDequeue(this.files, room, out item)
                 };
@@ -201,7 +226,7 @@ internal sealed class PeerSendQueue(long maxQueuedBytes)
             if (this.completed)
                 return true;
         }
-        return lane == Lane.State ? this.Flight.MayFollow(Stopwatch.GetTimestamp()) : this.Flight.HasRoom;
+        return lane is Lane.State or Lane.Live ? this.Flight.MayFollow(Stopwatch.GetTimestamp()) : this.Flight.HasRoom;
     }
 
 
@@ -252,21 +277,28 @@ internal sealed class PeerSendQueue(long maxQueuedBytes)
     public void Wake() => this.signal.Set();
 
 
-    // state isn't part of it: a closing link has no use for it
+    // the ones that take turns
+    const int LaneCount = 4;
+
+    // state and live media aren't part of it: a closing link has no use for them
     bool IsEmpty => this.control.Count == 0 && this.messages.Count == 0 && this.files.Count == 0;
 
 
     /// <summary>
-    /// Nothing more is queued - what already is still goes out, except state
+    /// Nothing more is queued - what already is still goes out, except state and live media
     /// </summary>
     public void Complete()
     {
+        List<TaskCompletionSource> waiting;
         lock (this.gate)
         {
             this.completed = true;
             this.stateOrder.Clear();
             this.states.Clear();
+            waiting = this.live.Where(x => x.Sent != null).Select(x => x.Sent!).ToList();
+            this.live.Clear();
         }
+        Drop(waiting);
         this.signal.Set();
     }
 
@@ -279,16 +311,23 @@ internal sealed class PeerSendQueue(long maxQueuedBytes)
         List<TaskCompletionSource> waiting;
         lock (this.gate)
         {
-            waiting = this.files.Where(x => x.Sent != null).Select(x => x.Sent!).ToList();
+            waiting = this.files.Concat(this.live).Where(x => x.Sent != null).Select(x => x.Sent!).ToList();
             foreach (var message in this.messages)
                 Interlocked.Add(ref this.queued, -message.Size);
 
             this.control.Clear();
             this.messages.Clear();
             this.files.Clear();
+            this.live.Clear();
             this.stateOrder.Clear();
             this.states.Clear();
         }
+        Drop(waiting);
+    }
+
+
+    static void Drop(List<TaskCompletionSource> waiting)
+    {
         foreach (var sent in waiting)
             sent.TrySetException(new HubDisconnectedException("The connection has closed"));
     }

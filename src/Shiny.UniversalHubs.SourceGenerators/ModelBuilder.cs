@@ -198,6 +198,17 @@ static class ModelBuilder
             return null;
         }
 
+        var types = wire.Select(x => x.Type).ToList();
+        var result = kind == ReturnKind.TaskOfT ? returnType!.TypeArguments[0] : null;
+        var problem = types.Any(LaneTypes.IsStream)
+            ? "takes a stream - only hub methods can"
+            : LaneProblem(types, result);
+        if (problem != null)
+        {
+            diagnostics.Add(DiagnosticInfo.Create(Diagnostics.InvalidLane, location, $"'{signature}' {problem}"));
+            return null;
+        }
+
         var names = new List<string>();
         for (var i = 0; i < wire.Count; i++)
         {
@@ -312,8 +323,40 @@ static class ModelBuilder
         }
 
         var wire = method.Parameters.Where(x => !IsCancellationToken(x.Type)).Select(x => x.Type).ToList();
+        var problem = kind switch
+        {
+            ReturnKind.OneWay when wire.Any(x => LaneTypes.Find(x) != null) => "is a one-way call (void) with a file, media or stream - return Task, so the caller hears when it is through",
+            ReturnKind.AsyncEnumerable when LaneTypes.Find(returnType.TypeArguments[0]) != null => "streams files or media - stream their ids, and get each with a call of its own",
+            _ => LaneProblem(wire, kind == ReturnKind.TaskOfT ? returnType.TypeArguments[0] : null)
+        };
+        if (problem != null)
+        {
+            diagnostics.Add(DiagnosticInfo.Create(Diagnostics.InvalidLane, location, $"'{signature}' {problem}"));
+            return null;
+        }
+
         var delivery = BuildDelivery(method, signature, location, wire, kind == ReturnKind.OneWay, diagnostics);
         return new MethodModel(method.Name, kind, method.ReturnType.ToDisplayString(TypeFormat), resultType, parameters.ToArray(), delivery);
+    }
+
+
+    /// <summary>
+    /// What is wrong with the files, media and streams of a call - null when nothing is
+    /// </summary>
+    static string? LaneProblem(List<ITypeSymbol> arguments, ITypeSymbol? result)
+    {
+        if (arguments.Count(LaneTypes.IsFile) > 1)
+            return "takes more than one HubFile - make a call for each, so one that fails doesn't take the others with it";
+        if (arguments.Count(LaneTypes.IsStream) > 1)
+            return "takes more than one stream - a method reads one";
+        if (result != null && LaneTypes.IsStream(result))
+            return "returns a stream inside a Task - return IAsyncEnumerable<T> itself";
+
+        var streamed = arguments.Where(LaneTypes.IsStream).Select(x => LaneTypes.Find(((INamedTypeSymbol)x).TypeArguments[0]));
+        var inside = arguments.Where(x => !LaneTypes.IsStream(x)).Concat(result == null ? [] : new[] { result }).Select(LaneTypes.FindInside);
+        return streamed.Concat(inside).FirstOrDefault(x => x != null) is { } found
+            ? $"has a {found.Name} inside another type - it has to be an argument or the result itself"
+            : null;
     }
 
 
@@ -376,6 +419,16 @@ static class ModelBuilder
                 Diagnostics.UnsupportedEvent,
                 location,
                 $"'{iface.Name}.{ev.Name}' is a {ev.Type.ToDisplayString()} - hub events must be Action or Action<T1..T4>"
+            ));
+            return null;
+        }
+
+        if (type.TypeArguments.Select(LaneTypes.Find).FirstOrDefault(x => x != null) is { } lane)
+        {
+            diagnostics.Add(DiagnosticInfo.Create(
+                Diagnostics.InvalidLane,
+                location,
+                $"'{iface.Name}.{ev.Name}' has a {lane.Name} - an event goes to many clients. Send an id clients can ask for, or use a client call."
             ));
             return null;
         }
@@ -536,7 +589,7 @@ static class ModelBuilder
 
 
     // declared by the generated proxy (Hub, OnPush, RegisterHubProxy) or called on HubProxy by its generated members
-    static readonly string[] ReservedProxyMembers = ["Hub", "OnPush", "RegisterHubProxy", "CreateArguments", "InvokeCore", "InvokeVoidCore", "SendCore", "StreamCore", "OnUnknownPush", "OnClientCall", "SerializeClientResult", "MissingClientHandler", "UnknownClientCall"];
+    static readonly string[] ReservedProxyMembers = ["Hub", "OnPush", "RegisterHubProxy", "CreateArguments", "InvokeCore", "InvokeFileCore", "InvokeMediaCore", "InvokeVoidCore", "SendCore", "StreamCore", "OnUnknownPush", "OnClientCall", "SerializeClientResult", "MissingClientHandler", "UnknownClientCall"];
 
 
     static bool IsGeneric(INamedTypeSymbol type)

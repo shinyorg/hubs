@@ -110,11 +110,11 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase
     // what the frame being sent holds - only the send loop touches these
     readonly PooledBuffer frame = new(MaxFrameSize);
     readonly List<TaskCompletionSource> frameFiles = new();
-    readonly OutgoingMessage?[] parts = new OutgoingMessage?[(int)PeerSendQueue.Lane.Files + 1];
+    readonly OutgoingMessage?[] parts = new OutgoingMessage?[(int)PeerSendQueue.Lane.Live + 1];
     readonly Func<PeerSendQueue.Lane, bool> isPartway;
     bool partsNext;
     // large messages arriving, by lane - only the receive loop touches these
-    readonly MemoryStream?[] arriving = new MemoryStream?[(int)PeerSendQueue.Lane.Files + 1];
+    readonly MemoryStream?[] arriving = new MemoryStream?[(int)PeerSendQueue.Lane.Live + 1];
     volatile bool answer;
     volatile bool abandoned;
     // sending and receiving stop separately: a closing connection sends what it has queued and its close frame before it
@@ -184,6 +184,36 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase
     {
         if (this.IsClosed || !this.outgoing.TryAdd(message))
             throw new HubDisconnectedException("The connection has closed");
+    }
+
+
+    public override HubLaneSettings Lanes { get; } = new(FileChunkSize, 512 * 1024);
+
+
+    public override ValueTask SendLane(PeerSend message)
+    {
+        if (message.Lane == HubLaneClass.Ordered)
+            return this.SendOrdered(message);
+
+        if (message.Lane == HubLaneClass.Control)
+        {
+            if (this.IsClosed || !this.outgoing.TryAddControl(message))
+                throw new HubDisconnectedException("The connection has closed");
+            return ValueTask.CompletedTask;
+        }
+
+        var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (this.IsClosed || !this.outgoing.TryAddLane(message, sent))
+            throw new HubDisconnectedException("The connection has closed");
+        return new ValueTask(sent.Task);
+    }
+
+
+    async ValueTask SendOrdered(PeerSend message)
+    {
+        await this.WaitForRoom(CancellationToken.None).ConfigureAwait(false);
+        // the queue holds on to it, and the sender doesn't wait for that
+        this.Send(message with { Payload = message.Payload.ToArray() });
     }
 
 
@@ -331,8 +361,8 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase
             // anything still waiting will never go out
             this.outgoing.Complete();
             this.outgoing.Clear();
-            foreach (var sent in this.frameFiles)
-                sent.TrySetException(new HubDisconnectedException("The connection has closed"));
+            foreach (var sent in this.frameFiles.Concat(this.parts.Select(x => x?.Sent)))
+                sent?.TrySetException(new HubDisconnectedException("The connection has closed"));
             this.frame.Dispose();
 
             Volatile.Write(ref this.sendDone, true);
@@ -362,6 +392,7 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase
             for (var i = 0; i < this.parts.Length; i++)
             {
                 released += this.parts[i]?.Queued ?? 0;
+                this.parts[i]?.Sent?.TrySetException(new HubDisconnectedException("The connection has closed"));
                 this.parts[i] = null;
             }
         }
@@ -444,12 +475,14 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase
     bool AppendItem(in PeerSendQueue.Item item, int limit, ref int count, ref int firstAt, ref long released)
     {
         var size = item.Size;
-        var isFile = item.Lane == PeerSendQueue.Lane.Files;
+        // the old file transfers', a whole frame each
+        var isFile = item.Lane == PeerSendQueue.Lane.Files && item.IsRaw;
         if (!isFile && size > limit)
         {
             this.parts[(int)item.Lane] = new OutgoingMessage(
                 item.IsRaw ? item.Raw : PeerProtocol.Encode(item.Message),
-                item.Lane == PeerSendQueue.Lane.Messages ? size : 0
+                item.Lane == PeerSendQueue.Lane.Messages ? size : 0,
+                item.Sent
             );
             this.partsNext = true;
             var hasState = false;
@@ -492,14 +525,16 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase
                 firstAt = count++ == 0 ? at : firstAt;
                 this.Append(length == message.Left ? KindLastPart : KindPart);
                 this.Append((byte)i);
-                message.Bytes.Span.Slice(message.Sent, length).CopyTo(this.frame.GetSpan(length));
+                message.Bytes.Span.Slice(message.Position, length).CopyTo(this.frame.GetSpan(length));
                 this.frame.Advance(length);
-                message.Sent += length;
+                message.Position += length;
                 hasState |= i == (int)PeerSendQueue.Lane.State;
                 if (message.Left == 0)
                 {
                     this.parts[i] = null;
                     released += message.Queued;
+                    if (message.Sent != null)
+                        this.frameFiles.Add(message.Sent);
                 }
                 return true;
             }
@@ -509,12 +544,14 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase
 
 
     /// <param name="queued">What it counts for in the queue until it has gone</param>
-    sealed class OutgoingMessage(ReadOnlyMemory<byte> bytes, int queued)
+    /// <param name="sent">Told once all of it has gone</param>
+    sealed class OutgoingMessage(ReadOnlyMemory<byte> bytes, int queued, TaskCompletionSource? sent)
     {
         public ReadOnlyMemory<byte> Bytes => bytes;
         public int Queued => queued;
-        public int Sent { get; set; }
-        public int Left => bytes.Length - this.Sent;
+        public TaskCompletionSource? Sent => sent;
+        public int Position { get; set; }
+        public int Left => bytes.Length - this.Position;
     }
 
 

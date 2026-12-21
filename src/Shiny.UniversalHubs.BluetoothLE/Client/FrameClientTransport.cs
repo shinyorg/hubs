@@ -157,6 +157,7 @@ internal sealed class FrameClientTransport : IHubConnectionTransport
             else
                 events.Pushed(message.Name ?? "", message.Payload);
         };
+        this.protocol.LaneReceived += events.LaneReceived;
         this.protocol.DisconnectRequested += info =>
         {
             // hosts older than the reason code only ever sent a Disconnect to remove one client
@@ -217,6 +218,14 @@ internal sealed class FrameClientTransport : IHubConnectionTransport
 
     public Task Rename(string? name, CancellationToken cancellationToken)
         => this.protocol.Rename(name, cancellationToken);
+
+
+    public HubLaneSettings? Lanes => this.ack is { Lanes: true } ? LaneFrame.Settings : null;
+
+
+    public ValueTask SendLane(HubLaneMessage message) => this.IsClosed || this.resuming
+        ? throw new HubDisconnectedException("The link to the host is down")
+        : new(this.protocol.SendLane(message, this.lifetime.Token));
 
 
     public bool CanTransferFiles => this.ack?.FileTransferPsm > 0 && this.link.CanOpenL2Cap && !this.resuming;

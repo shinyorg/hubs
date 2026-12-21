@@ -33,6 +33,8 @@ internal sealed class FrameHostSession
 
     public HubRuntime Endpoint => this.endpoint;
 
+    internal CancellationToken Lifetime => this.lifetime.Token;
+
     /// <summary>
     /// Sends one frame to a link - set by whoever owns the radio
     /// </summary>
@@ -111,6 +113,14 @@ internal sealed class FrameHostSession
             // rather than be taken for a dropped link
             this.OnPeerGone(link.LinkId, ProtocolSerializer.ReadDisconnect(message.Payload).ToDisconnect(HubDisconnectReason.ClientDisconnect));
         }
+        else if (message?.Kind == FrameKind.Lane)
+        {
+            // in order, so not in the background - the hub only queues it
+            if (link.ConnectionId is { } id && LaneFrame.TryDecode(message.Payload, out var lane))
+                this.endpoint.LaneReceived(id, link.Channel, lane);
+            else
+                this.logger?.LogWarning("Dropping a lane message from {Peer}", linkId);
+        }
         else if (message != null)
         {
             // calls run in the background, so a Cancel right behind its call could otherwise be looked at first and lost -
@@ -121,7 +131,7 @@ internal sealed class FrameHostSession
                 link.Expect(message.MessageId);
                 // its place in line too: the background doesn't keep arrival order
                 if (link.ConnectionId is { } id)
-                    slot = this.endpoint.QueueCall(id, message.Kind == FrameKind.StreamInvoke ? HubMethodKind.Stream : HubMethodKind.Invoke);
+                    slot = this.endpoint.QueueCall(id, message.Kind == FrameKind.StreamInvoke ? HubMethodKind.Stream : HubMethodKind.Invoke, message.Name ?? String.Empty);
             }
 
             _ = Task.Run(() => this.Dispatch(link, message, slot));
@@ -373,7 +383,8 @@ internal sealed class FrameHostSession
         )
         {
             Serializer = rejection == null && link.ConnectionId is { } id ? this.endpoint.GetSerializer(id) : null,
-            Ping = rejection == null
+            Ping = rejection == null,
+            Lanes = rejection == null
         };
     }
 
@@ -755,6 +766,11 @@ internal sealed class FrameHostLink
 
         public Task Push(string eventName, byte[] arguments, CancellationToken cancellationToken)
             => session.Send(link, FrameKind.Push, link.NextHostMessageId(), eventName, arguments, cancellationToken);
+
+        public HubLaneSettings? Lanes => LaneFrame.Settings;
+
+        public ValueTask SendLane(HubLaneMessage message)
+            => new(session.Send(link, FrameKind.Lane, link.NextHostMessageId(), null, LaneFrame.Encode(message), session.Lifetime));
 
         public async Task Disconnect(HubDisconnect disconnect, CancellationToken cancellationToken)
         {

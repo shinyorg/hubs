@@ -187,6 +187,15 @@ sealed class ContractExporter
         if (type.SpecialType is SpecialType.System_Void or SpecialType.System_Object || IsCancellationToken(type))
             return;
 
+        // these travel beside the call, and only a stream's items are serialized
+        if (LaneTypes.IsFile(type) || LaneTypes.IsMedia(type))
+            return;
+        if (LaneTypes.IsStream(type))
+        {
+            this.Serializable(((INamedTypeSymbol)type).TypeArguments[0]);
+            return;
+        }
+
         // collected first, so the name below already refers to the exported copy
         this.Collect(type);
 

@@ -283,6 +283,94 @@ public class GeneratorTests
 
 
     [Fact]
+    public void FilesMediaAndStreamsCompileClean()
+    {
+        var (diagnostics, sources) = Run(Usings + """
+            namespace Demo;
+            [UniversalHubContract]
+            public interface IAlbum
+            {
+                Task<string> Upload(HubFile photo, string album, CancellationToken ct);
+                Task<HubFile?> Find(string name);
+                Task<HubFile> Convert(HubFile? photo);
+                Task<HubMedia> JoinCall(string call);
+                Task Publish(HubMedia media);
+                Task<int> Track(IAsyncEnumerable<int> points);
+                IAsyncEnumerable<string> Transcribe(IAsyncEnumerable<byte[]> audio, CancellationToken ct);
+                Func<string, Task<HubFile>> Fetch { get; set; }
+                Func<HubFile, Task> Store { get; set; }
+            }
+            public class AlbumHub : UniversalHub<IAlbum>
+            {
+                public Task<string> Upload(HubFile photo, string album) => Task.FromResult(album);
+                public Task<HubFile?> Find(string name) => Task.FromResult<HubFile?>(null);
+                public Task<HubFile> Convert(HubFile? photo) => Task.FromResult(photo!);
+                public Task<HubMedia> JoinCall(string call) => Task.FromResult(new HubMedia());
+                public Task Publish(HubMedia media) => Task.CompletedTask;
+                public Task<int> Track(IAsyncEnumerable<int> points) => Task.FromResult(0);
+                public async IAsyncEnumerable<string> Transcribe(IAsyncEnumerable<byte[]> audio, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+                {
+                    await foreach (var x in audio)
+                        yield return "x";
+                }
+            }
+            """);
+
+        Assert.Empty(diagnostics);
+        var proxy = Assert.Single(sources, x => x.Contains("class AlbumClient"));
+        Assert.Contains(".WriteFile(photo)", proxy);
+        Assert.Contains(".WriteStream<int>(points)", proxy);
+        var dispatcher = Assert.Single(sources, x => x.Contains("Demo_AlbumHub_HubDispatcher"));
+        Assert.Contains("args.ReadStream<int>()", dispatcher);
+        Assert.Contains("args.SendMedia(", dispatcher);
+    }
+
+
+    [Theory]
+    [InlineData("Task Send(HubFile a, HubFile b);")]
+    [InlineData("Task Send(HubFile[] files);")]
+    [InlineData("Task Send(Post post);")]
+    [InlineData("Task<Post> Get();")]
+    [InlineData("Task<System.Collections.Generic.List<HubMedia>> Get();")]
+    [InlineData("Task Send(IAsyncEnumerable<int> a, IAsyncEnumerable<int> b);")]
+    [InlineData("Task<IAsyncEnumerable<int>> Get();")]
+    [InlineData("IAsyncEnumerable<HubFile> All();")]
+    [InlineData("void Send(HubFile file);")]
+    [InlineData("event Action<HubFile> Sent;")]
+    [InlineData("event Action<IAsyncEnumerable<int>> Sent;")]
+    [InlineData("event Action<HubMedia> Sent;")]
+    [InlineData("Func<HubFile, HubFile, Task> Two { get; set; }")]
+    public void ALaneThatCantWorkIsReported(string member)
+    {
+        var (diagnostics, _) = Run(Usings + $"namespace Demo; public record Post(string Text, HubFile Photo); [UniversalHubContract] public interface IAlbum {{ {member} }}");
+        Assert.Contains(diagnostics, x => x.Id == "SUH013");
+    }
+
+
+    [Fact]
+    public void AnExportedContractKeepsFilesAndStreams()
+    {
+        var (diagnostics, sources) = Run(Usings + """
+            namespace Demo;
+            public record Point(int X);
+            [UniversalHubContract, ExportHubContract]
+            public interface IAlbum
+            {
+                Task<HubFile> Convert(HubFile photo);
+                Task Track(IAsyncEnumerable<Point> points);
+                Task<HubMedia> Join();
+            }
+            """);
+
+        Assert.DoesNotContain(diagnostics, x => IsRealError(x) || x.Id == "SUH011");
+        var export = Assert.Single(sources, x => x.Contains("#if SHINY_UNIVERSALHUBS_CONTRACT_EXPORT"));
+        Assert.Contains("global::Shiny.UniversalHubs.HubFile> Convert(global::Shiny.UniversalHubs.HubFile", export);
+        Assert.Contains("record Point", export);
+        Assert.DoesNotContain("JsonSerializable(typeof(global::Shiny.UniversalHubs.HubFile", export);
+    }
+
+
+    [Fact]
     public void AnExportedContractKeepsItsDelivery()
     {
         var (diagnostics, sources) = Run(Usings + """

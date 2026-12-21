@@ -28,5 +28,8 @@ public enum FrameKind : byte
     ClientCall = 0x32,      // the host calls a client handler, name = the call, payload = arguments - only to a client whose handshake says ClientCalls
     ClientCallCancel = 0x33,// the host stopped waiting for a ClientCall, id = the call's
     Pong = 0x25,            // the answer to a Ping, empty
-    Disconnect = 0x40
+    Disconnect = 0x40,
+
+    // both ways: files, media and streams of the contract, payload = LaneFrame - only to a host whose HandshakeAck says Lanes
+    Lane = 0x50
 }

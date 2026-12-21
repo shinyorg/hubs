@@ -89,6 +89,24 @@ public static class PeerProtocol
     }
 
 
+    // 0x70 + HubLaneMessageKind
+    const byte LaneKinds = 0x70;
+
+    internal static PeerSend ToSend(in HubLaneMessage message)
+        => new((PeerMessageKind)(LaneKinds + (byte)message.Kind), message.Lane, null, message.Payload) { Lane = message.Class };
+
+
+    /// <summary>
+    /// The lane message in <paramref name="message"/> - false when it is something else
+    /// </summary>
+    internal static bool TryReadLane(in PeerMessage message, out HubLaneMessage lane)
+    {
+        var isLane = message.Kind is >= PeerMessageKind.LaneData and <= PeerMessageKind.LaneReply;
+        lane = isLane ? new HubLaneMessage((HubLaneMessageKind)((byte)message.Kind - LaneKinds), message.Id, message.Payload) : default;
+        return isLane;
+    }
+
+
     static uint NameTag(int number, int length) => number > 0 ? (uint)number * 2 + 1 : (uint)length * 2;
 
 
@@ -178,7 +196,16 @@ public enum PeerMessageKind : byte
     // both ways
     Disconnect = 0x40,          // payload = HubHangUp. Host: the hub ended the session. Client: it is leaving.
     MediaPacket = 0x62,         // payload = one packet
-    MediaClose = 0x63
+    MediaClose = 0x63,
+
+    // both ways: files, media and streams of the contract - id = the lane, payload as HubLaneMessageKind says
+    LaneData = 0x71,
+    LaneCredit = 0x72,
+    LaneEnd = 0x73,
+    LaneStop = 0x74,
+    LaneResume = 0x75,
+    LaneCall = 0x76,            // client -> host
+    LaneReply = 0x77            // host -> client
 }
 
 

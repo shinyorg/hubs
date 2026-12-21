@@ -30,13 +30,13 @@ static class Emitter
         {
             var parameters = string.Join(", ", m.Parameters.Select(p => $"{p.Type} {p.Name}"));
             var token = m.Parameters.FirstOrDefault(p => p.IsCancellationToken)?.Name ?? "default";
-            var args = "this.CreateArguments()" + string.Concat(m.Parameters.Where(p => !p.IsCancellationToken).Select(p => $".Write<{p.Type}>({p.Name})"));
+            var args = "this.CreateArguments()" + string.Concat(m.Parameters.Where(p => !p.IsCancellationToken).Select(p => LaneTypes.Write(p.Type, p.Name)));
 
             var body = m.ReturnKind switch
             {
                 ReturnKind.Task => $"this.InvokeVoidCore(\"{m.Name}\", {args}, {token})",
                 ReturnKind.OneWay => $"this.SendCore(\"{m.Name}\", {args}{Delivery(m.Delivery, m.Parameters.Select(x => x.Name).ToList())})",
-                ReturnKind.TaskOfT => $"this.InvokeCore<{m.ResultType}>(\"{m.Name}\", {args}, {token})",
+                ReturnKind.TaskOfT => $"this.{LaneTypes.Call(m.ResultType!, "Invoke", "Core")}(\"{m.Name}\", {args}, {token})",
                 _ => $"this.StreamCore<{m.ResultType}>(\"{m.Name}\", {args}, {token})"
             };
             sb.AppendLine($"    public {m.ReturnType} {Escape(m.Name)}({parameters})");
@@ -66,7 +66,7 @@ static class Emitter
                 sb.AppendLine("            {");
                 sb.AppendLine($"                args.Expect({cc.ArgumentTypes.Count}, \"{cc.Name}\");");
                 for (var i = 0; i < cc.ArgumentTypes.Count; i++)
-                    sb.AppendLine($"                var a{i} = args.Read<{cc.ArgumentTypes.Items[i]}>();");
+                    sb.AppendLine($"                var a{i} = {LaneTypes.Read(cc.ArgumentTypes.Items[i])};");
                 sb.AppendLine($"                var handler = this.{Escape(cc.Name)} ?? throw this.MissingClientHandler(\"{cc.Name}\");");
                 var callArgs = Enumerable.Range(0, cc.ArgumentTypes.Count).Select(i => "a" + i).ToList();
                 if (cc.HasCancellationToken)
@@ -75,7 +75,7 @@ static class Emitter
                 if (cc.ReturnKind == ReturnKind.TaskOfT)
                 {
                     sb.AppendLine($"                var result = await {call}.ConfigureAwait(false);");
-                    sb.AppendLine($"                return this.SerializeClientResult<{cc.ResultType}>(result);");
+                    sb.AppendLine($"                return {LaneTypes.Answer(cc.ResultType!, "result", "this.SerializeClientResult")};");
                 }
                 else
                 {
@@ -143,9 +143,9 @@ static class Emitter
         foreach (var cc in c.ClientCalls)
         {
             var parameters = string.Concat(cc.ArgumentTypes.Items.Select((t, i) => $", {t} {cc.ArgumentNames.Items[i]}"));
-            var args = "push.CreateArguments()" + string.Concat(cc.ArgumentTypes.Items.Select((t, i) => $".Write<{t}>({cc.ArgumentNames.Items[i]})"));
+            var args = "push.CreateArguments()" + string.Concat(cc.ArgumentTypes.Items.Select((t, i) => LaneTypes.Write(t, cc.ArgumentNames.Items[i])));
             var returns = cc.ReturnKind == ReturnKind.TaskOfT ? $"global::System.Threading.Tasks.Task<{cc.ResultType}>" : "global::System.Threading.Tasks.Task";
-            var call = cc.ReturnKind == ReturnKind.TaskOfT ? $"push.Call<{cc.ResultType}>" : "push.Call";
+            var call = cc.ReturnKind == ReturnKind.TaskOfT ? "push." + LaneTypes.Call(cc.ResultType!, "Call", "") : "push.Call";
             sb.AppendLine($"    /// <summary>Calls the client's {cc.Name} handler and waits for its answer - the push must reach exactly one client (Caller, Client(id), a user with one connection)</summary>");
             sb.AppendLine($"    public static {returns} {Escape(cc.Name)}(this global::Shiny.UniversalHubs.HubPush<{c.FullName}> push{parameters}, global::System.Threading.CancellationToken cancellationToken = default)");
             sb.AppendLine($"        => {call}(\"{cc.Name}\", {args}, cancellationToken);");
@@ -182,6 +182,13 @@ static class Emitter
         sb.AppendLine("    };");
         sb.AppendLine();
 
+        var withStream = c.Methods.Where(x => x.Parameters.Any(p => LaneTypes.IsStream(p.Type))).Select(x => $"\"{x.Name}\"").ToList();
+        if (withStream.Count > 0)
+        {
+            sb.AppendLine($"    public override bool TakesStream(string method) => method is {string.Join(" or ", withStream)};");
+            sb.AppendLine();
+        }
+
         var names = c.Methods.Select(x => x.Name).Concat(c.Events.Select(x => x.Name)).Concat(c.ClientCalls.Select(x => x.Name)).Select(x => $"\"{x}\"");
         sb.AppendLine($"    public override global::System.Collections.Generic.IReadOnlyList<string> Names {{ get; }} = new string[] {{ {string.Join(", ", names)} }};");
         sb.AppendLine();
@@ -213,7 +220,7 @@ static class Emitter
             else
             {
                 sb.AppendLine($"                var result = await {call}.ConfigureAwait(false);");
-                sb.AppendLine($"                return serializer.Serialize<{m.ResultType}>(result);");
+                sb.AppendLine($"                return {LaneTypes.Answer(m.ResultType!, "result", "serializer.Serialize")};");
             }
             sb.AppendLine("            }");
         }
@@ -325,7 +332,7 @@ static class Emitter
         var wire = m.Parameters.Where(x => !x.IsCancellationToken).ToList();
         sb.AppendLine($"                args.Expect({wire.Count}, \"{m.Name}\");");
         for (var i = 0; i < wire.Count; i++)
-            sb.AppendLine($"                var a{i} = args.Read<{wire[i].Type}>();");
+            sb.AppendLine($"                var a{i} = {LaneTypes.Read(wire[i].Type)};");
 
         var callArgs = Enumerable.Range(0, wire.Count).Select(i => "a" + i).ToList();
         var binding = h.Bindings.FirstOrDefault(x => x.Name == m.Name);

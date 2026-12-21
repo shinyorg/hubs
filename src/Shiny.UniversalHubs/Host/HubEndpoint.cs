@@ -54,6 +54,19 @@ public interface IHubPeerChannel
     /// </summary>
     Task<Task<ReadOnlyMemory<byte>>> Call(string name, byte[] arguments, CancellationToken cancellationToken)
         => throw new NotSupportedException("This transport can't call clients");
+
+    /// <summary>
+    /// How this channel carries lanes (files, media and stream arguments) - null when it can't, or the client doesn't
+    /// </summary>
+    HubLaneSettings? Lanes => null;
+
+    /// <summary>
+    /// Sends a lane message, in order with the others of its lane. Completes when its payload may be used again, and holds
+    /// a fast sender back meanwhile; <see cref="HubLaneClass.Control"/> doesn't wait. Pass what the client sends to
+    /// <see cref="IHubEndpoint.LaneReceived"/>.
+    /// </summary>
+    ValueTask SendLane(HubLaneMessage message)
+        => throw new NotSupportedException("This transport can't carry files, media or streams");
 }
 
 
@@ -225,6 +238,12 @@ public interface IHubEndpoint
     Task Disconnect(string connectionId, HubDisconnect disconnect);
 
     HubConnectedClient? FindClient(string connectionId);
+
+    /// <summary>
+    /// A lane message from the client, in the order received (see <see cref="IHubPeerChannel.Lanes"/>). Doesn't wait. One
+    /// from a channel the client has moved off is ignored.
+    /// </summary>
+    void LaneReceived(string connectionId, IHubPeerChannel channel, HubLaneMessage message) { }
 
     /// <summary>
     /// The transport opened a media channel for a connected client (it checked its own token first). Raises

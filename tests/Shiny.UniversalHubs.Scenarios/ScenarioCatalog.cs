@@ -49,6 +49,12 @@ public static class ScenarioCatalog
         new("Media.Echo", Short, MediaEcho),
         new("Media.AlongsideFileTransfer", Long, MediaAlongsideFile),
 
+        new("Lanes.FileArgument", Long, c => FileArgument(c, 256 * 1024)),
+        new("Lanes.FileResult", Long, c => FileResult(c, 256 * 1024)),
+        new("Lanes.ClientStream", Short, ClientStream),
+        new("Lanes.Media", Short, CallMedia),
+        new("Lanes.CallsMeanwhile", Long, CallsMeanwhile),
+
         new("TwoHubs.FilesOnOneDevice", Long, TwoHubsFiles),
 
         new("Link.Latency", Short, Latency),
@@ -368,6 +374,96 @@ public static class ScenarioCatalog
             Check(reader.Current.Span.SequenceEqual(packet), $"packet {i} came back different (lost, reordered or cut)");
         }
         c.Metric("roundTripMs", timer.Elapsed.TotalMilliseconds / count);
+    }
+
+
+    // ---- files, media and streams as arguments and results ----
+
+    static async Task FileArgument(ScenarioContext c, int size)
+    {
+        await c.Connected();
+        var local = c.WorkFile($"arg-{Guid.NewGuid():N}.bin");
+        await ScenarioFiles.WriteRandom(local, size);
+        var expected = await ScenarioFiles.Describe(local);
+
+        var file = HubFile.FromPath(local);
+        double? last = null;
+        file.Progress += (_, x) => last = x.Fraction;
+        var timer = Stopwatch.StartNew();
+        var held = await c.Hub.TakeFile(file);
+        c.Metric("bytesPerSecond", size / Math.Max(timer.Elapsed.TotalSeconds, 0.001));
+
+        Check(held.Length == size, $"the host read {held.Length} of {size} bytes");
+        Check(held.Sha256 == expected.Sha256, "the host read something other than what was sent");
+        Check(last >= 1.0, $"progress ended at {last:P0}");
+        File.Delete(local);
+    }
+
+
+    static async Task FileResult(ScenarioContext c, int size)
+    {
+        await c.Connected();
+        var local = c.WorkFile($"result-{Guid.NewGuid():N}.bin");
+        await using var file = await c.Hub.GiveFile(size);
+        var timer = Stopwatch.StartNew();
+        await file.SaveTo(local, c.CancellationToken);
+        c.Metric("bytesPerSecond", size / Math.Max(timer.Elapsed.TotalSeconds, 0.001));
+
+        var got = await ScenarioFiles.Describe(local);
+        Check(got.Length == size, $"got {got.Length} of {size} bytes");
+        Check(got.Sha256 == file.Properties?["sha256"], "the file differs from the host's");
+        File.Delete(local);
+    }
+
+
+    static async Task ClientStream(ScenarioContext c)
+    {
+        await c.Connected();
+        static async IAsyncEnumerable<int> Numbers()
+        {
+            for (var i = 1; i <= 2000; i++)
+            {
+                if (i % 100 == 0)
+                    await Task.Yield();
+                yield return i;
+            }
+        }
+        var sum = await c.Hub.Sum(Numbers());
+        Check(sum == 2000L * 2001 / 2, $"the host added the stream up to {sum}");
+    }
+
+
+    static async Task CallMedia(ScenarioContext c)
+    {
+        await c.Connected();
+        await using var media = await c.Hub.OpenEcho();
+        await using var reader = media.Receive(c.CancellationToken).GetAsyncEnumerator(c.CancellationToken);
+        for (var i = 0; i < 50; i++)
+        {
+            var packet = new byte[500];
+            Random.Shared.NextBytes(packet);
+            BitConverter.TryWriteBytes(packet, i);
+            await media.Send(packet, c.CancellationToken);
+            Check(await reader.MoveNextAsync(), $"the media closed after {i} packets");
+            Check(reader.Current.Data.Span.SequenceEqual(packet), $"packet {i} came back different");
+        }
+    }
+
+
+    // a file under way doesn't hold the hub's calls up
+    static async Task CallsMeanwhile(ScenarioContext c)
+    {
+        await c.Connected();
+        var transfer = FileArgument(c, 512 * 1024);
+        var calls = 0;
+        do
+        {
+            Check(await c.Hub.Echo("meanwhile") == "meanwhile", "wrong answer");
+            calls++;
+        }
+        while (!transfer.IsCompleted);
+        await transfer;
+        c.Metric("callsMeanwhile", calls);
     }
 
 

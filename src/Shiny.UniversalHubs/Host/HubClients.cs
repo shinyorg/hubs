@@ -90,13 +90,33 @@ public readonly struct HubPush<TContract> where TContract : class
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     public Task Call(string name, HubArgumentWriter arguments, CancellationToken cancellationToken = default)
         => this.target.Call(name, arguments, cancellationToken);
+
+    /// <summary>
+    /// Calls a client handler that returns a file - used by the generated client call extensions
+    /// </summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public async Task<HubFile?> CallFile(string name, HubArgumentWriter arguments, CancellationToken cancellationToken = default)
+    {
+        var answer = await this.target.Call(name, arguments, cancellationToken).ConfigureAwait(false);
+        return HubLaneHandle.Read(answer.Data) is { } handle ? HubFile.Receive(answer.Lanes, handle) : null;
+    }
+
+    /// <summary>
+    /// Calls a client handler that returns media - used by the generated client call extensions
+    /// </summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public async Task<HubMedia?> CallMedia(string name, HubArgumentWriter arguments, CancellationToken cancellationToken = default)
+    {
+        var answer = await this.target.Call(name, arguments, cancellationToken).ConfigureAwait(false);
+        return HubLaneHandle.Read(answer.Data) is { } handle ? HubMedia.Join(answer.Lanes, handle) : null;
+    }
 }
 
 
 /// <summary>
 /// A client's answer, in the format its connection uses
 /// </summary>
-internal readonly record struct ClientAnswer(ReadOnlyMemory<byte> Data, IHubSerializer Serializer);
+internal readonly record struct ClientAnswer(ReadOnlyMemory<byte> Data, IHubSerializer Serializer, HubLanes Lanes);
 
 
 internal sealed class PushTarget(HubRuntime runtime, Func<IEnumerable<HostPeer>> recipients)

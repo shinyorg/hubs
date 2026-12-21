@@ -46,6 +46,22 @@ public class HubOptions
     public int? MaxMessagesPerSecond { get; set; }
 
     /// <summary>
+    /// The largest <see cref="HubFile"/> a client may send, null for no limit. A bigger one is refused before the method
+    /// runs, and one that turns out bigger is stopped.
+    /// </summary>
+    public long? MaxFileSize { get; set; } = HubLaneLimits.DefaultMaxFileSize;
+
+    /// <summary>
+    /// The largest packet of <see cref="HubMedia"/>, both ways
+    /// </summary>
+    public int MaxMediaPacketSize { get; set; } = HubLaneLimits.DefaultMaxPacketSize;
+
+    /// <summary>
+    /// How many <see cref="HubMedia"/> one client may have open at once
+    /// </summary>
+    public int MaxOpenMedia { get; set; } = HubLaneLimits.DefaultMaxMedia;
+
+    /// <summary>
     /// Sends clients the type and message of every exception, not only a <see cref="HubException"/>'s - for development:
     /// they can hold file paths, database details and other things a client shouldn't see
     /// </summary>

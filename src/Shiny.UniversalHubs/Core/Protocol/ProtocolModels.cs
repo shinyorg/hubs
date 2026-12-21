@@ -72,6 +72,12 @@ public sealed record HandshakeAck(
     public bool Ping { get; init; }
 
     /// <summary>
+    /// The host takes <see cref="FrameKind.Lane"/> - files, media and streams as arguments and results. An older host
+    /// answers it with an error.
+    /// </summary>
+    public bool Lanes { get; init; }
+
+    /// <summary>
     /// The format the host picked for this connection (<see cref="IHubEndpoint.GetSerializer"/>) - null from an older host,
     /// which only takes the client's first
     /// </summary>

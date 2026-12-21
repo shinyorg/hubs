@@ -35,6 +35,11 @@ internal sealed class HubClientProtocol(
     public event Action<DisconnectInfo>? DisconnectRequested;
 
     /// <summary>
+    /// A lane message from the host, in the order received
+    /// </summary>
+    public event Action<HubLaneMessage>? LaneReceived;
+
+    /// <summary>
     /// Answers the host's client calls (<see cref="IHubConnectionTransportEvents.Call"/>) - null refuses them
     /// </summary>
     public Func<string, ReadOnlyMemory<byte>, CancellationToken, Task<byte[]?>>? ClientCall { get; set; }
@@ -65,6 +70,13 @@ internal sealed class HubClientProtocol(
             case FrameKind.Push:
             case FrameKind.HostRenamed:
                 this.Pushed?.Invoke(message);
+                break;
+
+            case FrameKind.Lane:
+                if (LaneFrame.TryDecode(message.Payload, out var lane))
+                    this.LaneReceived?.Invoke(lane);
+                else
+                    logger?.LogWarning("Unreadable lane message from host");
                 break;
 
             case FrameKind.Disconnect:
@@ -294,6 +306,13 @@ internal sealed class HubClientProtocol(
             this.writeLock.Release();
         }
     }
+
+
+    /// <summary>
+    /// Sends a lane message, in turn with the calls
+    /// </summary>
+    public Task SendLane(HubLaneMessage message, CancellationToken cancellationToken)
+        => this.WriteMessage(FrameKind.Lane, this.NextId(), null, LaneFrame.Encode(message), cancellationToken);
 
 
     /// <summary>

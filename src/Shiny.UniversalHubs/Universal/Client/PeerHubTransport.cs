@@ -368,6 +368,19 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
     }
 
 
+    // ---- lanes ----
+
+    public HubLaneSettings? Lanes => this.connection.Lanes;
+
+
+    public ValueTask SendLane(HubLaneMessage message)
+    {
+        this.AssertOpen();
+        lock (this.sendLock)
+            return this.connection.SendLane(PeerProtocol.ToSend(message));
+    }
+
+
     // ---- closing ----
 
     public async Task Close(CancellationToken cancellationToken)
@@ -418,6 +431,12 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
         catch (Exception ex)
         {
             this.logger?.LogWarning(ex, "Unreadable message from the host");
+            return;
+        }
+
+        if (PeerProtocol.TryReadLane(message, out var lane))
+        {
+            this.events.LaneReceived(lane);
             return;
         }
 

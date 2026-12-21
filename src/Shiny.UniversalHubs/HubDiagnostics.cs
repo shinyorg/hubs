@@ -33,9 +33,15 @@ public static class HubDiagnostics
 
     static HubDiagnostics()
     {
+        Meter.CreateObservableUpDownCounter("shiny.hubs.lanes", () => Volatile.Read(ref openLanes), "{lane}", "Files, media and client streams open, on hosts and clients");
         Meter.CreateObservableUpDownCounter("shiny.hubs.connections", ObserveConnections, "{connection}", "Clients connected to this device's hubs, held ones included");
         Meter.CreateObservableUpDownCounter("shiny.hubs.queued", ObserveQueued, "By", "Bytes waiting to be sent, on every link");
     }
+
+
+    static int openLanes;
+    internal static void LaneOpened() => Interlocked.Increment(ref openLanes);
+    internal static void LaneClosed() => Interlocked.Decrement(ref openLanes);
 
 
     internal static void Track(HubRuntime runtime) => Runtimes.AddOrUpdate(runtime, runtime.Name);

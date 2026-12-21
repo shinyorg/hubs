@@ -77,6 +77,46 @@ public class ScenarioHub(ScenarioHostState state, UniversalServerOptions server)
         return await ScenarioFiles.Describe(path).ConfigureAwait(false);
     }
 
+    public async Task<HostFileReport> TakeFile(HubFile file)
+    {
+        await using var reading = file.OpenRead();
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer = new byte[16 * 1024];
+        long total = 0;
+        int read;
+        while ((read = await reading.ReadAsync(buffer, this.Context.ConnectionAborted)) > 0)
+        {
+            hash.AppendData(buffer, 0, read);
+            total += read;
+        }
+        return new HostFileReport(true, total, Convert.ToHexString(hash.GetHashAndReset()));
+    }
+
+    public Task<HubFile> GiveFile(int size)
+    {
+        var content = RandomNumberGenerator.GetBytes(size);
+        return Task.FromResult(HubFile.FromStream(
+            new MemoryStream(content),
+            "given.bin",
+            properties: new Dictionary<string, string> { ["sha256"] = Convert.ToHexString(SHA256.HashData(content)) }
+        ));
+    }
+
+    public async Task<long> Sum(IAsyncEnumerable<int> numbers)
+    {
+        long sum = 0;
+        await foreach (var number in numbers)
+            sum += number;
+        return sum;
+    }
+
+    public Task<HubMedia> OpenEcho()
+    {
+        var media = new HubMedia(HubMediaMode.Reliable);
+        _ = media.RelayTo(media);
+        return Task.FromResult(media);
+    }
+
     public Task<HostFileReport> DescribeFile(string fileName) => ScenarioFiles.Describe(state.PathOf(fileName));
 
     public Task<bool> WaitForTransfer(string fileName, HubTransferDirection direction, int timeoutMs)

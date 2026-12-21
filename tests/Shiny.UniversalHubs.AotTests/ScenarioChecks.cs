@@ -11,7 +11,7 @@ namespace Shiny.UniversalHubs.AotTests;
 static class ScenarioChecks
 {
     const string HostId = "aot-host";
-    public static readonly string[] Transports = ["Http", "HttpSse", "Multipeer", "Nearby", "BluetoothLE"];
+    public static readonly string[] Transports = ["Http", "HttpSse", "Multipeer", "Nearby", "BluetoothLE", "BluetoothGatt"];
 
 
     public static async Task<int> Run(string transport)
@@ -98,6 +98,9 @@ static class ScenarioChecks
             case "Nearby":
                 server.Nearby(ScenarioConstants.NearbyServiceId);
                 break;
+            case "BluetoothGatt":
+                server.BluetoothLE(o => o.L2CapLink = false);
+                break;
         }
         server.AddHub<ScenarioHub>(ScenarioConstants.HubName, h => UseTransport(h, transport, ScenarioConstants.CharacteristicUuid));
         server.AddHub<ScenarioSideHub>(ScenarioConstants.SideHubName, h => UseTransport(h, transport, ScenarioConstants.SideCharacteristicUuid));
@@ -139,7 +142,7 @@ static class ScenarioChecks
     {
         "Http" => HttpHubHost.FromUrl(new Uri(host.GetRequiredService<HttpHostTransport>().ListenUrls[0])),
         "HttpSse" => HttpHubHost.FromUrl(new Uri(host.GetRequiredService<HttpSseHostTransport>().ListenUrls[0])),
-        "BluetoothLE" => new HubHostInfo("ScenarioHost", "ScenarioHost", HostId).With(
+        "BluetoothLE" or "BluetoothGatt" => new HubHostInfo("ScenarioHost", "ScenarioHost", HostId).With(
             typeof(BleClientTransport),
             new BleHubEndpoint(new FakeBlePeripheral(hosting, "scenario-host-ble", "ScenarioHost"), "ScenarioHost", -50),
             []

@@ -47,6 +47,10 @@ static class Diagnostics
         "SUH012", "[HubDelivery] can't be used like this", "{0}", Category, DiagnosticSeverity.Error, true);
 
 
+    public static readonly DiagnosticDescriptor InvalidLane = new(
+        "SUH013", "Files, media and streams can't be used like this", "{0}", Category, DiagnosticSeverity.Error, true);
+
+
     public static DiagnosticDescriptor ById(string id) => id switch
     {
         "SUH001" => HubMethodMismatch,
@@ -60,6 +64,7 @@ static class Diagnostics
         "SUH010" => UnsupportedClientCall,
         "SUH011" => ContractTypeNotExported,
         "SUH012" => InvalidDelivery,
+        "SUH013" => InvalidLane,
         _ => UnsupportedParameter
     };
 }

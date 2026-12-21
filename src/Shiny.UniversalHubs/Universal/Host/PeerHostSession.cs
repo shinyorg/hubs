@@ -182,6 +182,12 @@ internal sealed class PeerHostSession(
             return;
         }
 
+        if (PeerProtocol.TryReadLane(message, out var lane))
+        {
+            this.Binding?.Endpoint.LaneReceived(this.ConnectionId, this, lane);
+            return;
+        }
+
         switch (message.Kind)
         {
             case PeerMessageKind.Handshake:
@@ -405,6 +411,21 @@ internal sealed class PeerHostSession(
             throw new HubDisconnectedException($"Could not send {name} to the client: {ex.Message}");
         }
         return Task.FromResult(answer);
+    }
+
+
+    public HubLaneSettings? Lanes => connection.Lanes;
+
+
+    public ValueTask SendLane(HubLaneMessage message)
+    {
+        var send = PeerProtocol.ToSend(message);
+        ValueTask sending;
+        lock (this.sendLock)
+            sending = connection.SendLane(send);
+        if (HubDiagnostics.MeasuresBytes)
+            HubDiagnostics.Moved(send.Size, false, this.Binding?.Name, transport.HubTransport);
+        return sending;
     }
 
 

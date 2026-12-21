@@ -47,6 +47,18 @@ public interface IScenarioHub
     /// <summary>Pushes 1 to count as <see cref="Position"/>, as fast as it can</summary>
     Task PushPositions(int count);
 
+    /// <summary>Reads a file the client sends as an argument</summary>
+    Task<HostFileReport> TakeFile(HubFile file);
+
+    /// <summary>A file of random bytes as a result, its hash in its properties ("sha256")</summary>
+    Task<HubFile> GiveFile(int size);
+
+    /// <summary>Adds up a stream the client sends</summary>
+    Task<long> Sum(IAsyncEnumerable<int> numbers);
+
+    /// <summary>A media pipe that sends every packet back</summary>
+    Task<HubMedia> OpenEcho();
+
     event Action<int> Numbered;
 
     /// <summary>Only the newest matters, for each of two things (the first argument)</summary>

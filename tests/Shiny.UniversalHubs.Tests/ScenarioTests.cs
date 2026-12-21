@@ -117,9 +117,10 @@ sealed class ScenarioTransportFixture : IAsyncDisposable
     public const string Multipeer = "Multipeer";
     public const string Nearby = "Nearby";
     public const string BluetoothLE = "BluetoothLE";
-    public static readonly string[] Transports = [Http, HttpSse, Multipeer, Nearby, BluetoothLE];
+    public const string BluetoothGatt = "BluetoothGatt";   // the L2CAP link off: hubs over GATT frames
+    public static readonly string[] Transports = [Http, HttpSse, Multipeer, Nearby, BluetoothLE, BluetoothGatt];
 
-    public static bool HandedTheHost(string transport) => transport is Http or HttpSse or BluetoothLE;
+    public static bool HandedTheHost(string transport) => transport is Http or HttpSse or BluetoothLE or BluetoothGatt;
 
     const string HostId = "scenario-host";
 
@@ -213,7 +214,7 @@ sealed class ScenarioTransportFixture : IAsyncDisposable
         var builder = HttpServer.CreateBuilder();
         builder.Options.Port = 0;
         builder.Options.HideExceptionDetails = false;
-        if (transport == BluetoothLE)
+        if (transport is BluetoothLE or BluetoothGatt)
             builder.Services.AddSingleton<Shiny.BluetoothLE.Hosting.IBleHostingManager>(hosting);
         else
             builder.Services.AddSingleton(NoBluetoothHosting.Create());
@@ -261,9 +262,13 @@ sealed class ScenarioTransportFixture : IAsyncDisposable
                     .AddHub<ScenarioSideHub>(ScenarioConstants.SideHubName, h => h.UseNearby()));
                 break;
 
-            case BluetoothLE:
+            case BluetoothLE or BluetoothGatt:
                 builder.Services.AddUniversalServer(server => this.Server(server)
-                    .BluetoothLE(o => o.ClientSweepInterval = TimeSpan.FromMinutes(5))
+                    .BluetoothLE(o =>
+                    {
+                        o.ClientSweepInterval = TimeSpan.FromMinutes(5);
+                        o.L2CapLink = transport == BluetoothLE;
+                    })
                     .AddHub<ScenarioHub>(ScenarioConstants.HubName, h => h.UseBluetoothLE(ScenarioConstants.ServiceUuid, ScenarioConstants.CharacteristicUuid))
                     .AddHub<ScenarioSideHub>(ScenarioConstants.SideHubName, h => h.UseBluetoothLE(ScenarioConstants.ServiceUuid, ScenarioConstants.SideCharacteristicUuid)));
                 break;
@@ -323,7 +328,7 @@ sealed class ScenarioTransportFixture : IAsyncDisposable
                 client.AddUniversalHubClient<IScenarioSideHub>(ScenarioConstants.SideHubName, o => o.UseNearby(ScenarioConstants.NearbyServiceId, nb => nb.EndpointName = "Tester"));
                 break;
 
-            case BluetoothLE:
+            case BluetoothLE or BluetoothGatt:
                 this.clientTransport = typeof(BleClientTransport);
                 this.bleManager = new FakeBleManager();
                 client.AddSingleton<Shiny.BluetoothLE.IBleManager>(this.bleManager);

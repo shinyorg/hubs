@@ -191,6 +191,7 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
         // what was under way on the old link can't be answered on it - the transport cancels it, and the client has
         // failed those calls itself
         peer.CloseMedia();
+        peer.Lanes?.Detach();
         this.logger?.LogInformation("Holding {Client} on {Hub} for {Window} to resume: {Reason}", peer.Client, this.Name, this.ResumeWindow, disconnect);
         this.ExpireLater(peer, generation);
     }
@@ -223,6 +224,7 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
         this.peers.TryRemove(new KeyValuePair<string, HostPeer>(peer.Id, peer));
         peer.Abort();
         peer.CloseMedia();
+        peer.Lanes?.Close(new HubDisconnectedException("The client has disconnected", disconnect));
         if (peer.Client == null || !this.RemoveConnection(peer))
             return;
 
@@ -392,13 +394,15 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
             throw new InvalidOperationException($"{name} can't be called before {client} has connected - it offered several serializers and learns which one this hub picked once OnConnectedAsync is done");
 
         var serializer = peer.Serializer ?? this.Serializer;
-        var payload = arguments.ToArray(serializer);
+        var lanes = peer.Lanes!;
+        var payload = arguments.ToArray(serializer, lanes);
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, peer.Aborted, this.lifetime.Token);
         if (this.ClientCallTimeout > TimeSpan.Zero)
-            cts.CancelAfter(this.ClientCallTimeout);
+            LaneTimeout.Start(cts, this.ClientCallTimeout, arguments.Lanes);
 
         Task<ReadOnlyMemory<byte>> answer;
+        var answered = false;
         try
         {
             await peer.SendLock.WaitAsync(cts.Token).ConfigureAwait(false);
@@ -414,7 +418,9 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
             {
                 peer.SendLock.Release();
             }
-            return new ClientAnswer(await answer.ConfigureAwait(false), serializer);
+            var data = await answer.ConfigureAwait(false);
+            answered = true;
+            return new ClientAnswer(data, serializer, lanes);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && cts.IsCancellationRequested)
         {
@@ -422,6 +428,11 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
                 throw new HubDisconnectedException($"{client} disconnected before it answered {name}");
 
             throw new TimeoutException($"{client} did not answer {name} within {this.ClientCallTimeout}");
+        }
+        finally
+        {
+            if (!answered)
+                arguments.StopLanes(new HubException($"{name} was not answered"));
         }
     }
 
@@ -626,6 +637,7 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
             // the client saw the drop first - its old link is dead even though nothing reported it yet
             this.peers.TryRemove(new KeyValuePair<string, HostPeer>(peer.Id, peer));
             peer.CloseMedia();
+            peer.Lanes?.Detach();
         }
 
         List<QueuedSend> replay = [];
@@ -642,6 +654,7 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
 
             relink();
             await acknowledge().ConfigureAwait(false);
+            peer.AttachLanes();
 
             replay = peer.TakeBuffered();
             foreach (var item in replay)
@@ -661,6 +674,7 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
 
             // off the link that just failed, with what it didn't get kept for the next try
             this.peers.TryRemove(new KeyValuePair<string, HostPeer>(peer.Id, peer));
+            peer.Lanes?.Detach();
             peer.FailResume(replay.Skip(delivered));
 
             // a hold that started with this resume has no timer yet
@@ -705,6 +719,10 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
             client.AcceptsClientCalls = info.ClientCalls;
             peer.Serializer = serializer;
             peer.AwaitsFormat = offered.Count > 1;
+            peer.Lanes = new HubLanes(true, new HubLaneLimits(hubOptions.MaxFileSize, hubOptions.MaxMediaPacketSize, hubOptions.MaxOpenMedia), this.logger)
+            {
+                CallReceived = call => this.RunLaneCall(peer, call)
+            };
             if (info.HostProperties is { Count: > 0 } hostProperties)
                 client.HostProperties = new Dictionary<string, string>(hostProperties);
             configure?.Invoke(client);
@@ -713,6 +731,10 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
                 rejection = this.Register(peer, client, hubOptions.MaxClients);
             if (rejection == null)
                 rejection = await this.Connected(peer, client).ConfigureAwait(false);
+            if (rejection == null)
+                peer.AttachLanes();
+            else
+                peer.Lanes.Close(new HubDisconnectedException(rejection));
         }
         return rejection;
     }
@@ -973,19 +995,26 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
     /// A place in line for a call that just arrived - null when the client isn't connected (running it says so). For a
     /// transport that runs calls in the background: take it first, in arrival order.
     /// </summary>
-    public CallSlot? QueueCall(string connectionId, HubMethodKind kind)
+    public CallSlot? QueueCall(string connectionId, HubMethodKind kind, string method)
     {
         if (!this.peers.TryGetValue(connectionId, out var peer))
             return null;
 
-        var gate = kind == HubMethodKind.Stream ? peer.Streams : peer.Calls;
+        return this.QueueCall(peer, kind, method);
+    }
+
+
+    CallSlot QueueCall(HostPeer peer, HubMethodKind kind, string method)
+    {
+        // a call that takes a stream runs as long as one
+        var gate = kind == HubMethodKind.Stream || this.dispatcher.TakesStream(method) ? peer.Streams : peer.Calls;
         return peer.Rate.TryTake() ? gate.Queue() : gate.Refuse($"Too many calls - {this.registration.Options.MaxMessagesPerSecond} a second is the limit for each client");
     }
 
 
     // takes its place before anything asynchronous, so calls made one after the other keep their order
     public Task<HubInvocationResult> Invoke(string connectionId, string method, ReadOnlyMemory<byte> arguments, CancellationToken cancellationToken)
-        => this.Invoke(connectionId, method, arguments, this.QueueCall(connectionId, HubMethodKind.Invoke), cancellationToken);
+        => this.Invoke(connectionId, method, arguments, this.QueueCall(connectionId, HubMethodKind.Invoke, method), cancellationToken);
 
 
     public async Task<HubInvocationResult> Invoke(string connectionId, string method, ReadOnlyMemory<byte> arguments, CallSlot? slot, CancellationToken cancellationToken)
@@ -999,7 +1028,7 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
 
     public async Task<HubInvocationResult> Send(string connectionId, string method, ReadOnlyMemory<byte> arguments, CancellationToken cancellationToken)
     {
-        using var slot = this.QueueCall(connectionId, HubMethodKind.Invoke);
+        using var slot = this.QueueCall(connectionId, HubMethodKind.Invoke, method);
         var (peer, client) = this.GetExternal(connectionId);
         // nobody can cancel it, so it runs until it is done or its client is gone - which spares a token source for each one
         return await this.Run(peer, client, method, arguments, slot, peer.Aborted).ConfigureAwait(false);
@@ -1014,6 +1043,8 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
         var abortRequested = false;
         var measure = HubDiagnostics.StartCall(this.Name, method, peer.Channel, false);
         Exception? error = null;
+        var serializer = peer.Serializer ?? this.Serializer;
+        var reader = new HubArgumentReader(serializer, arguments, peer.Lanes);
         try
         {
             await using var scope = this.services.CreateAsyncScope();
@@ -1023,9 +1054,8 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
                 abortRequested = true;
                 abortReason = reason;
             });
-            var serializer = peer.Serializer ?? this.Serializer;
             var result = await this.dispatcher
-                .Invoke(hub, method, new HubArgumentReader(serializer, arguments), serializer, cancellationToken)
+                .Invoke(hub, method, reader, serializer, cancellationToken)
                 .ConfigureAwait(false);
 
             return new HubInvocationResult(result, abortRequested, abortReason);
@@ -1043,8 +1073,58 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
         }
         finally
         {
+            reader.Release(error);
             measure.End(error);
         }
+    }
+
+
+    /// <summary>
+    /// A call that isn't tied to the link it came on: it runs on while the client is held, and its answer waits for it
+    /// </summary>
+    void RunLaneCall(HostPeer peer, LaneCall call)
+    {
+        // in arrival order: nothing before this waits
+        var kind = this.dispatcher.GetMethodKind(call.Method);
+        var slot = kind == HubMethodKind.Invoke ? this.QueueCall(peer, kind, call.Method) : null;
+        _ = Task.Run(() => this.RunLaneCall(peer, call, slot));
+    }
+
+
+    async Task RunLaneCall(HostPeer peer, LaneCall call, CallSlot? slot)
+    {
+        using var turn = slot;
+        var lanes = peer.Lanes!;
+        HubInvocationResult? result = null;
+        try
+        {
+            if (slot == null || peer.Client is not { } client)
+                throw new HubRemoteException("HubMethodNotFound", $"{this.Name} has no method '{call.Method}' to call with a file");
+
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(this.lifetime.Token, peer.Aborted, call.Cancelled);
+            result = await this.Run(peer, client, call.Method, call.Arguments, slot, cts.Token).ConfigureAwait(false);
+            await lanes.Answer(call, result.Result, null).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (call.Cancelled.IsCancellationRequested || peer.Aborted.IsCancellationRequested)
+        {
+            // the caller gave up or is gone
+        }
+        catch (Exception ex)
+        {
+            this.logger?.LogWarning(ex, "{Hub} call failed", this.Name);
+            await lanes.Answer(call, null, ex is HubException || this.registration.Options.DetailedErrors ? ex : this.Relayable(ex, call.Method)).ConfigureAwait(false);
+        }
+
+        if (result?.AbortRequested == true)
+            await this.Disconnect(peer.Id, new HubDisconnect(HubDisconnectReason.ServerDisconnect, result.AbortReason)).ConfigureAwait(false);
+    }
+
+
+    public void LaneReceived(string connectionId, IHubPeerChannel channel, HubLaneMessage message)
+    {
+        // one the client moved off has nothing to say any more
+        if (this.peers.TryGetValue(connectionId, out var peer) && ReferenceEquals(peer.Channel, channel))
+            peer.Lanes?.Received(message);
     }
 
 
@@ -1086,7 +1166,7 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
 
 
     public HubStreamInvocation StartStream(string connectionId, string method, ReadOnlyMemory<byte> arguments, CancellationToken cancellationToken)
-        => this.StartStream(connectionId, method, arguments, this.QueueCall(connectionId, HubMethodKind.Stream), cancellationToken);
+        => this.StartStream(connectionId, method, arguments, this.QueueCall(connectionId, HubMethodKind.Stream, method), cancellationToken);
 
 
     public HubStreamInvocation StartStream(string connectionId, string method, ReadOnlyMemory<byte> arguments, CallSlot? slot, CancellationToken cancellationToken)
@@ -1102,20 +1182,22 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
 
         var measure = HubDiagnostics.StartCall(this.Name, method, peer.Channel, true);
         Exception? error = null;
+        var serializer = peer.Serializer ?? this.Serializer;
+        var reader = new HubArgumentReader(serializer, arguments, peer.Lanes);
         try
         {
             await using var scope = this.services.CreateAsyncScope();
             // the transport sends StreamEnd (or the error) first, then disconnects
             var hub = this.CreateHub(scope.ServiceProvider, peer, client, stream.RequestAbort);
-            var serializer = peer.Serializer ?? this.Serializer;
             await using var items = this
-                .Items(() => this.dispatcher.Stream(hub, method, new HubArgumentReader(serializer, arguments), serializer, cts.Token), method, ex => error = ex, cts.Token)
+                .Items(() => this.dispatcher.Stream(hub, method, reader, serializer, cts.Token), method, ex => error = ex, cts.Token)
                 .GetAsyncEnumerator(cts.Token);
             while (await items.MoveNextAsync().ConfigureAwait(false))
                 yield return items.Current;
         }
         finally
         {
+            reader.Release(error);
             measure.End(error);
         }
     }
@@ -1296,6 +1378,20 @@ internal sealed class HostPeer(string id, HubOptions options)
     public CallGate Calls { get; } = new(options.MaxConcurrentCalls, options.MaxWaitingCalls);
 
     public CallGate Streams { get; } = new(options.MaxConcurrentStreams, options.MaxWaitingCalls);
+
+    /// <summary>
+    /// The connection's files, media and streams - set once it is admitted, and kept through a resume
+    /// </summary>
+    public HubLanes? Lanes { get; set; }
+
+    /// <summary>
+    /// Puts the lanes on the client's current link, when it carries them
+    /// </summary>
+    public void AttachLanes()
+    {
+        if (this.Channel is { Lanes: { } settings } link)
+            this.Lanes?.Attach(settings, link.SendLane);
+    }
 
     public RateLimit Rate { get; } = new(options.MaxMessagesPerSecond);
 

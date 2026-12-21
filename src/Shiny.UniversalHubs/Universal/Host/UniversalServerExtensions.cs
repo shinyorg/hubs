@@ -47,6 +47,7 @@ public static partial class UniversalServerExtensions
         foreach (var hub in server.Hubs)
             hub.Register(services);
 
+        services.TryAddSingleton<IHubMediaRooms>(sp => new HubMediaRooms(sp.GetService<ILogger<HubMediaRooms>>()));
         services.TryAddSingleton<UniversalHubHost>();
         services.TryAddSingleton<IUniversalHubHost>(sp => sp.GetRequiredService<UniversalHubHost>());
 
@@ -418,6 +419,35 @@ public sealed class UniversalHubBuilder
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
         this.Options.MaxMessagesPerSecond = limit;
+        return this;
+    }
+
+
+    /// <summary>
+    /// The largest <see cref="HubFile"/> a client may send, null for no limit - 100 MB unless set. A method can refuse a
+    /// smaller one itself: throw before reading it.
+    /// </summary>
+    public UniversalHubBuilder Files(long? maxSize)
+    {
+        if (maxSize < 1)
+            throw new ArgumentOutOfRangeException(nameof(maxSize), "Files need room for at least a byte - or null for no limit");
+
+        this.Options.MaxFileSize = maxSize;
+        return this;
+    }
+
+
+    /// <summary>
+    /// The largest <see cref="HubMedia"/> packet (64 KB unless set, at most 1 MB), and how much media one client may have
+    /// open at once (4 unless set)
+    /// </summary>
+    public UniversalHubBuilder Media(int maxPacketSize = HubLaneLimits.DefaultMaxPacketSize, int maxOpen = HubLaneLimits.DefaultMaxMedia)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxPacketSize, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(maxPacketSize, HubLaneLimits.None.MaxPacketSize);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxOpen, 0);
+        this.Options.MaxMediaPacketSize = maxPacketSize;
+        this.Options.MaxOpenMedia = maxOpen;
         return this;
     }
 

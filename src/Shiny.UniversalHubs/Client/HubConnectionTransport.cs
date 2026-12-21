@@ -81,6 +81,20 @@ public interface IHubConnectionTransport
     /// radio link the app can read, like Bluetooth, does)
     /// </summary>
     Task<int?> ReadSignalStrength(CancellationToken cancellationToken) => Task.FromResult<int?>(null);
+
+    /// <summary>
+    /// How this connection carries lanes (files, media and stream arguments), once the handshake is done - null when the
+    /// transport or the host can't
+    /// </summary>
+    HubLaneSettings? Lanes => null;
+
+    /// <summary>
+    /// Sends a lane message, in order with the others of its lane. Completes when its payload may be used again, and holds
+    /// a fast sender back meanwhile; <see cref="HubLaneClass.Control"/> doesn't wait. Pass what the host sends to
+    /// <see cref="IHubConnectionTransportEvents.LaneReceived"/>.
+    /// </summary>
+    ValueTask SendLane(HubLaneMessage message)
+        => throw new NotSupportedException("This transport can't carry files, media or streams");
 }
 
 
@@ -124,4 +138,9 @@ public interface IHubConnectionTransportEvents
     /// </summary>
     Task<byte[]?> Call(string name, ReadOnlyMemory<byte> arguments, CancellationToken cancellationToken)
         => throw new NotSupportedException("This client doesn't answer client calls");
+
+    /// <summary>
+    /// A lane message from the host, in the order received (see <see cref="IHubConnectionTransport.Lanes"/>). Doesn't wait.
+    /// </summary>
+    void LaneReceived(HubLaneMessage message) { }
 }

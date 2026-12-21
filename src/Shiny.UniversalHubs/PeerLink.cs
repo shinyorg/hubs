@@ -39,6 +39,21 @@ internal interface IPeerConnection : IDisposable
     /// after a cancel the next call's reply waited behind all of them. Completes at once on a link that doesn't queue.
     /// </summary>
     ValueTask WaitForRoom(CancellationToken cancellationToken);
+
+    /// <summary>
+    /// What suits this link for files, media and streams
+    /// </summary>
+    HubLaneSettings Lanes => HubLaneSettings.Default;
+
+    /// <summary>
+    /// Sends a lane's message, whose payload may be used again once this completes. A link that doesn't queue passes it on
+    /// at once: what its lanes may send ahead of their readers is what limits it.
+    /// </summary>
+    ValueTask SendLane(PeerSend message)
+    {
+        this.Send(message);
+        return ValueTask.CompletedTask;
+    }
 }
 
 
@@ -91,6 +106,13 @@ internal abstract class PeerConnectionBase : IPeerConnection
     public abstract Task SendFile(string path, string name, Action<double>? progress, CancellationToken cancellationToken);
     public abstract void Dispose();
     public virtual ValueTask WaitForRoom(CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public virtual HubLaneSettings Lanes => HubLaneSettings.Default;
+
+    public virtual ValueTask SendLane(PeerSend message)
+    {
+        this.Send(message);
+        return ValueTask.CompletedTask;
+    }
 
 
     public void Start(IPeerConnectionHandler handler)
