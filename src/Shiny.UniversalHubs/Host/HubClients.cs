@@ -129,39 +129,43 @@ internal sealed class PushTarget(HubRuntime runtime, Func<IEnumerable<HostPeer>>
 }
 
 
-internal class HubClients<T>(HubRuntime runtime, Func<PushTarget, T> factory) : IHubClients<T>
+internal class HubClients<T>(HubRuntime runtime, Func<PushTarget, T> factory, HubScope? scope = null) : IHubClients<T>
 {
     protected HubRuntime Runtime => runtime;
+    IEnumerable<HostPeer> Peers => scope?.Peers ?? runtime.ReadyPeers;
+    IEnumerable<HostPeer> Here(IEnumerable<HostPeer> peers) => scope == null ? peers : peers.Where(scope.Contains);
+    // a group's members joined it here
+    IEnumerable<HostPeer> InGroups(IEnumerable<string> names) => runtime.PeersInGroups(scope == null ? names : names.Select(scope.NameOf));
     protected T Create(Func<IEnumerable<HostPeer>> recipients) => factory(new PushTarget(runtime, recipients));
 
-    public T All => this.Create(() => runtime.ReadyPeers);
+    public T All => this.Create(() => this.Peers);
 
     public T AllExcept(params IEnumerable<string> excludedConnectionIds)
     {
         var excluded = ToSet(excludedConnectionIds);
-        return this.Create(() => runtime.ReadyPeers.Where(x => !excluded.Contains(x.Id)));
+        return this.Create(() => this.Peers.Where(x => !excluded.Contains(x.Id)));
     }
 
-    public T Client(string connectionId) => this.Create(() => runtime.ReadyPeer(connectionId));
+    public T Client(string connectionId) => this.Create(() => this.Here(runtime.ReadyPeer(connectionId)));
 
     public T Clients(params IEnumerable<string> connectionIds)
     {
         var ids = ToSet(connectionIds);
-        return this.Create(() => runtime.ReadyPeersById(ids));
+        return this.Create(() => this.Here(runtime.ReadyPeersById(ids)));
     }
 
-    public T Group(string groupName) => this.Create(() => runtime.PeersInGroups([groupName]));
+    public T Group(string groupName) => this.Create(() => this.InGroups([groupName]));
 
     public T Groups(params IEnumerable<string> groupNames)
     {
         var names = groupNames.ToList();
-        return this.Create(() => runtime.PeersInGroups(names));
+        return this.Create(() => this.InGroups(names));
     }
 
     public T GroupExcept(string groupName, params IEnumerable<string> excludedConnectionIds)
     {
         var excluded = ToSet(excludedConnectionIds);
-        return this.Create(() => runtime.PeersInGroups([groupName]).Where(x => !excluded.Contains(x.Id)));
+        return this.Create(() => this.InGroups([groupName]).Where(x => !excluded.Contains(x.Id)));
     }
 
     public T User(string userId)
@@ -174,15 +178,15 @@ internal class HubClients<T>(HubRuntime runtime, Func<PushTarget, T> factory) : 
     {
         ArgumentNullException.ThrowIfNull(userIds);
         var users = new HashSet<string>(userIds, StringComparer.Ordinal);
-        return this.Create(() => runtime.PeersOfUsers(users));
+        return this.Create(() => this.Here(runtime.PeersOfUsers(users)));
     }
 
     protected static HashSet<string> ToSet(IEnumerable<string> ids) => new(ids, StringComparer.OrdinalIgnoreCase);
 }
 
 
-internal sealed class HubCallerClients<T>(HubRuntime runtime, Func<PushTarget, T> factory, string callerId)
-    : HubClients<T>(runtime, factory), IHubCallerClients<T>
+internal sealed class HubCallerClients<T>(HubRuntime runtime, Func<PushTarget, T> factory, string callerId, HubScope? scope = null)
+    : HubClients<T>(runtime, factory, scope), IHubCallerClients<T>
 {
     public T Caller => this.Client(callerId);
     public T Others => this.AllExcept(callerId);

@@ -20,6 +20,7 @@
         <ProjectReference Include="..\..\src\Shiny.UniversalHubs.Multipeer\Shiny.UniversalHubs.Multipeer.csproj" />
         <ProjectReference Include="..\..\src\Shiny.UniversalHubs.Nearby\Shiny.UniversalHubs.Nearby.csproj" />
         <ProjectReference Include="..\..\src\Shiny.UniversalHubs.Mesh\Shiny.UniversalHubs.Mesh.csproj" />
+        <ProjectReference Include="..\..\src\Shiny.UniversalHubs.Games\Shiny.UniversalHubs.Games.csproj" />
         <ProjectReference Include="..\..\src\Shiny.UniversalHubs.MessagePack\Shiny.UniversalHubs.MessagePack.csproj" />
         <ProjectReference Include="..\Shiny.UniversalHubs.Scenarios\Shiny.UniversalHubs.Scenarios.csproj" />
         <!-- the Bluetooth fakes, so the shared scenarios run over the real BLE client and host too -->

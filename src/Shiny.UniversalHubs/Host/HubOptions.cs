@@ -75,6 +75,21 @@ public class HubOptions
     internal bool IsInternal { get; set; }
 
     /// <summary>
+    /// Creates the hubs that outlive a call - null when each call gets its own
+    /// </summary>
+    internal Func<HubRuntime, IServiceProvider, IHubInstances>? CreateInstances { get; set; }
+
+    /// <summary>
+    /// The settings of a hub that is a game
+    /// </summary>
+    internal object? Game { get; set; }
+
+    /// <summary>
+    /// How long this hub holds a client whose link dropped, instead of the server's ResumeWindow
+    /// </summary>
+    internal TimeSpan? ResumeWindow { get; set; }
+
+    /// <summary>
     /// What a dynamic hub's methods require, by name - null for every method
     /// </summary>
     internal IReadOnlyList<(string? Method, HubRequirement Requirement)> Requirements { get; set; } = [];

@@ -16,6 +16,8 @@ public class HttpFixesTests
     const byte KindFileChunk = 3;
     const byte KindFileEnd = 4;
     const byte KindFileFailed = 5;
+    const byte KindAnswer = 7;
+    const byte AsksForAnswer = 0x80;
 
 
     static async Task WaitFor(Func<bool> condition, int timeoutMs = 5000)
@@ -212,6 +214,7 @@ public class HttpFixesTests
     public async Task WaitForRoomHoldsAProducerBackUntilTheSocketDrains()
     {
         var (connection, frames, _) = Open();
+        frames.Answers = true;
         frames.SendGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var message = new byte[1024];
 
@@ -341,6 +344,11 @@ public class HttpFixesTests
         int waiting;
 
         public TaskCompletionSource? SendGate { get; set; }
+
+        /// <summary>
+        /// Says what it has read when it is asked, as every real peer does - more than 16 KB waits for it
+        /// </summary>
+        public bool Answers { get; set; }
         public int Waiting => Volatile.Read(ref this.waiting);
 
         int receiving;
@@ -383,6 +391,8 @@ public class HttpFixesTests
             lock (this.sent)
                 this.sent.Add(message.ToArray());
             this.Log("sent");
+            if (this.Answers && (message.Span[0] & AsksForAnswer) != 0)
+                this.Deliver([KindAnswer]);
         }
 
         public async ValueTask<byte[]?> Receive(CancellationToken cancellationToken)

@@ -37,6 +37,33 @@ public class SendQueueTests
 
 
     [Fact]
+    public void SendingStateAllocatesNothing()
+    {
+        // what a game's host does for each client, many times a second. The key is boxed by the contract's push, once.
+        var queue = new PeerSendQueue(1024 * 1024);
+        object key = 3;
+        var state = new PeerSend(PeerMessageKind.Push, 0, "Moved", new byte[200]) { Number = 4, Delivery = new HubMessageDelivery(HubDelivery.Latest, key) };
+        var output = new byte[1024];
+        void Send(int times)
+        {
+            for (var i = 0; i < times; i++)
+            {
+                queue.TryAdd(state);
+                queue.TryAdd(state);
+                if (!queue.TryTake(1024, static _ => false, out var item))
+                    throw new InvalidOperationException("nothing to send");
+                PeerProtocol.Write(item.Message, output);
+            }
+        }
+
+        Send(100);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        Send(1000);
+        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 1000);
+    }
+
+
+    [Fact]
     public void EveryReliableMessageGoesInOrderBetweenStates()
     {
         var queue = new PeerSendQueue(1024);

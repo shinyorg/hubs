@@ -225,7 +225,7 @@ internal sealed class HubClientProtocol(
         if (reply.Kind != FrameKind.Pong)
             throw Unexpected(reply);
 
-        return HubClock.Read(reply.Payload.Span);
+        return DeviceClock.Read(reply.Payload.Span);
     }
 
 

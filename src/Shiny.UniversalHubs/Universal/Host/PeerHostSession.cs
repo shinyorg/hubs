@@ -80,8 +80,12 @@ internal sealed class PeerHostSession(
     IPeerConnection connection,
     IReadOnlyDictionary<string, string>? hostProperties = null,
     PeerSessionAccept? accept = null
-) : IPeerConnectionHandler, IHubPeerChannel
+) : IPeerConnectionHandler, IHubPeerChannel, IHoldsSends
 {
+    // a client with a hub is past any pairing, so both are on the same connection
+    public void HoldSends() => (connection as IHoldsSends)?.HoldSends();
+    public void ReleaseSends() => (connection as IHoldsSends)?.ReleaseSends();
+
     // a client that pairs: the link everything of its session goes through, and the one it opened
     readonly IPeerConnection outer = connection;
     SecureLink? secure;
@@ -746,7 +750,7 @@ internal sealed class PeerHostSession(
     {
         try
         {
-            this.Send(new PeerSend(PeerMessageKind.Pong, id, null, HubClock.Now()));
+            this.Send(new PeerSend(PeerMessageKind.Pong, id, null, DeviceClock.Now()));
         }
         catch (Exception ex)
         {
@@ -849,6 +853,10 @@ internal sealed class PeerHostSession(
         }
         catch (OperationCanceledException) when (this.lifetime.IsCancellationRequested)
         {
+        }
+        catch (HubTooEarlyException ex)
+        {
+            this.Logger?.LogDebug("{Hub} ignored {Method}: {Reason}", hub.Name, method, ex.Message);
         }
         catch (Exception ex)
         {

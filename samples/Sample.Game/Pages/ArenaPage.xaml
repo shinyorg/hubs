@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+             xmlns:local="clr-namespace:GameSample.Pages"
+             xmlns:hubs="clr-namespace:Shiny.UniversalHubs;assembly=Shiny.UniversalHubs"
+             x:Class="GameSample.Pages.ArenaPage"
+             x:Name="Page"
+             x:DataType="local:ArenaViewModel"
+             Title="Arena">
+
+    <Grid Padding="12">
+        <Grid RowDefinitions="Auto,Auto,Auto,Auto,*" RowSpacing="12" IsVisible="{Binding IsInLobby}">
+            <Label Text="One phone hosts, the others join over the same Wi-Fi. Drag to move, and get the gems." Style="{StaticResource Caption}" />
+            <Entry Grid.Row="1" Text="{Binding Name}" Placeholder="Your name" MaxLength="20" />
+            <Button Grid.Row="2" Text="Host a game" Command="{Binding HostCommand}" />
+            <Label Grid.Row="3" Text="{Binding News}" />
+            <CollectionView Grid.Row="4" ItemsSource="{Binding Hosts}">
+                <CollectionView.Header>
+                    <Label Text="Games nearby" FontAttributes="Bold" />
+                </CollectionView.Header>
+                <CollectionView.EmptyView>
+                    <Label Text="Looking for games…" Style="{StaticResource Caption}" Margin="0,8" />
+                </CollectionView.EmptyView>
+                <CollectionView.ItemTemplate>
+                    <DataTemplate x:DataType="hubs:HubHostInfo">
+                        <Button Text="{Binding Name, StringFormat='Join {0}'}"
+                                Margin="0,6"
+                                Command="{Binding Source={x:Reference Page}, Path=BindingContext.JoinCommand, x:DataType=ContentPage}"
+                                CommandParameter="{Binding .}" />
+                    </DataTemplate>
+                </CollectionView.ItemTemplate>
+            </CollectionView>
+        </Grid>
+
+        <Grid RowDefinitions="Auto,*,Auto" RowSpacing="8" IsVisible="{Binding IsPlaying}">
+            <VerticalStackLayout>
+                <Label Text="{Binding LinkText}" Style="{StaticResource Caption}" />
+                <Label Text="{Binding News}" />
+            </VerticalStackLayout>
+            <GraphicsView x:Name="Field"
+                          Grid.Row="1"
+                          StartInteraction="OnTouched"
+                          DragInteraction="OnTouched"
+                          EndInteraction="OnReleased"
+                          CancelInteraction="OnCancelled" />
+            <Grid Grid.Row="2" ColumnDefinitions="*,*" ColumnSpacing="12">
+                <Button Text="Leave" Command="{Binding LeaveCommand}" />
+                <Button Grid.Column="1" Text="Dash" Command="{Binding DashCommand}" />
+            </Grid>
+        </Grid>
+    </Grid>
+</ContentPage>

@@ -8,6 +8,7 @@ foreach (var transport in ScenarioChecks.Transports)
     failed += await ScenarioChecks.Run(transport, paired: true);
 failed += await HubChecks.Run();
 failed += await MeshChecks.Run();
+failed += await GameChecks.Run();
 
 Console.WriteLine(failed == 0 ? "PASS" : $"FAIL: {failed} check(s)");
 return failed == 0 ? 0 : 1;

@@ -573,13 +573,14 @@ internal sealed class UniversalHubHost : IUniversalHubHost
             HostName = this.options.LocalName,
             Filters = this.CreateFilters(registration.Options, dispatcher),
             Compression = compression ?? new Dictionary<Type, int>(),
-            ResumeWindow = this.options.ResumeWindow,
+            ResumeWindow = registration.Options.ResumeWindow ?? this.options.ResumeWindow,
             ResumeBufferSize = this.options.ResumeBufferSize,
             GetUserId = this.options.GetUserId,
             Authenticator = this.services.GetService<IHubAuthenticator>(),
             AuthenticateTimeout = this.options.AcceptTimeout,
             ClientCallTimeout = this.options.ClientCallTimeout
         };
+        runtime.Instances = registration.Options.CreateInstances?.Invoke(runtime, this.services);
         runtime.ClientDisconnected += (_, e) =>
         {
             this.ClientGone?.Invoke(e.Client.Id);

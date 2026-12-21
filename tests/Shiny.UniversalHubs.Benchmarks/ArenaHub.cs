@@ -68,6 +68,16 @@ public class ArenaHub(Arena arena) : UniversalHub<IArenaHub>
 }
 
 
+/// <summary>
+/// The same as a <see cref="HubGame{TContract}"/>: calls on the match's loop, and its own ticks
+/// </summary>
+public class ArenaGame(Arena arena) : HubGame<IArenaHub>
+{
+    public void Steer(Steering input) => arena.Input();
+    protected override void OnTick(GameTick tick) => this.Clients.All.World(arena.Step());
+}
+
+
 public class ClassicArenaHub(Arena arena) : UniversalHub<IClassicArenaHub>
 {
     public Task Steer(Steering input)

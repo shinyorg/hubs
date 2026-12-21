@@ -16,6 +16,7 @@ connected: players on a plane connect over BLE or Nearby, at home over Wi-Fi.
 - Hubs defined while the app runs (dynamic hubs).
 - A mesh: every device hosts and joins at once, and signed messages hop device to device - broadcasts that catch up after
   a split, and encrypted calls to one device with answers, files and media.
+- Real-time games: a hub that is a match, with ticks, players, join codes, the host's clock on every client, and no locks.
 - The contract exported as one self-contained file for clients that can't share an assembly.
 - AOT and trim safe - no reflection.
 
@@ -32,6 +33,7 @@ Every package targets .NET 11 (`net11.0`), with platform builds where they need 
 | `Shiny.UniversalHubs.Nearby` | [![NuGet](https://img.shields.io/nuget/v/Shiny.UniversalHubs.Nearby.svg)](https://www.nuget.org/packages/Shiny.UniversalHubs.Nearby) | Android, iOS, macOS | Android, iPhones and Macs with no shared network, over Google's Nearby Connections: `UseNearby(...)`. |
 | `Shiny.UniversalHubs.MessagePack` | [![NuGet](https://img.shields.io/nuget/v/Shiny.UniversalHubs.MessagePack.svg)](https://www.nuget.org/packages/Shiny.UniversalHubs.MessagePack) | .NET | `MessagePackHubSerializer`: smaller messages than JSON, for one transport, one hub or the whole app. |
 | `Shiny.UniversalHubs.Mesh` | [![NuGet](https://img.shields.io/nuget/v/Shiny.UniversalHubs.Mesh.svg)](https://www.nuget.org/packages/Shiny.UniversalHubs.Mesh) | .NET | A multi-hop mesh over whichever transports you give it: `server.Mesh<IChat, ChatNode>(...)`, `IMesh`. |
+| `Shiny.UniversalHubs.Games` | [![NuGet](https://img.shields.io/nuget/v/Shiny.UniversalHubs.Games.svg)](https://www.nuget.org/packages/Shiny.UniversalHubs.Games) | .NET | Real-time games: `HubGame<TContract, TPlayer>`, `server.AddGame<ArenaGame>(...)`, matches with codes, `Interpolator<T>`. |
 
 Add the core and the transports you use. The transport packages also build for plain .NET, where a transport the
 platform doesn't have reports itself unsupported and is skipped, so one registration works in a cross-platform app.
@@ -638,6 +640,58 @@ Every disconnect carries a `HubDisconnect`: a `HubDisconnectReason` (`ClientDisc
 sides. The host sees it in `OnDisconnectedAsync` and `IHubContext.ClientDisconnected`; the client in `Disconnected`,
 `StatusChanged` and `HubDisconnectedException.Disconnect`.
 
+## Games
+
+`Shiny.UniversalHubs.Games` adds a hub that is a match: one object from its first client to its last, with its state in
+ordinary fields. Ticks, calls and events run one at a time, so there are no locks.
+
+```csharp
+public class ArenaGame : HubGame<IArena, Player>               // Player: a class of yours that never leaves the host
+{
+    readonly World world = new();
+
+    public Task<Welcome> Join(string name)
+    {
+        this.Player = this.world.Spawn(name);                  // connecting makes nobody a player, this does
+        return Task.FromResult(new Welcome(this.Player.Id, this.TickRate));
+    }
+
+    public void Steer(Steering input) => this.Player.Input = input;     // ignored from somebody who hasn't joined
+
+    protected override void OnTick(GameTick tick)
+    {
+        this.world.Step(tick.Delta);
+        this.Clients.All.World(this.world.Snapshot(tick.Time));         // goes out when the tick returns, all together
+    }
+
+    protected override void OnPlayerDropped(Player player) => player.Input = default;   // may be back
+    protected override void OnPlayerLeft(Player player) => this.world.Remove(player);
+}
+
+server.AddGame<ArenaGame>("arena", game => game
+    .TickRate(30)
+    .MaxClients(8)                                             // for each match
+    .HoldDroppedPlayers(TimeSpan.FromSeconds(15))
+    .Matches(50)                                               // optional: many at once, joined by code
+    .UseHttp("_arena._tcp"));
+
+var code = await client.CreateMatch(host);                     // "KXPT"; without Matches it is client.Connect(host)
+await friend.JoinMatch(host, "kxpt");
+
+// states come 30 times a second, the screen draws 60: this fills the gaps, on the host's clock
+var view = new Interpolator<Snapshot>(client.Clock, Snapshot.Lerp, x => x.Time);
+client.Hub.World += view.Add;
+renderer.Draw(view.Now);
+```
+
+- **After an await** the code is back on the match's loop, but others ran meanwhile. Never block, and leave out
+  `ConfigureAwait(false)`.
+- **A tick that is late** isn't made up for: move the game by `tick.Delta`.
+- **From the rest of the app:** `IGameMatches<ArenaGame>` lists matches, runs code on a match's loop and ends one.
+- **`client.Clock`** works with any hub: the host's time (`Now`), `RoundTrip` and `Jitter`.
+- **Use HTTP** for anything real-time, and mark state and input `[HubDelivery(HubDelivery.Latest)]`. WebSockets run over TCP,
+  so fast shooters on poor networks are out of reach.
+
 ## Mesh
 
 `Shiny.UniversalHubs.Mesh` turns the star into a mesh. Every device is a node: it hosts the mesh's link hub and connects
@@ -755,6 +809,14 @@ best-effort stream - each crossing whatever phones lie between. Run it on three 
 ```
 dotnet build samples/Sample.Mesh -f net11.0-android -t:Run
 dotnet build samples/Sample.Mesh -f net11.0-ios -t:Run
+```
+
+`samples/Sample.Game` (MAUI: Android, iOS) is a small arena over Wi-Fi: one phone hosts, the others join, and everyone
+collects gems. It shows the round trip and how old the state on screen is.
+
+```
+dotnet build samples/Sample.Game -f net11.0-android -t:Run
+dotnet build samples/Sample.Game -f net11.0-ios -t:Run
 ```
 
 ## Commercial Support

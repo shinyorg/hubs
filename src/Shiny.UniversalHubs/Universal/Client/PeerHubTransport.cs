@@ -265,7 +265,7 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
         if (reply.Kind != PeerMessageKind.Pong)
             throw new HubProtocolException($"Unexpected {reply.Kind} reply to a ping", null);
 
-        return HubClock.Read(reply.Payload.Span);
+        return DeviceClock.Read(reply.Payload.Span);
     }
 
 

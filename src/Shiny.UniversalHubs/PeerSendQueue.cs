@@ -81,6 +81,7 @@ internal sealed class PeerSendQueue(long maxQueuedBytes)
     Lane last = Lane.Live;
     long queued;
     bool completed;
+    int holds;
 
 
     public FlightWindow Flight { get; } = new();
@@ -193,6 +194,8 @@ internal sealed class PeerSendQueue(long maxQueuedBytes)
         {
             if (this.TryDequeue(this.control, room, out item))
                 return true;
+            if (this.holds > 0 && !this.completed)
+                return false;
 
             // a closing link sends what it has, without waiting for the other side to keep up
             var now = Stopwatch.GetTimestamp();
@@ -232,6 +235,23 @@ internal sealed class PeerSendQueue(long maxQueuedBytes)
                 return true;
         }
         return lane is Lane.State or Lane.Live ? this.Flight.MayFollow(Stopwatch.GetTimestamp()) : this.Flight.HasRoom;
+    }
+
+
+    /// <summary>
+    /// Keeps everything but control here until <see cref="Release()"/>, so it goes out together
+    /// </summary>
+    public void Hold()
+    {
+        lock (this.gate)
+            this.holds++;
+    }
+
+    public void Release()
+    {
+        lock (this.gate)
+            this.holds--;
+        this.signal.Set();
     }
 
 

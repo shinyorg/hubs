@@ -68,8 +68,11 @@ internal sealed record WebSocketFileLimits(long? MaxFileSize, int MaxOpenFiles, 
 /// the rest of its parts are ignored.
 /// </para>
 /// </summary>
-internal sealed class WebSocketPeerConnection : PeerConnectionBase
+internal sealed class WebSocketPeerConnection : PeerConnectionBase, IHoldsSends
 {
+    public void HoldSends() => this.outgoing.Hold();
+    public void ReleaseSends() => this.outgoing.Release();
+
     internal const int FileChunkSize = 32 * 1024;
 
     /// <summary>

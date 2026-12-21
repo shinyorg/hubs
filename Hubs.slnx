@@ -13,6 +13,7 @@
   <Project Path="samples/Sample/Sample.csproj" />
   <Project Path="samples/Sample.MacOS/Sample.MacOS.csproj" />
   <Project Path="samples/Sample.Mesh/Sample.Mesh.csproj" />
+  <Project Path="samples/Sample.Game/Sample.Game.csproj" />
   <Project Path="src/Shiny.UniversalHubs.SourceGenerators/Shiny.UniversalHubs.SourceGenerators.csproj" />
   <Project Path="src/Shiny.UniversalHubs/Shiny.UniversalHubs.csproj" />
   <Project Path="src/Shiny.UniversalHubs.BluetoothLE/Shiny.UniversalHubs.BluetoothLE.csproj" />
@@ -20,6 +21,7 @@
   <Project Path="src/Shiny.UniversalHubs.Multipeer/Shiny.UniversalHubs.Multipeer.csproj" />
   <Project Path="src/Shiny.UniversalHubs.Nearby/Shiny.UniversalHubs.Nearby.csproj" />
   <Project Path="src/Shiny.UniversalHubs.Mesh/Shiny.UniversalHubs.Mesh.csproj" />
+  <Project Path="src/Shiny.UniversalHubs.Games/Shiny.UniversalHubs.Games.csproj" />
   <Project Path="src/Shiny.UniversalHubs.MessagePack/Shiny.UniversalHubs.MessagePack.csproj" />
   <Project Path="tests/Shiny.UniversalHubs.BluetoothLE.Tests/Shiny.UniversalHubs.BluetoothLE.Tests.csproj" />
   <Project Path="tests/Shiny.UniversalHubs.Tests/Shiny.UniversalHubs.Tests.csproj" />

@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFrameworks>net11.0-android;net11.0-ios</TargetFrameworks>
+        <OutputType>Exe</OutputType>
+        <RootNamespace>GameSample</RootNamespace>
+        <UseMaui>true</UseMaui>
+        <IsPackable>false</IsPackable>
+        <SingleProject>true</SingleProject>
+        <MauiXamlInflator>SourceGen</MauiXamlInflator>
+
+        <ApplicationTitle>Hub Game</ApplicationTitle>
+        <ApplicationId>org.shiny.universalhubs.game</ApplicationId>
+        <ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>
+        <ApplicationVersion>1</ApplicationVersion>
+
+        <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'ios'">15.0</SupportedOSPlatformVersion>
+        <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'android'">26.0</SupportedOSPlatformVersion>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <MauiIcon Include="Resources\AppIcon\appicon.png" ForegroundFile="Resources\AppIcon\appiconfg.png" />
+        <MauiSplashScreen Include="Resources\Splash\splash.svg" Color="#2F2658" BaseSize="200,200" />
+        <MauiFont Include="Resources\Fonts\*" />
+        <MauiAsset Include="Resources\Raw\**" LogicalName="%(RecursiveDir)%(Filename)%(Extension)" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Microsoft.Maui.Controls" />
+        <PackageReference Include="Microsoft.Extensions.Logging.Debug" />
+        <PackageReference Include="Microsoft.Extensions.Logging.Console" />
+        <PackageReference Include="CommunityToolkit.Mvvm" />
+        <PackageReference Include="Shiny.Hosting.Maui" />
+        <PackageReference Include="Shiny.Maui.Shell" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\..\src\Shiny.UniversalHubs\Shiny.UniversalHubs.csproj" />
+        <ProjectReference Include="..\..\src\Shiny.UniversalHubs.Http\Shiny.UniversalHubs.Http.csproj" />
+        <ProjectReference Include="..\..\src\Shiny.UniversalHubs.Games\Shiny.UniversalHubs.Games.csproj" />
+        <ProjectReference Include="..\..\src\Shiny.UniversalHubs.MessagePack\Shiny.UniversalHubs.MessagePack.csproj" />
+        <ProjectReference Include="..\..\src\Shiny.UniversalHubs.SourceGenerators\Shiny.UniversalHubs.SourceGenerators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    </ItemGroup>
+
+</Project>

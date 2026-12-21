@@ -70,6 +70,11 @@ exists on its own: its hubs, generator, files and media channels are the core he
   ordering and routes, `MeshSeal.cs` the encryption. Every envelope is signed (`MeshIdentity`, ECDSA P-256; node id = start of the
   key's SHA-256); relays change only Ttl, Hops and Attempt. What is for one node is sealed (a new message kind must be too):
   check the signature, open it, and only then mark it handled and ack it.
+- `src/Shiny.UniversalHubs.Games` (net11.0, no platform code): games. `server.AddGame<TGame>` registers `GameHost<TGame>` as the
+  hub's `IHubInstances` (`Host/HubInstances.cs`, the core's seam for hubs that outlive a call). A `Match` is one `HubGame`, its
+  `GameLoop` (a synchronization context: ticks, calls and lifecycle in one queue) and its `HubScope` (whom `Clients` and
+  `Groups` reach). A match is picked by the handshake property `$match` and its code read with the internal call `$match`, so
+  there is no wire change. `client.Clock` (`Core/HubClock.cs`) is in the core; `Core/DeviceClock.cs` is the raw clock it reads.
 - `native/ShinyNearbyBridge`: Google's NearbyConnections Swift package behind `@_cdecl` C functions. `build.sh` makes
   `build/ios` and `build/macos` xcframeworks; run it before building the Nearby package or a sample for iOS / macOS.
   Its folder must not be named `nearby` (SwiftPM takes it for Google's package and reports a cycle).
@@ -87,11 +92,11 @@ exists on its own: its hubs, generator, files and media channels are the core he
   (`HttpTransportOptions.ExternalServer`), then runs the page in a headless Chromium browser. `tests/browser-test.sh`
   runs it all. Not in `Build.slnf` (it needs a browser); run it after changing the HTTP client or the core client.
 - `tests/Shiny.UniversalHubs.AotTests`: a plain exe published with Native AOT and run by `tests/aot-test.sh` - every
-  scenario over every transport (HTTP and SSE on a real loopback socket, the rest on the fakes) and a mesh. Not in
+  scenario over every transport (HTTP and SSE on a real loopback socket, the rest on the fakes), a mesh and a game. Not in
   `Build.slnf`; CI and releases run the script.
 - `tests/Shiny.UniversalHubs.Benchmarks`: the game benchmark (`tests/benchmark.sh`, about 45 seconds): 8 players over
   loopback WebSockets through `NetworkLink`, a TCP relay that counts bytes and can delay, narrow or stall. `classic` runs the
-  contract without delivery modes, `allocations` lists what is allocated. Not in
+  contract without delivery modes, `game` runs it as a `HubGame`, `allocations` lists what is allocated. Not in
   `Build.slnf` or CI; run it before and after changing the send or dispatch path.
 - `tests/Shiny.UniversalHubs.Scenarios`: the transport-agnostic scenarios - `ScenarioHub` and the client checks in
   `ScenarioCatalog` - run in CI against the fakes and on devices by the device tests.
@@ -107,6 +112,8 @@ exists on its own: its hubs, generator, files and media channels are the core he
   compile for macOS too: no MAUI `MainThread` (inject Shiny's `IPlatform`). Only `MauiProgram` and the app delegate are
   Mac-only, and it registers Shiny's macOS BLE stacks itself. Build it with `--no-incremental` after editing
   `samples/Sample`: incremental builds can skip the linked files.
+- `samples/Sample.Game`: MAUI, iOS and Android - a real-time arena over HTTP. `Services/ArenaGame.cs` is the match,
+  `Services/ArenaApp.cs` the client.
 - `samples/Sample.Mesh`: MAUI, iOS and Android - the mesh on its own. `Services/ChatNode.cs` is the contract
   and the node, `Services/MeshApp.cs` the state and the calls; pages are the room, the nodes and a node.
 
@@ -193,6 +200,9 @@ exists on its own: its hubs, generator, files and media channels are the core he
   call succeed that its method didn't. `[HubRequires]` is read by the generator into `IHubDispatcher.Requires`; the check is the
   first filter. A `[HubRequires]` that would be ignored has to be SUH016. Library hubs (the mesh's link hub) are `IsInternal`:
   the app's filters don't see them.
+- **Games run on one loop.** Whatever touches a `HubGame` goes through its `Match`, never straight from a transport's thread. What a
+  tick sends is held (`IHoldsSends`) and must be released on every path out of the tick. A game's calls go through `Match.Run`,
+  hundreds a second: check allocations with `tests/benchmark.sh game`.
 - **Pairing** (`Pairing/`): `NoiseHandshake` is Noise XX over .NET's P-256, AES-GCM and SHA-256; `SecureLink` runs it, compares
   the code and is then the pipe under a second `WebSocketPeerConnection`, all in `PeerMessageKind.Secure` messages on any
   `IPeerConnection` (`FramePipe` is one over GATT, in `FrameKind.Peer` frames). The host's `PeerHostSession` switches its
@@ -302,7 +312,7 @@ doesn't".
 - **CI**: `ci.yml` builds and tests every push / PR to `main` the way a release does (macOS runner, Nearby bridge
   cached on its sources, `Build.slnf` in Release packing to `artifacts/`, both test suites) and publishes nothing. Its
   runner and toolchain pins (.NET SDK, Xcode) match `release.yml`: bump them together. **The samples are not built in
-  CI**, so build them locally after API changes (`-f net11.0-ios`, `-f net11.0-android`, `Sample.MacOS`, and `Sample.Mesh` for iOS and Android). Every
+  CI**, so build them locally after API changes (`-f net11.0-ios`, `-f net11.0-android`, `Sample.MacOS`, and `Sample.Mesh` and `Sample.Game` for iOS and Android). Every
   package the libraries and tests use must be on nuget.org, or restore fails.
 - **Package icon**: `nuget.png` packs as `icon.png` for every package.
 - **Skill sync**: `skills/` syncs to `shinyorg/skills` only as the last job of a release (`release.yml` calls

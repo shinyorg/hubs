@@ -13,6 +13,7 @@
         <InternalsVisibleTo Include="Shiny.UniversalHubs.Multipeer" />
         <InternalsVisibleTo Include="Shiny.UniversalHubs.Nearby" />
         <InternalsVisibleTo Include="Shiny.UniversalHubs.Mesh" />
+        <InternalsVisibleTo Include="Shiny.UniversalHubs.Games" />
         <InternalsVisibleTo Include="Shiny.UniversalHubs.Tests" />
         <InternalsVisibleTo Include="Shiny.UniversalHubs.AotTests" />
         <InternalsVisibleTo Include="Shiny.UniversalHubs.BluetoothLE.Tests" />

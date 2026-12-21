@@ -81,24 +81,32 @@ public sealed record HubConnection(string Id, IHubTransport? Transport, HubConne
 /// </summary>
 public abstract class UniversalHub<TContract> : IHubInternal where TContract : class
 {
-    HubConnection? connection;
+    HubCall? call;
+
+    /// <summary>
+    /// The call being answered. A hub answers one; one that lives longer (a game) says which it is at.
+    /// </summary>
+    internal virtual HubCall Call => this.call!;
 
     /// <summary>
     /// The client that made the call
     /// </summary>
-    public HubCallerContext Context { get; private set; } = null!;
+    public HubCallerContext Context => this.Call.Context ?? throw new InvalidOperationException("No client is behind this - there is only a Context in a client's call or one of its events");
 
     /// <summary>
     /// Push targets - eg. Clients.All.SomethingHappened(...), Clients.Others..., Clients.Group("x")...
     /// </summary>
-    public IHubCallerClients<HubPush<TContract>> Clients { get; private set; } = null!;
+    public IHubCallerClients<HubPush<TContract>> Clients => (IHubCallerClients<HubPush<TContract>>)(this.Call.Clients ??= CreateClients(this.Call));
 
-    public IGroupManager Groups { get; private set; } = null!;
+    static HubCallerClients<HubPush<TContract>> CreateClients(HubCall call)
+        => new(call.Runtime, target => new HubPush<TContract>(target, call.Runtime.Serializer), call.Context?.ConnectionId ?? String.Empty, call.Scope);
+
+    public IGroupManager Groups => this.Call.Scope ?? this.Call.Runtime.Groups;
 
     /// <summary>
     /// The client that made the call, and the transport it is connected over
     /// </summary>
-    public HubConnection Connection => this.connection ??= HubConnection.From(this.Context.Client);
+    public HubConnection Connection => this.Call.Connection ??= HubConnection.From(this.Context.Client);
 
     /// <summary>
     /// Runs once a client completes its handshake, on any transport, and before it is told it is connected
@@ -119,12 +127,7 @@ public abstract class UniversalHub<TContract> : IHubInternal where TContract : c
     public virtual Task OnRenamedAsync(string? previousName) => Task.CompletedTask;
 
 
-    void IHubInternal.Initialize(HubCallerContext context, HubRuntime runtime)
-    {
-        this.Context = context;
-        this.Groups = runtime.Groups;
-        this.Clients = new HubCallerClients<HubPush<TContract>>(runtime, target => new HubPush<TContract>(target, runtime.Serializer), context.ConnectionId);
-    }
+    void IHubInternal.Initialize(HubCallerContext context, HubRuntime runtime) => this.call = new HubCall(runtime, context, null);
 
     Task IHubInternal.OnConnectedAsync() => this.OnConnectedAsync(this.Connection);
 

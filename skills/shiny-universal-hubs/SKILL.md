@@ -1,6 +1,6 @@
 ---
 name: shiny-universal-hubs
-description: Generate code using Shiny.UniversalHubs - SignalR style hubs between nearby devices over any transport (Bluetooth LE, HTTP over WebSockets or Server-Sent Events + POST with mDNS and tunnels, Apple MultipeerConnectivity, Google Nearby Connections, or your own), with a source generated client proxy, typed pushes, client calls (the host awaits a client's answer), users, groups, streaming, contract export, per hub transports, serializers and BLE services, transport priority and runtime enable/disable, resume, file transfers, media channels (live audio/video packet pipes), dynamic hubs, client factories (several connections to one hub contract) and a multi-hop mesh (Shiny.UniversalHubs.Mesh - signed broadcasts with catch-up, acked direct messages, requests, files and media channels across hops)
+description: Generate code using Shiny.UniversalHubs - SignalR style hubs between nearby devices over any transport (Bluetooth LE, HTTP over WebSockets or Server-Sent Events + POST with mDNS and tunnels, Apple MultipeerConnectivity, Google Nearby Connections, or your own), with a source generated client proxy, typed pushes, client calls (the host awaits a client's answer), users, groups, streaming, contract export, per hub transports, serializers and BLE services, transport priority and runtime enable/disable, resume, file transfers, media channels (live audio/video packet pipes), dynamic hubs, client factories (several connections to one hub contract), real-time games (Shiny.UniversalHubs.Games - one object per match, ticks, players, join codes, the host's clock, interpolation) and a multi-hop mesh (Shiny.UniversalHubs.Mesh - signed broadcasts with catch-up, acked direct messages, requests, files and media channels across hops)
 auto_invoke: true
 triggers:
   - universal hubs
@@ -279,6 +279,22 @@ triggers:
   - MeshRequestException
   - MeshProtocol
   - server.Mesh
+  - Shiny.UniversalHubs.Games
+  - multiplayer game
+  - real-time game
+  - game loop
+  - game tick
+  - HubGame
+  - AddGame
+  - TickRate
+  - HoldDroppedPlayers
+  - CreateMatch
+  - JoinMatch
+  - join code
+  - IGameMatches
+  - Interpolator
+  - HubClock
+  - client.Clock
 ---
 
 # Shiny.UniversalHubs
@@ -306,6 +322,7 @@ full API.
 | `Shiny.UniversalHubs.Multipeer` | `UseMultipeer` - Apple only (iOS, Mac Catalyst, macOS) |
 | `Shiny.UniversalHubs.Nearby` | `UseNearby` - Android, iOS, macOS |
 | `Shiny.UniversalHubs.Mesh` | `server.Mesh<IChat, ChatNode>(...)` / `IMesh` - a multi-hop mesh over the transports above (net11.0) |
+| `Shiny.UniversalHubs.Games` | `server.AddGame<ArenaGame>(...)` / `HubGame<TContract, TPlayer>` - real-time games (net11.0) |
 
 Projects that declare contracts or hubs get the generator from the `Shiny.UniversalHubs` package.
 
@@ -595,6 +612,53 @@ await client.Disable<BleClientTransport>();       // Enable / Solo / IsEnabled /
 - Several connections to one contract (one per host): `services.AddUniversalHubClientFactory<IGameHub>("game", o => ...)`,
   then `IUniversalHubClientFactory<IGameHub>.Create()` - a new client with its own transports each call. Disconnect each
   when done.
+
+## Games (Shiny.UniversalHubs.Games)
+
+For anything that moves on by itself or keeps state for a whole session, use a `HubGame` instead of a hub plus a singleton
+with locks. One instance per match, from its first client to its last.
+
+```csharp
+public class ArenaGame : HubGame<IArena, Player>              // Player: a class of the app's, never sent to anyone
+{
+    readonly World world = new();                             // state in plain fields, no locks
+
+    public Task<Welcome> Join(string name)
+    {
+        this.Player = this.world.Spawn(name);                 // connecting makes nobody a player, setting this does
+        return Task.FromResult(new Welcome(this.Player.Id, this.TickRate));
+    }
+
+    public void Steer(Steering input) => this.Player.Input = input;
+
+    protected override void OnTick(GameTick tick)
+    {
+        this.world.Step(tick.Delta);
+        this.Clients.All.World(this.world.Snapshot(tick.Time));
+    }
+
+    protected override void OnPlayerDropped(Player player) => player.Input = default;
+    protected override void OnPlayerLeft(Player player) => this.world.Remove(player);
+}
+
+server.AddGame<ArenaGame>("arena", game => game
+    .TickRate(30).MaxClients(8).HoldDroppedPlayers(TimeSpan.FromSeconds(15))
+    .Serializer(new MessagePackHubSerializer())
+    .UseHttp("_arena._tcp"));
+// several matches: .Matches(50), then client.CreateMatch(host) -> code, client.JoinMatch(host, code)
+
+var view = new Interpolator<Snapshot>(client.Clock, Snapshot.Lerp, x => x.Time);   // client: draw view.Now at every frame
+client.Hub.World += view.Add;
+```
+
+- Use `AddGame`, not `AddHub`, for a `HubGame`; `TickRate`, `HoldDroppedPlayers` and `Matches` throw on anything else.
+- Contract: input as `void` + `[HubDelivery(HubDelivery.Latest)]`, state events `Latest`, one-off actions plain `void`.
+- Never block, never `ConfigureAwait(false)` in a game. After an await other calls and ticks have run: check again.
+- Move by `tick.Delta` (missed ticks aren't replayed) and cap it; stamp snapshots with `tick.Time`, not the time of day.
+- Don't guard methods against players who haven't joined: reading `Player` stops such a call.
+- Set up in `OnStarted`, not the constructor, whatever needs `Clients`, `Match` or `TickRate`.
+- From outside: `IGameMatches<ArenaGame>` (`All`, `Run(code, game => ...)`, `End(code)`), the code is "" without `Matches`.
+- HTTP for real-time. SSE, Multipeer, Nearby and BLE run the same game at lower rates; BLE is for turn-based games.
 
 ## Mesh (Shiny.UniversalHubs.Mesh)
 

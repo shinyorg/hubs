@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <!-- no platform code: a game is a hub, over whichever transports the app gives it -->
+        <TargetFramework>net11.0</TargetFramework>
+        <IsAotCompatible>true</IsAotCompatible>
+        <RootNamespace>Shiny.UniversalHubs</RootNamespace>
+        <Description>Shiny.UniversalHubs games - a hub that is a match: its state in ordinary fields, a tick loop, players that come back after a dropped link, several matches on one server, and smooth state on the client</Description>
+        <PackageTags>$(PackageTags) game multiplayer realtime tick interpolation netcode</PackageTags>
+    </PropertyGroup>
+    <ItemGroup>
+        <ProjectReference Include="..\Shiny.UniversalHubs\Shiny.UniversalHubs.csproj" />
+        <InternalsVisibleTo Include="Shiny.UniversalHubs.Tests" />
+        <InternalsVisibleTo Include="Shiny.UniversalHubs.AotTests" />
+    </ItemGroup>
+</Project>

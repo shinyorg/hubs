@@ -18,6 +18,7 @@
         <ProjectReference Include="..\..\src\Shiny.UniversalHubs\Shiny.UniversalHubs.csproj" />
         <ProjectReference Include="..\..\src\Shiny.UniversalHubs.Http\Shiny.UniversalHubs.Http.csproj" />
         <ProjectReference Include="..\..\src\Shiny.UniversalHubs.MessagePack\Shiny.UniversalHubs.MessagePack.csproj" />
+        <ProjectReference Include="..\..\src\Shiny.UniversalHubs.Games\Shiny.UniversalHubs.Games.csproj" />
         <ProjectReference Include="..\..\src\Shiny.UniversalHubs.SourceGenerators\Shiny.UniversalHubs.SourceGenerators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     </ItemGroup>
 </Project>

@@ -74,6 +74,59 @@ public abstract class HubProxy : IHubConnection, IDisposable
 
 
     /// <summary>
+    /// The host's clock - measured while connected, once somebody asked for it
+    /// </summary>
+    internal HubClock Clock
+    {
+        get
+        {
+            lock (this.stateGate)
+            {
+                if (this.clock == null)
+                {
+                    this.clock = new HubClock();
+                    if (this.connection is { } conn && this.Status == HubClientStatus.Connected)
+                        this.StartClock(conn);
+                }
+                return this.clock;
+            }
+        }
+    }
+    HubClock? clock;
+
+
+    // under the state gate
+    void StartClock(Connection conn)
+    {
+        if (this.clock == null)
+            return;
+
+        this.clock.Reset();
+        if (conn.External?.CanPing == true)
+            _ = this.MeasureClock(conn);
+    }
+
+
+    async Task MeasureClock(Connection conn)
+    {
+        try
+        {
+            // quickly to a good guess, then often enough to follow two clocks drifting apart
+            for (var measured = 0; ; measured++)
+            {
+                if (this.Status == HubClientStatus.Connected && conn.External?.CanPing == true)
+                    await this.TryMeasureLatency().ConfigureAwait(false);
+                await Task.Delay(measured < 5 ? 100 : 1000, conn.Lifetime.Token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // the connection is over
+        }
+    }
+
+
+    /// <summary>
     /// Connects over a transport's link. <paramref name="createTransport"/> receives the callbacks for pushes and
     /// closes, and returns the transport for this one connection.
     /// </summary>
@@ -264,9 +317,11 @@ public abstract class HubProxy : IHubConnection, IDisposable
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, conn.Lifetime.Token);
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        var sent = DeviceClock.Elapsed;
         try
         {
-            await external.Ping(cts.Token).ConfigureAwait(false);
+            if (await external.Ping(cts.Token).ConfigureAwait(false) is { } host && ReferenceEquals(this.connection, conn))
+                this.clock?.Measured(sent, host);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -412,6 +467,13 @@ public abstract class HubProxy : IHubConnection, IDisposable
     [EditorBrowsable(EditorBrowsableState.Never)]
     protected Task<ReadOnlyMemory<byte>> InvokeSerializedCore(string method, HubArgumentWriter arguments, CancellationToken cancellationToken)
         => this.ExternalInvoke(this.AssertCallable(), method, arguments, cancellationToken);
+
+
+    /// <summary>
+    /// One of the library's own calls, with no arguments and a plain answer
+    /// </summary>
+    internal Task<ReadOnlyMemory<byte>> InvokeInternal(string method, CancellationToken cancellationToken)
+        => this.InvokeSerializedCore(method, this.CreateArguments(), cancellationToken);
 
 
     /// <summary>
@@ -625,6 +687,7 @@ public abstract class HubProxy : IHubConnection, IDisposable
             // raised under the gate, so a teardown that follows is seen after Connected, never before it
             this.SetStatus(HubClientStatus.Connected, null);
             this.Connected?.Invoke(this, EventArgs.Empty);
+            this.StartClock(conn);
         }
         this.logger?.LogInformation("Connected to '{Host}'", ack.HostName);
 

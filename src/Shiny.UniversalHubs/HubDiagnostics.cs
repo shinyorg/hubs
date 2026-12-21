@@ -117,6 +117,15 @@ public static class HubDiagnostics
     }
 
 
+    static readonly Histogram<double> TickDuration = Meter.CreateHistogram<double>("shiny.hubs.game.tick.duration", "s", "How long a game's tick took");
+
+    internal static void Ticked(string hub, TimeSpan elapsed)
+    {
+        if (TickDuration.Enabled)
+            TickDuration.Record(elapsed.TotalSeconds, new KeyValuePair<string, object?>("hub", hub));
+    }
+
+
     internal static void Replaced() => Replacements.Add(1);
     internal static void RoundTripped(TimeSpan elapsed) => RoundTrip.Record(elapsed.TotalSeconds);
 }

@@ -22,6 +22,12 @@ public interface IUniversalHubClient<out TContract> : IHubProxy<TContract> where
     IHubClientTransport? Transport { get; }
 
     /// <summary>
+    /// The host's clock as this client sees it, with the round trip and its jitter. Measured with a small ping about once a
+    /// second while connected, from the first time this is used.
+    /// </summary>
+    HubClock Clock { get; }
+
+    /// <summary>
     /// Whether <paramref name="transport"/> (a client transport type this client has) may be used - every transport is,
     /// until <see cref="SetEnabled"/> turns it off
     /// </summary>
@@ -354,6 +360,8 @@ internal sealed class UniversalHubClient<TContract> : IUniversalHubClient<TContr
     // ---- IHubProxy<TContract> ----
 
     public TContract Hub => this.inner.Hub;
+    public HubClock Clock => this.client.Clock;
+    internal HubProxy Proxy => this.client;
     public HubClientStatus Status => this.inner.Status;
     public string? HostName => this.inner.HostName;
     public string? ClientName => this.inner.ClientName;

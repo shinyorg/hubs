@@ -6,8 +6,8 @@ using Shiny.UniversalHubs.Benchmarks;
 
 Json.AddContext(ArenaJson.Default);
 var classic = args.Contains("classic");
-Game game = classic ? new ClassicGame() : new LatestGame();
-Console.WriteLine(classic ? "Classic: every input is answered and every state sent, as JSON" : "One-way input and latest-only state, as MessagePack (pass \"classic\" for the way it was before v4)");
+Game game = classic ? new ClassicGame() : args.Contains("game") ? new TickingGame() : new LatestGame();
+Console.WriteLine(classic ? "Classic: every input is answered and every state sent, as JSON" : game.Ticks ? "A HubGame: one-way input and latest-only state, as MessagePack" : "One-way input and latest-only state, as MessagePack (pass \"classic\" for the way it was before v4)");
 Console.WriteLine($"{Program.Players} players, {Program.InputHz} Hz input, {Program.StateHz} Hz state, over loopback WebSockets");
 Console.WriteLine("Host and clients share the process: allocations and CPU are both ends together.");
 
@@ -72,7 +72,7 @@ partial class Program
         using var stop = new CancellationTokenSource();
         var running = players
             .Select(x => Tick(InputHz, () => x.Steer(new Steering(0.5f, -0.25f)), stop.Token))
-            .Append(Tick(StateHz, () => game.Push(host, arena.Step()), stop.Token))
+            .Append(game.Ticks ? Task.CompletedTask : Tick(StateHz, () => game.Push(host, arena.Step()), stop.Token))
             .ToList();
 
         // past the JIT and the first connections

@@ -770,6 +770,9 @@ public sealed class UniversalHubBuilder
         if (this.Compression.Keys.FirstOrDefault(x => !this.Transports.Contains(x)) is { } unserved)
             throw new InvalidOperationException($"{this.Name} compresses over {unserved.Name} but isn't served over it");
 
+        if (this.HubType.IsAssignableTo(typeof(IHubWithInstances)) && this.Options.CreateInstances == null)
+            throw new InvalidOperationException($"{this.HubType.Name} is a game - add it with AddGame");
+
         this.register(services);
         services.AddSingleton(new HubRegistration(this.HubType, this.Name, this.Options, this.Transports.ToHashSet(), new Dictionary<Type, object>(this.settings), this.HubSerializer, this.TransportSerializers, this.Compression));
     }

@@ -81,6 +81,11 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
     /// </summary>
     public HubFilters? Filters { get; init; }
 
+    /// <summary>
+    /// Hubs that outlive a call - null when each call gets its own
+    /// </summary>
+    public IHubInstances? Instances { get; set; }
+
     public string? HostName { get; set; }
 
     /// <summary>
@@ -197,6 +202,7 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
         // failed those calls itself
         peer.CloseMedia();
         peer.Lanes?.Detach();
+        this.Instances?.Dropped(peer);
         this.logger?.LogInformation("Holding {Client} on {Hub} for {Window} to resume: {Reason}", peer.Client, this.Name, this.ResumeWindow, disconnect);
         this.ExpireLater(peer, generation);
     }
@@ -248,7 +254,7 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
         {
             try
             {
-                await this.RunLifecycle(peer, client, hub => hub.OnDisconnectedAsync(disconnect)).ConfigureAwait(false);
+                await this.RunLifecycle(peer, client, hub => hub.OnDisconnectedAsync(disconnect), (hubs, context) => hubs.Disconnected(peer, context, disconnect)).ConfigureAwait(false);
             }
             finally
             {
@@ -670,6 +676,7 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
             }
 
             peer.FinishResume();
+            this.Instances?.Returned(peer);
             this.logger?.LogInformation("{Client} resumed on {Hub} ({Count} missed pushes replayed)", peer.Client, this.Name, replay.Count);
             return true;
         }
@@ -682,6 +689,7 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
             this.peers.TryRemove(new KeyValuePair<string, HostPeer>(peer.Id, peer));
             peer.Lanes?.Detach();
             peer.FailResume(replay.Skip(delivered));
+            this.Instances?.Dropped(peer);
 
             // a hold that started with this resume has no timer yet
             if (claim == ResumeClaim.WasAttached)
@@ -852,7 +860,7 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
     {
         try
         {
-            await this.RunLifecycle(peer, client, hub => hub.OnConnectedAsync()).ConfigureAwait(false);
+            await this.RunLifecycle(peer, client, hub => hub.OnConnectedAsync(), (hubs, context) => hubs.Connected(peer, context)).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -905,7 +913,7 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
             client.Name = name;
             try
             {
-                await this.RunLifecycle(peer, client, hub => hub.OnRenamedAsync(previous)).ConfigureAwait(false);
+                await this.RunLifecycle(peer, client, hub => hub.OnRenamedAsync(previous), (hubs, context) => hubs.Renamed(peer, context, previous)).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -1003,7 +1011,8 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
             && this.Compression.TryGetValue(transport, out var minSize) ? minSize : null;
 
 
-    public HubMethodKind GetMethodKind(string method) => this.dispatcher.GetMethodKind(method);
+    public HubMethodKind GetMethodKind(string method)
+        => this.dispatcher.GetMethodKind(method) is var kind && kind == HubMethodKind.NotFound && this.Instances != null && method.StartsWith('$') ? HubMethodKind.Invoke : kind;
     public IReadOnlyList<string> Names => this.dispatcher.Names;
     public IReadOnlyDictionary<string, int> Numbers { get; }
 
@@ -1093,16 +1102,23 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
         var reader = new HubArgumentReader(serializer, arguments, peer.Lanes);
         try
         {
-            await using var scope = this.services.CreateAsyncScope();
+            if (this.Instances?.Answer(peer, method) is { } answer)
+                return new HubInvocationResult(answer, false, null);
+
+            await using var scope = this.Instances == null ? this.services.CreateAsyncScope() : (AsyncServiceScope?)null;
+            var callServices = scope?.ServiceProvider ?? this.Instances!.GetServices(peer);
             Task<byte[]?> Call()
             {
-                var hub = this.CreateHub(scope.ServiceProvider, peer, client, reason =>
+                void Abort(string? reason)
                 {
                     // the transport sends the reply first, then disconnects
                     abortRequested = true;
                     abortReason = reason;
-                });
-                return this.dispatcher.Invoke(hub, method, reader, serializer, cancellationToken);
+                }
+
+                return this.Instances is { } instances
+                    ? instances.Invoke(peer, this.CreateContext(peer, client, Abort), hub => this.dispatcher.Invoke(hub, method, reader, serializer, cancellationToken))
+                    : this.dispatcher.Invoke(this.CreateHub(callServices, peer, client, Abort), method, reader, serializer, cancellationToken);
             }
 
             byte[]? result = null;
@@ -1110,7 +1126,7 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
                 result = await Call().ConfigureAwait(false);
             else
                 await this.Filters
-                    .Run(new HubFilterContext(this.registration.Name, method, false, client, scope.ServiceProvider, cancellationToken), async () => result = await Call().ConfigureAwait(false))
+                    .Run(new HubFilterContext(this.registration.Name, method, false, client, callServices, cancellationToken), async () => result = await Call().ConfigureAwait(false))
                     .ConfigureAwait(false);
 
             return new HubInvocationResult(result, abortRequested, abortReason);
@@ -1241,13 +1257,14 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
         var reader = new HubArgumentReader(serializer, arguments, peer.Lanes);
         try
         {
-            await using var scope = this.services.CreateAsyncScope();
+            await using var scope = this.Instances == null ? this.services.CreateAsyncScope() : (AsyncServiceScope?)null;
+            var callServices = scope?.ServiceProvider ?? this.Instances!.GetServices(peer);
             // the transport sends StreamEnd (or the error) first, then disconnects
-            IAsyncEnumerable<byte[]> Start() => this.dispatcher.Stream(
-                this.CreateHub(scope.ServiceProvider, peer, client, stream.RequestAbort), method, reader, serializer, cts.Token
-            );
+            IAsyncEnumerable<byte[]> Start() => this.Instances is { } instances
+                ? instances.Stream(peer, this.CreateContext(peer, client, stream.RequestAbort), hub => this.dispatcher.Stream(hub, method, reader, serializer, cts.Token), cts.Token)
+                : this.dispatcher.Stream(this.CreateHub(callServices, peer, client, stream.RequestAbort), method, reader, serializer, cts.Token);
             IAsyncEnumerable<byte[]> Filtered() => this.Filters!.Stream(
-                new HubFilterContext(this.registration.Name, method, true, client, scope.ServiceProvider, cts.Token), Start, cts.Token
+                new HubFilterContext(this.registration.Name, method, true, client, callServices, cts.Token), Start, cts.Token
             );
             await using var items = this
                 .Items(this.Filters == null ? Start : Filtered, method, ex => error = ex, cts.Token)
@@ -1412,23 +1429,46 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
     {
         // a handler hub has no class to resolve - it stands in for one
         var hub = this.createHub?.Invoke() ?? scope.GetRequiredService(this.registration.HubType);
-        abort ??= reason => _ = this.Disconnect(peer.Id, new HubDisconnect(HubDisconnectReason.ServerDisconnect, reason));
-        ((IHubInternal)hub).Initialize(new HubCallerContext(client, abort, peer.Aborted), this);
+        ((IHubInternal)hub).Initialize(this.CreateContext(peer, client, abort), this);
         return hub;
     }
 
 
-    async Task RunLifecycle(HostPeer peer, HubConnectedClient client, Func<IHubInternal, Task> action)
+    HubCallerContext CreateContext(HostPeer peer, HubConnectedClient client, Action<string?>? abort = null) => new(
+        client,
+        abort ?? (reason => _ = this.Disconnect(peer.Id, new HubDisconnect(HubDisconnectReason.ServerDisconnect, reason))),
+        peer.Aborted
+    );
+
+
+    /// <summary>
+    /// Forgets the groups whose name starts with <paramref name="prefix"/> - their owner is gone
+    /// </summary>
+    public void RemoveGroups(string prefix)
     {
-        await using var scope = this.services.CreateAsyncScope();
-        var hub = (IHubInternal)this.CreateHub(scope.ServiceProvider, peer, client);
+        foreach (var name in this.groups.Keys.Where(x => x.StartsWith(prefix, StringComparison.Ordinal)))
+            this.groups.TryRemove(name, out _);
+    }
+
+
+    async Task RunLifecycle(HostPeer peer, HubConnectedClient client, Func<IHubInternal, Task> action, Func<IHubInstances, HubCallerContext, Task> inInstance)
+    {
         try
         {
-            await action(hub).ConfigureAwait(false);
+            if (this.Instances is { } instances)
+            {
+                await inInstance(instances, this.CreateContext(peer, client)).ConfigureAwait(false);
+            }
+            else
+            {
+                await using var scope = this.services.CreateAsyncScope();
+                await action((IHubInternal)this.CreateHub(scope.ServiceProvider, peer, client)).ConfigureAwait(false);
+            }
         }
         catch (Exception ex)
         {
-            this.logger?.LogError(ex, "{Hub} lifecycle hook failed for {Client}", this.Name, client);
+            // a client turned away on purpose isn't an error
+            this.logger?.Log(ex is HubException ? LogLevel.Information : LogLevel.Error, ex, "{Hub} lifecycle hook failed for {Client}", this.Name, client);
             throw;
         }
     }
@@ -1496,6 +1536,11 @@ internal sealed class HostPeer(string id, HubOptions options)
     /// The connection id - stays the same when the client resumes on a new link
     /// </summary>
     public string Id { get; } = id;
+
+    /// <summary>
+    /// The hub it belongs to, when hubs outlive a call (<see cref="IHubInstances"/>)
+    /// </summary>
+    public object? Home { get; set; }
 
     /// <summary>
     /// Issued when the host holds dropped clients - the client proves who it is with it when it comes back

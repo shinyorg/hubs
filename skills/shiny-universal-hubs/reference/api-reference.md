@@ -466,6 +466,7 @@ public interface IUniversalHubClient<out TContract> : IHubProxy<TContract> where
     bool IsEnabled(Type transport);
     Task SetEnabled(Type transport, bool enabled);
     event EventHandler? EnabledChanged;
+    HubClock Clock { get; }                                         // the host's clock, measured from its first use
     IObservable<HubHostInfo> DiscoverAll();
     IObservable<HubHostInfo> DiscoverAll(IEnumerable<Type> transports);
     Task Connect(HubHostInfo host, HubConnectOptions? options = null, CancellationToken cancellationToken = default);
@@ -757,6 +758,66 @@ public interface IDynamicHubCalls
 }
 ```
 
+## Games (`Shiny.UniversalHubs.Games`)
+
+```csharp
+public abstract class HubGame<TContract> : UniversalHub<TContract>          // one instance per match
+{
+    protected GameMatch Match { get; }
+    protected int TickRate { get; }
+    protected virtual void OnTick(GameTick tick);
+    protected virtual void OnStarted();                                     // before the first client's OnConnectedAsync
+    protected virtual void OnEnded();                                       // then disposed, if disposable
+    protected virtual void OnClientDropped(HubConnection connection);
+    protected virtual void OnClientReturned(HubConnection connection);
+    protected void EndMatch(string? reason = null);
+}
+public abstract class HubGame<TContract, TPlayer> : HubGame<TContract> where TPlayer : class
+{
+    protected TPlayer Player { get; set; }                                  // the caller's; null takes them out, reading it too early stops the call
+    protected bool IsPlayer { get; }
+    protected IReadOnlyList<TPlayer> Players { get; }                       // dropped ones included
+    protected bool IsDropped(TPlayer player);
+    protected HubPush<TContract> To(TPlayer player);
+    protected void Kick(TPlayer player, string? reason = null);
+    protected virtual void OnPlayerDropped(TPlayer player);
+    protected virtual void OnPlayerReturned(TPlayer player);
+    protected virtual void OnPlayerLeft(TPlayer player);
+}
+public readonly record struct GameTick(long Number, TimeSpan Delta, TimeSpan Time);
+public sealed record GameMatch(string Code, DateTimeOffset StartedAt, int Clients);
+
+// host
+UniversalServerBuilder AddGame<TGame>(string name, Action<UniversalHubBuilder> configure);
+UniversalHubBuilder TickRate(int ticksPerSecond);                           // 30; 1 to 120
+UniversalHubBuilder HoldDroppedPlayers(TimeSpan time);                      // UniversalServerOptions.ResumeWindow unless set
+UniversalHubBuilder Matches(int maxMatches, int codeLength = 4);            // MaxClients is then per match
+public interface IGameMatches<TGame>                                        // from the container
+{
+    IReadOnlyList<GameMatch> All { get; }
+    Task<T> Run<T>(string code, Func<TGame, T> work);                       // on the match's loop; HubException when there is none
+    Task End(string code, string? reason = null);
+}
+
+// client
+Task<string> CreateMatch<TContract>(this IUniversalHubClient<TContract> client, HubHostInfo host, HubConnectOptions? options = null, CancellationToken ct = default);
+Task JoinMatch<TContract>(this IUniversalHubClient<TContract> client, HubHostInfo host, string code, HubConnectOptions? options = null, CancellationToken ct = default);
+public sealed class Interpolator<T>(HubClock clock, Func<T, T, double, T> lerp, Func<T, TimeSpan>? time = null)
+{
+    void Add(T state);
+    T? Now { get; }
+    TimeSpan Delay { get; set; }                                            // follows the network unless set
+    void Clear();
+}
+public sealed class HubClock                                                // in the core: IUniversalHubClient<T>.Clock
+{
+    TimeSpan Now { get; }                                                   // comparable with GameTick.Time
+    bool IsSynced { get; }
+    TimeSpan RoundTrip { get; }
+    TimeSpan Jitter { get; }
+}
+```
+
 ## Mesh (`Shiny.UniversalHubs.Mesh`)
 
 ```csharp
@@ -871,7 +932,7 @@ public class HubRemoteException : HubException
     public const string RenameRefused, CallFailed, TooManyCalls; // "HubRenameRefused", "HubCallFailed", "HubTooManyCalls"
 }
 public static class HubDiagnostics { public const string Name = "Shiny.UniversalHubs"; }   // the Meter and ActivitySource
-// shiny.hubs.connections, .call.duration, .call.refused, .push.sent, .message.replaced, .io, .queued, .client.round_trip
+// shiny.hubs.connections, .call.duration, .call.refused, .push.sent, .message.replaced, .io, .queued, .client.round_trip, .game.tick.duration
 public class HubDisconnectedException : HubException { public HubDisconnect? Disconnect { get; } }
 public class HubFileTransferNotSupportedException : HubException;
 public class HubProtocolOptions { int MaxPayloadSize = 256 KB; TimeSpan ReassemblyTimeout = 30s; TimeSpan RequestTimeout = 30s; int MaxPartialMessages = 16; }
