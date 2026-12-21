@@ -24,6 +24,7 @@ var hubServices = new ServiceCollection()
         .AddHub<BrowserHub>(BrowserHubInfo.HubName, h => h
             .ValidateClient(info => info.Properties?.GetValueOrDefault("token") == BrowserHubInfo.Token ? null : "Bad token")
             .UseHttp()
+            .Compress<HttpHostTransport>()
         )
     )
     .BuildServiceProvider();

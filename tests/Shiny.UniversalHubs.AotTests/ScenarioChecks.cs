@@ -109,11 +109,11 @@ static class ScenarioChecks
 
     static void UseTransport(UniversalHubBuilder hub, string transport, string characteristic) => _ = transport switch
     {
-        "Http" => hub.UseHttp(ScenarioConstants.MdnsServiceType),
-        "HttpSse" => hub.UseHttpSse(ScenarioConstants.MdnsServiceType),
-        "Multipeer" => hub.UseMultipeer(),
-        "Nearby" => hub.UseNearby(),
-        _ => hub.UseBluetoothLE(ScenarioConstants.ServiceUuid, characteristic)
+        "Http" => hub.UseHttp(ScenarioConstants.MdnsServiceType).Compress<HttpHostTransport>(64),
+        "HttpSse" => hub.UseHttpSse(ScenarioConstants.MdnsServiceType).Compress<HttpSseHostTransport>(64),
+        "Multipeer" => hub.UseMultipeer().Compress<MultipeerHostTransport>(64),
+        "Nearby" => hub.UseNearby().Compress<NearbyHostTransport>(64),
+        _ => hub.UseBluetoothLE(ScenarioConstants.ServiceUuid, characteristic).Compress<BleHostTransport>(64)
     };
 
 

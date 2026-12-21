@@ -368,6 +368,21 @@ public sealed class UniversalHubBuilder
     }
 
 
+    internal Dictionary<Type, int> Compression { get; } = new();
+
+    /// <summary>
+    /// Compresses calls, results and pushes of at least <paramref name="minSize"/> bytes over one transport, both ways, when
+    /// it makes them smaller. Off unless set. Files and media never are. Don't use it for a hub that sends a secret together
+    /// with text a stranger chose: the size of the result can give the secret away.
+    /// </summary>
+    public UniversalHubBuilder Compress<TTransport>(int minSize = HubCompression.DefaultMinSize) where TTransport : class, IHubTransport
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(minSize, 1);
+        this.Compression[typeof(TTransport)] = minSize;
+        return this;
+    }
+
+
     /// <summary>
     /// The most clients connected at once, counted across every transport - 8 unless set, null for no limit
     /// </summary>
@@ -531,9 +546,11 @@ public sealed class UniversalHubBuilder
     {
         if (this.TransportSerializers.Keys.FirstOrDefault(x => !this.Transports.Contains(x)) is { } unused)
             throw new InvalidOperationException($"{this.Name} has a serializer for {unused.Name} but isn't served over it");
+        if (this.Compression.Keys.FirstOrDefault(x => !this.Transports.Contains(x)) is { } unserved)
+            throw new InvalidOperationException($"{this.Name} compresses over {unserved.Name} but isn't served over it");
 
         this.register(services);
-        services.AddSingleton(new HubRegistration(this.HubType, this.Name, this.Options, this.Transports.ToHashSet(), new Dictionary<Type, object>(this.settings), this.HubSerializer, this.TransportSerializers));
+        services.AddSingleton(new HubRegistration(this.HubType, this.Name, this.Options, this.Transports.ToHashSet(), new Dictionary<Type, object>(this.settings), this.HubSerializer, this.TransportSerializers, this.Compression));
     }
 }
 

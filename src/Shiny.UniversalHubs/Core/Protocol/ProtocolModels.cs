@@ -29,6 +29,12 @@ public sealed record HandshakeInfo(
     public List<string>? Serializers { get; init; }
 
     /// <summary>
+    /// The compression this client's transport can do ("deflate") - the host says from what size to use it, if the hub does
+    /// (<see cref="HandshakeAck.CompressFrom"/>). Null for none.
+    /// </summary>
+    public string? Compression { get; init; }
+
+    /// <summary>
     /// Values the host app attached to the connection when it accepted it (eg. HttpHostTransport.AcceptAsync after the
     /// app authenticated the request) - trusted, unlike <see cref="Properties"/>, which the client sent. Never on the
     /// wire; null when the transport has none. Becomes <see cref="HubConnectedClient.HostProperties"/>.
@@ -82,6 +88,12 @@ public sealed record HandshakeAck(
     /// which only takes the client's first
     /// </summary>
     public string? Serializer { get; init; }
+
+    /// <summary>
+    /// Both sides compress calls, results and pushes of at least this many bytes (<see cref="IHubEndpoint.GetCompression"/>) -
+    /// null when they don't
+    /// </summary>
+    public int? CompressFrom { get; init; }
 }
 
 

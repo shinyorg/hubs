@@ -9,7 +9,7 @@ namespace Shiny.UniversalHubs.Protocol;
 /// Frame layout (little endian):
 /// <code>
 /// [0]    protocol version
-/// [1]    kind
+/// [1]    kind - with the high bit set, the payload is compressed (<see cref="HandshakeAck.CompressFrom"/>)
 /// [2..3] message id
 /// [4..5] sequence
 /// [6]    flags (bit0 = first, bit1 = last)
@@ -47,6 +47,9 @@ public static class FrameCodec
 
     public const byte FlagFirst = 0x01;
     public const byte FlagLast = 0x02;
+
+    // over the kind, whose values stay below it
+    const byte PackedFlag = 0x80;
 
     const int MaxNameBytes = byte.MaxValue;
 
@@ -115,6 +118,23 @@ public static class FrameCodec
 
 
     /// <summary>
+    /// What to encode for a message once both sides agreed to compress from <paramref name="minSize"/> bytes - as it is when
+    /// it isn't a call, result or push, or wouldn't get smaller
+    /// </summary>
+    internal static (FrameKind Kind, ReadOnlyMemory<byte> Payload) Pack(FrameKind kind, ReadOnlyMemory<byte> payload, int? minSize)
+    {
+        var packed = minSize != null && IsPackable(kind) ? HubCompression.Pack(payload, minSize, kind == FrameKind.Push) : null;
+        return packed == null ? (kind, payload) : ((FrameKind)((byte)kind | PackedFlag), packed);
+    }
+
+
+    static bool IsPackable(FrameKind kind) => kind
+        is FrameKind.Invoke or FrameKind.StreamInvoke
+        or FrameKind.Completion or FrameKind.StreamItem or FrameKind.Push
+        or FrameKind.ClientCall or FrameKind.ClientCallResult;
+
+
+    /// <summary>
     /// Reads the header of a single frame
     /// </summary>
     public static FrameHeader ReadHeader(ReadOnlySpan<byte> frame)
@@ -151,7 +171,8 @@ public static class FrameCodec
     /// <summary>
     /// Splits a reassembled body into its name and payload
     /// </summary>
-    public static HubMessage ParseBody(FrameKind kind, ushort messageId, byte[] body)
+    /// <param name="maxUnpacked">The largest compressed payload taken, unpacked - 0 for none</param>
+    public static HubMessage ParseBody(FrameKind kind, ushort messageId, byte[] body, int maxUnpacked = 0)
     {
         if (body.Length < 1)
             throw new HubProtocolException("Message body is empty");
@@ -162,6 +183,21 @@ public static class FrameCodec
 
         var name = idLength == 0 ? null : Encoding.UTF8.GetString(body, 1, idLength);
         var payload = new ReadOnlyMemory<byte>(body, 1 + idLength, body.Length - 1 - idLength);
+        if (((byte)kind & PackedFlag) != 0)
+        {
+            kind = (FrameKind)((byte)kind & ~PackedFlag);
+            if (maxUnpacked == 0 || !IsPackable(kind))
+                throw new HubProtocolException($"Message ({kind}) must not be compressed", messageId);
+
+            try
+            {
+                payload = HubCompression.Unpack(payload, maxUnpacked);
+            }
+            catch (HubProtocolException ex)
+            {
+                throw new HubProtocolException(ex.Message, messageId);
+            }
+        }
         return new HubMessage(kind, messageId, name, payload);
     }
 }

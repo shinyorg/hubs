@@ -236,6 +236,7 @@ await host.StartHub<GameHub, NearbyHostTransport>();
 .AddHub<GameHub>("game", hub => hub
     .MaxConcurrentCalls(16)        // the default, for each client: the next 64 wait their turn, then calls are refused
     .MaxConcurrentStreams(16)      // counted on their own
+    .Compress<HttpHostTransport>() // off by default: calls, results and pushes from 1 KB, both ways, over this transport
     .MaxMessagesPerSecond(100)     // none by default: calls and one-way calls past it are refused or dropped
     .CallsInOrder()                // instead: one call at a time for each client, in the order it made them
     .AllowAnyone()                 // it is meant to be open: no warning about it

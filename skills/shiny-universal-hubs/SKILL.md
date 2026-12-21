@@ -221,6 +221,8 @@ triggers:
   - fire and forget hub method
   - latest state only
   - MaxMessagesPerSecond
+  - hub compression
+  - Compress hub messages
   - MaxMessageSize
   - AddUniversalHubClientFactory
   - IUniversalHubClientFactory
@@ -454,6 +456,8 @@ Rules:
 
 ### Limits, errors, metrics
 - `hub.MaxConcurrentCalls(16)` (default, per client; next 64 wait, then `HubRemoteException.TooManyCalls`),
+  `hub.Compress<HttpHostTransport>(minSize: 1024)` (Deflate for calls, results and pushes over one transport, both ways;
+  off by default; never files or media; not for hubs that send a secret beside text a stranger chose),
   `hub.MaxConcurrentStreams(16)`, `hub.MaxMessagesPerSecond(100)` (off by default; one-way calls past it are dropped), `hub.CallsInOrder()` (one at a time, in order; don't await something that needs another
   call from the same client).
 - **Throw `HubException` for anything a client should read.** Other exceptions reach it as `HubCallFailed` with an id from the

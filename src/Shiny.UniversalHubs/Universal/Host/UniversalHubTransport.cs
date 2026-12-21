@@ -133,5 +133,6 @@ internal sealed record HubRegistration(
     IReadOnlySet<Type> Transports,
     IReadOnlyDictionary<Type, object> Settings,
     IHubSerializer? Serializer,
-    IReadOnlyDictionary<Type, IHubSerializer> TransportSerializers
+    IReadOnlyDictionary<Type, IHubSerializer> TransportSerializers,
+    IReadOnlyDictionary<Type, int> Compression
 );

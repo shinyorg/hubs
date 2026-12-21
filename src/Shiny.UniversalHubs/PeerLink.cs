@@ -41,6 +41,11 @@ internal interface IPeerConnection : IDisposable
     ValueTask WaitForRoom(CancellationToken cancellationToken);
 
     /// <summary>
+    /// The largest message taken in, and so the largest a compressed one may be once unpacked
+    /// </summary>
+    int MaxMessageSize => WebSocketPeerConnection.DefaultMaxMessageSize;
+
+    /// <summary>
     /// What suits this link for files, media and streams
     /// </summary>
     HubLaneSettings Lanes => HubLaneSettings.Default;
@@ -106,6 +111,7 @@ internal abstract class PeerConnectionBase : IPeerConnection
     public abstract Task SendFile(string path, string name, Action<double>? progress, CancellationToken cancellationToken);
     public abstract void Dispose();
     public virtual ValueTask WaitForRoom(CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public virtual int MaxMessageSize => WebSocketPeerConnection.DefaultMaxMessageSize;
     public virtual HubLaneSettings Lanes => HubLaneSettings.Default;
 
     public virtual ValueTask SendLane(PeerSend message)

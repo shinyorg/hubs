@@ -242,16 +242,16 @@ sealed class ScenarioTransportFixture : IAsyncDisposable
                         o.Advertise = false;
                         o.ManageHttpServer = false;
                     })
-                    .AddHub<ScenarioHub>(ScenarioConstants.HubName, h => h.UseHttpSse(ScenarioConstants.MdnsServiceType))
-                    .AddHub<ScenarioSideHub>(ScenarioConstants.SideHubName, h => h.UseHttpSse(ScenarioConstants.MdnsServiceType)));
+                    .AddHub<ScenarioHub>(ScenarioConstants.HubName, h => h.Compress<HttpSseHostTransport>(64).UseHttpSse(ScenarioConstants.MdnsServiceType))
+                    .AddHub<ScenarioSideHub>(ScenarioConstants.SideHubName, h => h.Compress<HttpSseHostTransport>(64).UseHttpSse(ScenarioConstants.MdnsServiceType)));
                 break;
 
             case Multipeer:
                 builder.Services.AddSingleton<IMultipeerLink>(multipeer);
                 builder.Services.AddUniversalServer(server => this.Server(server)
                     .Multipeer(ScenarioConstants.MultipeerServiceType)
-                    .AddHub<ScenarioHub>(ScenarioConstants.HubName, h => h.UseMultipeer())
-                    .AddHub<ScenarioSideHub>(ScenarioConstants.SideHubName, h => h.UseMultipeer()));
+                    .AddHub<ScenarioHub>(ScenarioConstants.HubName, h => h.UseMultipeer().Compress<MultipeerHostTransport>(64))
+                    .AddHub<ScenarioSideHub>(ScenarioConstants.SideHubName, h => h.UseMultipeer().Compress<MultipeerHostTransport>(64)));
                 break;
 
             case Nearby:
@@ -269,7 +269,7 @@ sealed class ScenarioTransportFixture : IAsyncDisposable
                         o.ClientSweepInterval = TimeSpan.FromMinutes(5);
                         o.L2CapLink = transport == BluetoothLE;
                     })
-                    .AddHub<ScenarioHub>(ScenarioConstants.HubName, h => h.UseBluetoothLE(ScenarioConstants.ServiceUuid, ScenarioConstants.CharacteristicUuid))
+                    .AddHub<ScenarioHub>(ScenarioConstants.HubName, h => h.UseBluetoothLE(ScenarioConstants.ServiceUuid, ScenarioConstants.CharacteristicUuid).Compress<BleHostTransport>(64))
                     .AddHub<ScenarioSideHub>(ScenarioConstants.SideHubName, h => h.UseBluetoothLE(ScenarioConstants.ServiceUuid, ScenarioConstants.SideCharacteristicUuid)));
                 break;
 

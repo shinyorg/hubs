@@ -43,6 +43,8 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
     bool ping;
     // the hub's names as the host numbered them, from its handshake reply
     IReadOnlyList<string>? names;
+    // what the host said to compress from - null when it doesn't
+    int? compressFrom;
     volatile IReadOnlyDictionary<string, int> numbers = new Dictionary<string, int>();
     volatile bool leaving;
     volatile bool closed;
@@ -105,6 +107,7 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
                 new HubHandshake(PeerProtocol.Version, info.Name, info.AppVersion, info.Properties, info.Resumable && this.reopen != null, info.Serializer)
                 {
                     ClientCalls = info.ClientCalls,
+                    Compression = HubCompression.Deflate,
                     Serializers = info.Serializers
                 },
                 PeerJsonContext.Default.HubHandshake
@@ -423,10 +426,14 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
         PeerMessage message;
         try
         {
-            message = PeerProtocol.Decode(data, Volatile.Read(ref this.names));
+            message = PeerProtocol.Decode(data, Volatile.Read(ref this.names), this.connection.MaxMessageSize);
             // here rather than where the reply is awaited: the next message may use a number already
             if (message.Kind == PeerMessageKind.HandshakeReply)
-                this.UseNames(message.Read(PeerJsonContext.Default.PeerHandshakeReply).Names ?? []);
+            {
+                var reply = message.Read(PeerJsonContext.Default.PeerHandshakeReply);
+                this.UseNames(reply.Names ?? []);
+                this.compressFrom = reply.CompressFrom;
+            }
         }
         catch (Exception ex)
         {
@@ -597,7 +604,7 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
         {
             var result = await this.events.Call(message.Name ?? String.Empty, message.Payload, cts.Token).ConfigureAwait(false);
             if (this.hostCalls.TryRemove(message.Id, out _))
-                this.TrySend(PeerProtocol.Encode(PeerMessageKind.ClientCallResult, message.Id, null, result ?? []));
+                this.TrySend(new PeerSend(PeerMessageKind.ClientCallResult, message.Id, null, result ?? []));
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
@@ -819,8 +826,9 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
     void Send(in PeerSend message)
     {
         this.AssertOpen();
+        var packed = PeerProtocol.Pack(message, this.compressFrom);
         lock (this.sendLock)
-            this.connection.Send(message);
+            this.connection.Send(packed);
     }
 
 
@@ -838,6 +846,19 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
         this.AssertOpen();
         lock (this.sendLock)
             this.connection.Send(message);
+    }
+
+
+    void TrySend(in PeerSend message)
+    {
+        try
+        {
+            this.Send(message);
+        }
+        catch (Exception ex)
+        {
+            this.logger?.LogDebug(ex, "Could not send to the host");
+        }
     }
 
 

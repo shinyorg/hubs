@@ -19,7 +19,8 @@ internal sealed class HubClientProtocol(
     // the host's calls this client is answering, by the host's message id
     readonly ConcurrentDictionary<ushort, CancellationTokenSource> hostCalls = new();
     readonly SemaphoreSlim writeLock = new(1, 1);
-    readonly MessageReassembler reassembler = new(options.MaxPayloadSize, options.ReassemblyTimeout, options.MaxPartialMessages);
+    readonly MessageReassembler reassembler = new(options.MaxPayloadSize, options.ReassemblyTimeout, options.MaxPartialMessages) { TakesCompressed = true };
+    int? compressFrom;
     int nextId;
 
     public int Mtu { get; set; } = 23;
@@ -178,9 +179,9 @@ internal sealed class HubClientProtocol(
 
     public async Task<HandshakeAck> Handshake(HandshakeInfo info, CancellationToken cancellationToken)
     {
-        var reply = await this.Call(FrameKind.Handshake, null, ProtocolSerializer.Serialize(info), cancellationToken).ConfigureAwait(false);
+        var reply = await this.Call(FrameKind.Handshake, null, ProtocolSerializer.Serialize(info with { Compression = HubCompression.Deflate }), cancellationToken).ConfigureAwait(false);
         return reply.Kind == FrameKind.HandshakeAck
-            ? ProtocolSerializer.ReadHandshakeAck(reply.Payload)
+            ? this.ReadAck(reply)
             : throw Unexpected(reply);
     }
 
@@ -193,8 +194,16 @@ internal sealed class HubClientProtocol(
     {
         var reply = await this.Call(FrameKind.Resume, null, ProtocolSerializer.Serialize(info), cancellationToken).ConfigureAwait(false);
         return reply.Kind == FrameKind.HandshakeAck
-            ? ProtocolSerializer.ReadHandshakeAck(reply.Payload)
+            ? this.ReadAck(reply)
             : throw Unexpected(reply);
+    }
+
+
+    HandshakeAck ReadAck(HubMessage reply)
+    {
+        var ack = ProtocolSerializer.ReadHandshakeAck(reply.Payload);
+        this.compressFrom = ack.CompressFrom;
+        return ack;
     }
 
 
@@ -294,7 +303,8 @@ internal sealed class HubClientProtocol(
         if (payload.Length > options.MaxPayloadSize)
             throw new HubException($"Payload is {payload.Length} bytes which exceeds MaxPayloadSize ({options.MaxPayloadSize}) - send large content as a file");
 
-        var frames = FrameCodec.Encode(kind, id, name, payload, FrameCodec.GetFrameSize(this.Mtu));
+        var packed = FrameCodec.Pack(kind, payload, this.compressFrom);
+        var frames = FrameCodec.Encode(packed.Kind, id, name, packed.Payload.Span, FrameCodec.GetFrameSize(this.Mtu));
         await this.writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {

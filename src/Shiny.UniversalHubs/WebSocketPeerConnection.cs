@@ -154,6 +154,7 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase
 
 
     public override string RemoteName { get; }
+    public override int MaxMessageSize => this.maxMessageSize;
 
     /// <summary>
     /// Completes once both directions have stopped and the socket is closed - the host keeps its request open until then

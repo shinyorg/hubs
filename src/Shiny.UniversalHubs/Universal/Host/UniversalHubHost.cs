@@ -199,7 +199,7 @@ internal sealed class UniversalHubHost : IUniversalHubHost
             var runtime = this.CreateRuntime(new HubDefinition(reg.HubType, reg.Key, reg.Options), HubDispatchers.Get(reg.HubType), reg.HubType.Name, null, new HubSerializers(
                 [reg.Serializer, this.serializer, this.Json()],
                 reg.TransportSerializers
-            ));
+            ), reg.Compression);
             this.compiled.Add(new HubEntry(reg.Key, reg.HubType.Name, reg.HubType, reg.Transports, reg.Settings, runtime));
         }
     }
@@ -524,7 +524,7 @@ internal sealed class UniversalHubHost : IUniversalHubHost
     JsonHubSerializer Json() => this.serializer as JsonHubSerializer ?? new JsonHubSerializer(this.services.GetService<ISerializer>());
 
 
-    HubRuntime CreateRuntime(HubDefinition registration, IHubDispatcher dispatcher, string name, Func<object>? createHub, HubSerializers serializers)
+    HubRuntime CreateRuntime(HubDefinition registration, IHubDispatcher dispatcher, string name, Func<object>? createHub, HubSerializers serializers, IReadOnlyDictionary<Type, int>? compression = null)
     {
         var runtime = new HubRuntime(
             registration,
@@ -539,6 +539,7 @@ internal sealed class UniversalHubHost : IUniversalHubHost
         )
         {
             HostName = this.options.LocalName,
+            Compression = compression ?? new Dictionary<Type, int>(),
             ResumeWindow = this.options.ResumeWindow,
             ResumeBufferSize = this.options.ResumeBufferSize,
             GetUserId = this.options.GetUserId,

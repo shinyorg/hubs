@@ -153,6 +153,9 @@ exists on its own: its hubs, generator, files and media channels are the core he
     never sends what the host didn't announce. The other way round, `HandshakeInfo.ClientCalls` / `HubHandshake.ClientCalls`
     say the client answers client calls; the host never calls a client that didn't.
   - HTTP: `UniversalHubProtocol.Version` - the WebSocket and SSE routes and the mDNS TXT keys (`sse` lists the SSE hubs).
+  - Compression (`HubCompression`, `hub.Compress<T>`): offered in the handshake (`Compression`), agreed by `CompressFrom` in the
+    reply, marked by the high bit of the kind on both wires - so kinds stay below 0x80. The size limit is on the unpacked data.
+    Deflate only: .NET has no Brotli in a browser.
   - Serializers: names travel in the handshake (`Serializers`, best first; `Serializer` is the first, for older hosts) and
     the host names its pick in the reply. `HubSerializers` holds the order (transport, hub, app, JSON). A connection's
     format never changes, resumes included: read and write with `HostPeer.Serializer` / the proxy `Connection`'s, never the

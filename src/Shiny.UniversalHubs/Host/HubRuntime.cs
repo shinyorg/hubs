@@ -719,6 +719,7 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
             var client = new HubConnectedClient(peer.Id, info.Name, info.AppVersion, info.Properties ?? new(), 0);
             client.AcceptsClientCalls = info.ClientCalls;
             peer.Serializer = serializer;
+            peer.Compresses = info.Compression == HubCompression.Deflate;
             peer.AwaitsFormat = offered.Count > 1;
             peer.Lanes = new HubLanes(true, new HubLaneLimits(hubOptions.MaxFileSize, hubOptions.MaxMediaPacketSize, hubOptions.MaxOpenMedia), this.logger)
             {
@@ -956,6 +957,18 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
 
     public string? GetSerializer(string connectionId)
         => this.connections.TryGetValue(connectionId, out var peer) ? peer.Serializer?.Name : null;
+
+
+    /// <summary>
+    /// The smallest message to compress, by transport - none for a transport that isn't here
+    /// </summary>
+    public IReadOnlyDictionary<Type, int> Compression { get; init; } = new Dictionary<Type, int>();
+
+    public int? GetCompression(string connectionId)
+        => this.connections.TryGetValue(connectionId, out var peer)
+            && peer.Compresses
+            && peer.Channel?.Transport?.GetType() is { } transport
+            && this.Compression.TryGetValue(transport, out var minSize) ? minSize : null;
 
 
     public HubMethodKind GetMethodKind(string method) => this.dispatcher.GetMethodKind(method);
@@ -1425,6 +1438,11 @@ internal sealed class HostPeer(string id, HubOptions options)
     /// The client offered several formats, so it reads nothing until the reply names one
     /// </summary>
     public bool AwaitsFormat { get; set; }
+
+    /// <summary>
+    /// The client can take compressed messages
+    /// </summary>
+    public bool Compresses { get; set; }
 
     /// <summary>
     /// The client is in: OnConnectedAsync has run

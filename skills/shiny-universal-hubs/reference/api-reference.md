@@ -137,6 +137,7 @@ public sealed class UniversalHubBuilder
     public UniversalHubBuilder Serializer(IHubSerializer serializer);                    // this hub's, instead of the app's
     public UniversalHubBuilder Serializer<TTransport>(IHubSerializer serializer);        // over one transport
     public UniversalHubBuilder MaxConcurrentCalls(int? max, int waiting = 64);           // default 16 per client; then TooManyCalls
+    public UniversalHubBuilder Compress<TTransport>(int minSize = 1024) where TTransport : class, IHubTransport;   // default off; one transport, both ways
     public UniversalHubBuilder MaxMessagesPerSecond(int limit);                          // default none; per client
     public UniversalHubBuilder MaxConcurrentStreams(int? max);                           // default 16 per client
     public UniversalHubBuilder CallsInOrder();                                           // one call at a time per client
@@ -257,6 +258,7 @@ public interface IHubEndpoint
     HubDefinition Registration { get; }
     Type ContractType { get; }
     IHubSerializer Serializer { get; }                       // the hub's; a connection may use another
+    int? GetCompression(string connectionId);               // compress from this size, null for not at all: HandshakeAck.CompressFrom
     string? GetSerializer(string connectionId);              // the format picked: put it in HandshakeAck.Serializer
     Task<string?> Connect(string connectionId, HandshakeInfo info, IHubPeerChannel channel, CancellationToken cancellationToken);   // null = accepted
     HubMethodKind GetMethodKind(string method);

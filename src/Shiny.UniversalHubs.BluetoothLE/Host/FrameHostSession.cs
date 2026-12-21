@@ -368,6 +368,8 @@ internal sealed class FrameHostSession
 
         var window = this.endpoint.ResumeWindow;
         var resume = rejection == null && link.ResumeToken != null && window > TimeSpan.Zero;
+        link.CompressFrom = rejection == null && link.ConnectionId is { } connection ? this.endpoint.GetCompression(connection) : null;
+        link.Reassembler.TakesCompressed = link.CompressFrom != null;
         return new HandshakeAck(
             rejection == null,
             rejection,
@@ -383,6 +385,7 @@ internal sealed class FrameHostSession
         )
         {
             Serializer = rejection == null && link.ConnectionId is { } id ? this.endpoint.GetSerializer(id) : null,
+            CompressFrom = link.CompressFrom,
             Ping = rejection == null,
             Lanes = rejection == null
         };
@@ -585,7 +588,8 @@ internal sealed class FrameHostSession
     async Task SendLocked(FrameHostLink link, FrameKind kind, ushort messageId, string? name, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken)
     {
         var notify = this.Notify ?? throw new HubException("Hub host is not running");
-        var frames = FrameCodec.Encode(kind, messageId, name, payload.Span, FrameCodec.GetFrameSize(link.Mtu));
+        var packed = FrameCodec.Pack(kind, payload, link.CompressFrom);
+        var frames = FrameCodec.Encode(packed.Kind, messageId, name, packed.Payload.Span, FrameCodec.GetFrameSize(link.Mtu));
         foreach (var frame in frames)
             await notify(link, frame, cancellationToken).ConfigureAwait(false);
     }
@@ -633,6 +637,11 @@ internal sealed class FrameHostLink
     public int Mtu { get; set; } = 23;
     public MessageReassembler Reassembler { get; }
     public SemaphoreSlim SendLock { get; } = new(1, 1);
+    /// <summary>
+    /// What the two sides agreed to compress from - null when they don't
+    /// </summary>
+    public int? CompressFrom { get; set; }
+
     public string? ResumeToken { get; set; }
 
     /// <summary>

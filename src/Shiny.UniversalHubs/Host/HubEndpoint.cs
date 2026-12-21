@@ -146,6 +146,13 @@ public interface IHubEndpoint
     string? GetSerializer(string connectionId) => null;
 
     /// <summary>
+    /// The size from which both sides compress calls, results and pushes of a connected client - null when the hub doesn't
+    /// over this transport, or the client can't. A transport puts it in the handshake reply
+    /// (<see cref="HandshakeAck.CompressFrom"/>) and does the compressing; one that can't leaves it out.
+    /// </summary>
+    int? GetCompression(string connectionId) => null;
+
+    /// <summary>
     /// Admits a client: applies MaxClients and ValidateClient, registers it and runs OnConnectedAsync.
     /// Returns null when accepted, otherwise why it was refused. The transport checks its own protocol version and
     /// whether it is running - this does not.

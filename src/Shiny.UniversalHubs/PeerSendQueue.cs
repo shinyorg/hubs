@@ -20,6 +20,11 @@ internal readonly record struct PeerSend(PeerMessageKind Kind, uint Id, string? 
     /// </summary>
     public HubLaneClass Lane { get; init; }
 
+    /// <summary>
+    /// The payload is compressed (<see cref="HubCompression"/>)
+    /// </summary>
+    public bool Packed { get; init; }
+
     public int Size => PeerProtocol.Measure(this);
 }
 

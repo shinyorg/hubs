@@ -18,6 +18,12 @@ public sealed class MessageReassembler(
 
 
     /// <summary>
+    /// The two sides agreed on compression - a compressed message is refused otherwise
+    /// </summary>
+    internal bool TakesCompressed { get; set; }
+
+
+    /// <summary>
     /// Adds a frame. Returns the message once its last frame arrives, otherwise null.
     /// Throws <see cref="HubProtocolException"/> (with the offending message id when known) for bad frames - the partial message is dropped.
     /// </summary>
@@ -46,7 +52,7 @@ public sealed class MessageReassembler(
                 if (chunk.Length != body.Length)
                     throw new HubProtocolException($"Message {header.MessageId} ended before its declared length", header.MessageId);
 
-                return FrameCodec.ParseBody(header.Kind, header.MessageId, body);
+                return FrameCodec.ParseBody(header.Kind, header.MessageId, body, this.TakesCompressed ? maxPayloadSize : 0);
             }
 
             if (this.partials.Count >= maxPartialMessages)
@@ -83,7 +89,7 @@ public sealed class MessageReassembler(
         if (partial.Received != partial.Body.Length)
             throw new HubProtocolException($"Message {header.MessageId} ended before its declared length", header.MessageId);
 
-        return FrameCodec.ParseBody(header.Kind, header.MessageId, partial.Body);
+        return FrameCodec.ParseBody(header.Kind, header.MessageId, partial.Body, this.TakesCompressed ? maxPayloadSize : 0);
     }
 
 

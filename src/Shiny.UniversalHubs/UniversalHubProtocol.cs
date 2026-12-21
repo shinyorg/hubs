@@ -94,6 +94,11 @@ public sealed record HubHandshake(
     /// The formats the client can use, best first (<see cref="Shiny.UniversalHubs.Protocol.HandshakeInfo.Serializers"/>)
     /// </summary>
     public List<string>? Serializers { get; init; }
+
+    /// <summary>
+    /// The compression the client can do (<see cref="Shiny.UniversalHubs.Protocol.HandshakeInfo.Compression"/>)
+    /// </summary>
+    public string? Compression { get; init; }
 }
 
 

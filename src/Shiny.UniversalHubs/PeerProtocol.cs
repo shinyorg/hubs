@@ -10,7 +10,7 @@ namespace Shiny.UniversalHubs;
 /// per hub connection), carrying reliable, ordered messages:
 /// <code>
 /// [1]       protocol version
-/// [1]       kind
+/// [1]       kind - with the high bit set, the payload is compressed (<see cref="PeerHandshakeReply.CompressFrom"/>)
 /// [varint]  message id - correlates replies, stream items and cancels with their call, 0 when there is none
 /// [varint]  0 no name; even: twice the length of the name that follows; odd: the name's number * 2 + 1
 /// [...]     name (UTF-8): the hub's name (handshake, resume), method or event
@@ -79,7 +79,7 @@ public static class PeerProtocol
     internal static void Write(in PeerSend message, Span<byte> output)
     {
         output[0] = Version;
-        output[1] = (byte)message.Kind;
+        output[1] = (byte)((byte)message.Kind | (message.Packed ? PackedFlag : 0));
         var at = 2 + VarInt.Write(output[2..], message.Id);
         var name = message.Number == 0 && message.Name != null ? Encoding.UTF8.GetByteCount(message.Name) : 0;
         at += VarInt.Write(output[at..], NameTag(message.Number, name));
@@ -87,6 +87,26 @@ public static class PeerProtocol
             at += Encoding.UTF8.GetBytes(message.Name, output[at..]);
         message.Payload.Span.CopyTo(output[at..]);
     }
+
+
+    // over the kind, whose values stay below it
+    const byte PackedFlag = 0x80;
+
+
+    /// <summary>
+    /// <paramref name="message"/> with its payload compressed, when it is a call, result or push that gets smaller
+    /// </summary>
+    internal static PeerSend Pack(in PeerSend message, int? minSize)
+    {
+        var packed = minSize != null && IsPackable(message.Kind) ? HubCompression.Pack(message.Payload, minSize, message.Kind == PeerMessageKind.Push) : null;
+        return packed == null ? message : message with { Payload = packed, Packed = true };
+    }
+
+
+    static bool IsPackable(PeerMessageKind kind) => kind
+        is PeerMessageKind.Invoke or PeerMessageKind.Send or PeerMessageKind.Stream
+        or PeerMessageKind.Completion or PeerMessageKind.StreamItem or PeerMessageKind.Push
+        or PeerMessageKind.ClientCall or PeerMessageKind.ClientCallResult;
 
 
     // 0x70 + HubLaneMessageKind
@@ -115,7 +135,8 @@ public static class PeerProtocol
 
 
     /// <param name="names">What the host numbered, from 1 - null before the handshake is done</param>
-    internal static PeerMessage Decode(ReadOnlyMemory<byte> message, IReadOnlyList<string>? names = null)
+    /// <param name="maxUnpacked">The largest compressed payload taken, unpacked - 0 when the two sides didn't agree on compression</param>
+    internal static PeerMessage Decode(ReadOnlyMemory<byte> message, IReadOnlyList<string>? names = null, int maxUnpacked = 0)
     {
         var span = message.Span;
         if (span.Length > 0 && span[0] != Version)
@@ -145,7 +166,16 @@ public static class PeerProtocol
             name = Encoding.UTF8.GetString(span.Slice(at, (int)length));
             at += (int)length;
         }
-        return new PeerMessage((PeerMessageKind)span[1], id, name, message[at..]);
+        var kind = (PeerMessageKind)(span[1] & ~PackedFlag);
+        var payload = message[at..];
+        if ((span[1] & PackedFlag) != 0)
+        {
+            if (maxUnpacked == 0 || !IsPackable(kind))
+                throw new HubProtocolException($"Peer-link message ({kind}) must not be compressed");
+
+            payload = HubCompression.Unpack(payload, maxUnpacked);
+        }
+        return new PeerMessage(kind, id, name, payload);
     }
 
 
@@ -241,6 +271,12 @@ public sealed record PeerHandshakeReply(bool Accepted, string? Reason, string? H
     /// its name from here on
     /// </summary>
     public IReadOnlyList<string>? Names { get; init; }
+
+    /// <summary>
+    /// Both sides compress calls, results and pushes of at least this many bytes - null when they don't. Only sent to a
+    /// client that offered it (<see cref="HubHandshake.Compression"/>).
+    /// </summary>
+    public int? CompressFrom { get; init; }
 }
 
 /// <summary>

@@ -40,12 +40,17 @@ public sealed class BrowserCheck(IUniversalHubClient<IBrowserHub> client, HttpCl
             this.Step($"pushed: {await heard.Task.WaitAsync(TimeSpan.FromSeconds(10))}");
             this.Step($"device: {await client.Hub.Device()}");
 
+            // compressed both ways: the runtime in a browser has its own Deflate
+            var wordy = String.Concat(Enumerable.Repeat("said it again; ", 1000));
+            var compressed = await client.Hub.Echo(wordy) == wordy;
+            this.Step($"compressed echo: {compressed}");
+
             await client.Hub.RevokeMe();
             for (var i = 0; i < 200 && client.Status != HubClientStatus.Disconnected; i++)
                 await Task.Delay(50);
             this.Step($"after revoke: {client.Status}");
 
-            var passed = echo == "hello" && client.Status == HubClientStatus.Disconnected;
+            var passed = echo == "hello" && compressed && client.Status == HubClientStatus.Disconnected;
             return await this.Done(passed, passed ? "all steps passed" : "a step failed");
         }
         catch (Exception ex)

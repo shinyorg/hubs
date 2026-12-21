@@ -93,6 +93,8 @@ internal sealed class PeerHostSession(
     int closed;
     int behind;
     // the hub's names by number, once the reply that lists them is on its way
+    // what the two sides agreed to compress from - null when they don't
+    int? compressFrom;
     IReadOnlyDictionary<string, int>? numbers;
 
 
@@ -173,7 +175,7 @@ internal sealed class PeerHostSession(
         PeerMessage message;
         try
         {
-            message = PeerProtocol.Decode(data, this.Binding?.Endpoint.Names);
+            message = PeerProtocol.Decode(data, this.Binding?.Endpoint.Names, this.compressFrom == null ? 0 : connection.MaxMessageSize);
         }
         catch (Exception ex)
         {
@@ -522,6 +524,7 @@ internal sealed class PeerHostSession(
         new HandshakeInfo(FrameCodec.ProtocolVersion, handshake.Name, handshake.AppVersion, handshake.Properties, Serializer: handshake.Serializer)
         {
             ClientCalls = handshake.ClientCalls,
+            Compression = handshake.Compression,
             Serializers = handshake.Serializers,
             // what the acceptor said, then what the transport itself was handed (eg. AcceptAsync's properties) over it
             HostProperties = HubAcceptResult.Merge(accepted.HostProperties, hostProperties ?? transport.HostProperties)
@@ -626,6 +629,8 @@ internal sealed class PeerHostSession(
     {
         var host = transport.Host;
         var window = resumeToken != null && hub != null ? (int)Math.Ceiling(hub.Endpoint.ResumeWindow.TotalSeconds) : 0;
+        var compressFrom = rejection == null ? hub?.Endpoint.GetCompression(this.ConnectionId) : null;
+        this.compressFrom = compressFrom;
         try
         {
             var reply = JsonSerializer.SerializeToUtf8Bytes(
@@ -642,7 +647,8 @@ internal sealed class PeerHostSession(
                 {
                     Ping = rejection == null ? true : null,
                     Serializer = rejection == null ? hub?.Endpoint.GetSerializer(this.ConnectionId) : null,
-                    Names = rejection == null && hub?.Endpoint.Names is { Count: > 0 } names ? names : null
+                    Names = rejection == null && hub?.Endpoint.Names is { Count: > 0 } names ? names : null,
+                    CompressFrom = compressFrom
                 },
                 PeerJsonContext.Default.PeerHandshakeReply
             );
@@ -1035,8 +1041,9 @@ internal sealed class PeerHostSession(
     }
 
 
-    void Send(in PeerSend message)
+    void Send(in PeerSend unpacked)
     {
+        var message = PeerProtocol.Pack(unpacked, this.compressFrom);
         try
         {
             lock (this.sendLock)
