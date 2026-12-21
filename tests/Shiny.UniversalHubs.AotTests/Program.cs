@@ -4,6 +4,7 @@ using Shiny.UniversalHubs.AotTests;
 var failed = 0;
 foreach (var transport in ScenarioChecks.Transports)
     failed += await ScenarioChecks.Run(transport);
+failed += await HubChecks.Run();
 failed += await MeshChecks.Run();
 
 Console.WriteLine(failed == 0 ? "PASS" : $"FAIL: {failed} check(s)");

@@ -372,6 +372,7 @@ internal sealed class FrameHostSession
             resume ? (int)Math.Ceiling(window.TotalSeconds) : 0
         )
         {
+            Serializer = rejection == null && link.ConnectionId is { } id ? this.endpoint.GetSerializer(id) : null,
             Ping = rejection == null
         };
     }

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.ComponentModel;
 
@@ -5,55 +6,82 @@ namespace Shiny.UniversalHubs;
 
 /// <summary>
 /// Writes hub method/push arguments: <c>[count:1]</c> then <c>count x ([length:4][value])</c>.
-/// Each value is serialized with its static type so the serializer stays AOT friendly. Used by generated code.
+/// Each value is serialized with its static type so the serializer stays AOT friendly, and only when the message is sent:
+/// a push goes out in the format of each client it reaches. Used by generated code.
 /// </summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed class HubArgumentWriter(IHubSerializer serializer)
 {
-    readonly List<byte[]> values = new();
+    readonly List<Argument> values = new();
+    IHubSerializer? encodedWith;
+    byte[] encoded = [];
 
-    public HubArgumentWriter Write<T>(T value)
-    {
-        if (this.values.Count == byte.MaxValue)
-            throw new HubException($"A hub call can have at most {byte.MaxValue} arguments");
-
-        this.values.Add(serializer.Serialize(value));
-        return this;
-    }
+    public HubArgumentWriter Write<T>(T value) => this.Add(new Argument<T>(value));
 
 
     /// <summary>
     /// Adds a value that is already serialized - exactly as <see cref="IHubSerializer"/> wrote it. For hubs dispatched by
     /// name (IHubHandler), which never see the values' types.
     /// </summary>
-    public HubArgumentWriter WriteSerialized(ReadOnlySpan<byte> value)
+    public HubArgumentWriter WriteSerialized(ReadOnlySpan<byte> value) => this.Add(new SerializedArgument(value.ToArray()));
+
+
+    public byte[] ToArray() => this.ToArray(serializer);
+
+
+    /// <summary>
+    /// The arguments in one format. Asked again for the same one, it returns the same bytes.
+    /// </summary>
+    internal byte[] ToArray(IHubSerializer format)
+    {
+        if (ReferenceEquals(this.encodedWith, format))
+            return this.encoded;
+
+        using var buffer = new PooledBuffer();
+        buffer.GetSpan(1)[0] = (byte)this.values.Count;
+        buffer.Advance(1);
+        foreach (var value in this.values)
+        {
+            var start = buffer.Length;
+            buffer.GetSpan(4);
+            buffer.Advance(4);
+            value.Write(format, buffer);
+            BinaryPrimitives.WriteUInt32LittleEndian(buffer.Written[start..], (uint)(buffer.Length - start - 4));
+        }
+        this.encoded = buffer.Written.ToArray();
+        this.encodedWith = format;
+        return this.encoded;
+    }
+
+
+    HubArgumentWriter Add(Argument value)
     {
         if (this.values.Count == byte.MaxValue)
             throw new HubException($"A hub call can have at most {byte.MaxValue} arguments");
 
-        this.values.Add(value.ToArray());
+        this.values.Add(value);
+        this.encodedWith = null;
         return this;
     }
 
 
-    public byte[] ToArray()
+    public static byte[] Empty { get; } = [0];
+
+
+    abstract class Argument
     {
-        var size = 1 + this.values.Sum(x => 4 + x.Length);
-        var buffer = new byte[size];
-        buffer[0] = (byte)this.values.Count;
-        var offset = 1;
-        foreach (var value in this.values)
-        {
-            BinaryPrimitives.WriteUInt32LittleEndian(buffer.AsSpan(offset), (uint)value.Length);
-            offset += 4;
-            value.CopyTo(buffer, offset);
-            offset += value.Length;
-        }
-        return buffer;
+        public abstract void Write(IHubSerializer serializer, IBufferWriter<byte> output);
     }
 
+    sealed class Argument<T>(T value) : Argument
+    {
+        public override void Write(IHubSerializer serializer, IBufferWriter<byte> output) => serializer.Serialize(value, output);
+    }
 
-    public static byte[] Empty { get; } = [0];
+    sealed class SerializedArgument(byte[] value) : Argument
+    {
+        public override void Write(IHubSerializer serializer, IBufferWriter<byte> output) => output.Write(value);
+    }
 }
 
 

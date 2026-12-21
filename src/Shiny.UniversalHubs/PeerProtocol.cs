@@ -149,6 +149,11 @@ public sealed record PeerHandshakeReply(bool Accepted, string? Reason, string? H
     /// says so
     /// </summary>
     public bool? Ping { get; init; }
+
+    /// <summary>
+    /// The format the host picked for this connection - absent from an older host, which only takes the client's first
+    /// </summary>
+    public string? Serializer { get; init; }
 }
 
 /// <summary>

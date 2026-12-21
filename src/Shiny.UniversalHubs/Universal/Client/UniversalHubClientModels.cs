@@ -255,8 +255,8 @@ public class UniversalHubClientOptions
     internal IHubSerializer? HubSerializer { get; private set; }
 
     /// <summary>
-    /// The serializer this client's calls, results and pushes use, instead of the app's IHubSerializer - the hub's own
-    /// (its Serializer(...)), by name
+    /// The serializer this client's calls, results and pushes use, instead of the app's IHubSerializer. A host without it
+    /// falls back to the app's, then to JSON.
     /// </summary>
     public UniversalHubClientOptions Serializer(IHubSerializer serializer)
     {
@@ -264,6 +264,27 @@ public class UniversalHubClientOptions
         this.HubSerializer = serializer;
         return this;
     }
+
+
+    readonly Dictionary<Type, IHubSerializer> transportSerializers = new();
+
+    /// <summary>
+    /// The serializer this client prefers over one transport - a compact one over Bluetooth, say. A host without it falls
+    /// back to the client's, the app's, then JSON.
+    /// </summary>
+    public UniversalHubClientOptions Serializer<TTransport>(IHubSerializer serializer) where TTransport : class, IHubClientTransport
+    {
+        ArgumentNullException.ThrowIfNull(serializer);
+        this.transportSerializers[typeof(TTransport)] = serializer;
+        return this;
+    }
+
+    /// <summary>
+    /// What a connection over each transport offers its host, with <paramref name="shared"/> behind the transport's own. A
+    /// dynamic hub's values are JSON whatever the transport.
+    /// </summary>
+    internal HubSerializers ResolveSerializers(IReadOnlyList<IHubSerializer> shared)
+        => new(shared, this.ReplaceTransports ? null : this.transportSerializers);
 
 
     /// <summary>
@@ -290,6 +311,9 @@ public class UniversalHubClientOptions
         var unknown = this.priority.FirstOrDefault(t => !this.transports.Any(x => x.Type == t));
         if (unknown != null)
             throw new InvalidOperationException($"{unknown.Name} is in the priority but isn't set up for this hub client");
+
+        if (this.transportSerializers.Keys.FirstOrDefault(t => !this.ReplaceTransports && !this.transports.Any(x => x.Type == t)) is { } unused)
+            throw new InvalidOperationException($"{unused.Name} has a serializer but isn't set up for this hub client");
 
         return [.. this.priority, .. this.transports.Select(x => x.Type).Where(x => !this.priority.Contains(x))];
     }

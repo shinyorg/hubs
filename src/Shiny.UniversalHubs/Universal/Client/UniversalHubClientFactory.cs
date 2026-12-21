@@ -74,8 +74,7 @@ internal sealed class UniversalHubClientFactory<TContract>(
     public IUniversalHubClient<TContract> Create()
     {
         var shared = services.GetRequiredService<HubClientServices>();
-        var proxyServices = options.HubSerializer is { } own ? new HubClientServices(shared.Options, own, shared.LoggerFactory) : shared;
-        var proxy = (IHubProxy<TContract>)HubProxyFactories.Create<TContract>(proxyServices, hubName);
+        var proxy = (IHubProxy<TContract>)HubProxyFactories.Create<TContract>(shared.With(options.HubSerializer), hubName);
         return new UniversalHubClient<TContract>(
             proxy,
             options,

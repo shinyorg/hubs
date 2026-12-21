@@ -20,6 +20,7 @@
   <Project Path="src/Shiny.UniversalHubs.Multipeer/Shiny.UniversalHubs.Multipeer.csproj" />
   <Project Path="src/Shiny.UniversalHubs.Nearby/Shiny.UniversalHubs.Nearby.csproj" />
   <Project Path="src/Shiny.UniversalHubs.Mesh/Shiny.UniversalHubs.Mesh.csproj" />
+  <Project Path="src/Shiny.UniversalHubs.MessagePack/Shiny.UniversalHubs.MessagePack.csproj" />
   <Project Path="tests/Shiny.UniversalHubs.BluetoothLE.Tests/Shiny.UniversalHubs.BluetoothLE.Tests.csproj" />
   <Project Path="tests/Shiny.UniversalHubs.Tests/Shiny.UniversalHubs.Tests.csproj" />
   <Project Path="tests/Shiny.UniversalHubs.AotTests/Shiny.UniversalHubs.AotTests.csproj" />

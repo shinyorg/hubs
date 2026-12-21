@@ -28,7 +28,11 @@ exists on its own: its hubs, generator, files and media channels are the core he
   - Root: `PeerProtocol`, `PeerLink` (`IPeerConnection`), `PeerMediaChannel`, `UniversalHubProtocol`,
     `WebSocketPeerConnection` (the peer link over any message pipe: a WebSocket, or a channel of the Bluetooth L2CAP link;
     files chunked in-band).
+  - `HubDiagnostics.cs`: the Meter and ActivitySource (tags: hub, method, transport - never a connection or user).
+    `Host/CallGate.cs`: each client's place in line for calls and streams; a transport that runs calls in the background
+    takes the slot in arrival order first (`HubRuntime.QueueCall`).
   - Packs the generator into `analyzers/dotnet/cs`.
+- `src/Shiny.UniversalHubs.MessagePack` (net11.0): `MessagePackHubSerializer`, on MessagePack's `DefaultAot` options only.
 - `src/Shiny.UniversalHubs.SourceGenerators` (netstandard2.0, not packed on its own): proxies, dispatchers, pushes.
 - `src/Shiny.UniversalHubs.BluetoothLE` (`PlatformTargetFrameworks`): `BleHostTransport` (a GATT service per service
   UUID, advertising, the L2CAP link, and L2CAP files and media for GATT-frame clients), `FrameHostSession`,
@@ -138,7 +142,10 @@ exists on its own: its hubs, generator, files and media channels are the core he
     never sends what the host didn't announce. The other way round, `HandshakeInfo.ClientCalls` / `HubHandshake.ClientCalls`
     say the client answers client calls; the host never calls a client that didn't.
   - HTTP: `UniversalHubProtocol.Version` - the WebSocket and SSE routes and the mDNS TXT keys (`sse` lists the SSE hubs).
-  - Serializers: `IHubSerializer.Name` travels in the handshake; a mismatch is refused.
+  - Serializers: names travel in the handshake (`Serializers`, best first; `Serializer` is the first, for older hosts) and
+    the host names its pick in the reply. `HubSerializers` holds the order (transport, hub, app, JSON). A connection's
+    format never changes, resumes included: read and write with `HostPeer.Serializer` / the proxy `Connection`'s, never the
+    hub's. `HubArgumentWriter` holds values and encodes at send, before anything awaits.
   - Mesh: `MeshProtocol.Version` - the link hub's contract (`IMeshLink`, methods by name), `MeshEnvelope`'s layout and
     what its signature covers (`MeshProtocol.SignedBytes`, `ProofBytes`), `MeshKind` values (never renumber) and the
     system topics (`mesh.*`). Checked at Hello / Join. App topics are names: renaming one breaks older nodes.
@@ -156,6 +163,8 @@ exists on its own: its hubs, generator, files and media channels are the core he
   keep the no-acceptor path synchronous where it was. Report only what a platform really knows (BLE `Bonded` is
   Android-only, `Encrypted` only for a secure Android L2CAP link; the rest is null). A new transport asks the acceptor
   too. `Host/BleSecurity.cs` is the one BLE platform `#if` outside the registration blocks (Android bond state).
+- **Only a `HubException`'s message reaches a client.** Everything else goes through `Relayable`: logged under an id, and the
+  client gets the id. Any new place that answers a peer with an exception uses it.
 - **Disconnect is cooperative** (iOS peripherals can't drop a central). Host-side disconnects send a `Disconnect` frame
   over BLE and a `Disconnect` message over the peer link (HTTP, Multipeer, Nearby).
 - **Ordering:** whole messages per peer under a lock; client pushes raised one at a time in order; a client is

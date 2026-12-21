@@ -30,6 +30,7 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
     readonly HubProtocolOptions options;
     readonly ILogger? logger;
     readonly Func<object>? createHub;
+    readonly HubSerializers serializers;
     CancellationTokenSource lifetime = new();
 
 
@@ -41,7 +42,8 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
         IHubSerializer serializer,
         ILogger? logger,
         string? name = null,
-        Func<object>? createHub = null
+        Func<object>? createHub = null,
+        HubSerializers? serializers = null
     )
     {
         this.registration = registration;
@@ -51,6 +53,7 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
         this.services = services;
         this.options = options;
         this.Serializer = serializer;
+        this.serializers = serializers ?? new HubSerializers([serializer]);
         this.logger = logger;
         HubDiagnostics.Track(this);
     }
@@ -259,12 +262,21 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
     }
 
 
-    public async Task Push(string eventName, byte[] payload, IEnumerable<HostPeer> recipients, CancellationToken cancellationToken)
+    public async Task Push(string eventName, HubArgumentWriter arguments, IEnumerable<HostPeer> recipients, CancellationToken cancellationToken)
     {
-        var targets = recipients.Where(x => x.Client != null).Distinct().ToList();
-        // immutable, so every recipient (and every held buffer) can share it
-        var item = new QueuedSend(FrameKind.Push, eventName, payload);
-        await Task.WhenAll(targets.Select(peer => this.Deliver(peer, item, cancellationToken))).ConfigureAwait(false);
+        // encoded here, before anything waits, so a value changed after the push doesn't change it - and once for each format
+        // the recipients use, normally one. Immutable, so every recipient (and every held buffer) can share it.
+        var sends = recipients
+            .Where(x => x.Client != null)
+            .Distinct()
+            .GroupBy(x => x.Serializer ?? this.Serializer)
+            .SelectMany(format =>
+            {
+                var item = new QueuedSend(FrameKind.Push, eventName, arguments.ToArray(format.Key));
+                return format.Select(peer => (Peer: peer, Item: item));
+            })
+            .ToList();
+        await Task.WhenAll(sends.Select(x => this.Deliver(x.Peer, x.Item, cancellationToken))).ConfigureAwait(false);
     }
 
 
@@ -272,7 +284,7 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
     /// Calls a client handler on the one client <paramref name="recipients"/> names and waits for its answer. The call goes
     /// out under the client's send lock, so it arrives after the pushes made before it.
     /// </summary>
-    public async Task<ReadOnlyMemory<byte>> CallClient(string name, byte[] payload, IEnumerable<HostPeer> recipients, CancellationToken cancellationToken)
+    public async Task<ClientAnswer> CallClient(string name, HubArgumentWriter arguments, IEnumerable<HostPeer> recipients, CancellationToken cancellationToken)
     {
         var targets = recipients.Where(x => x.Client != null).Distinct().Take(2).ToList();
         if (targets.Count != 1)
@@ -286,6 +298,13 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
         var client = peer.Client!;
         if (!client.AcceptsClientCalls)
             throw new HubException($"{client} can't answer client calls - its UniversalHubs library is older than client calls");
+
+        // it reads nothing before the reply that names its format, and that waits for OnConnectedAsync
+        if (peer.AwaitsFormat && !peer.IsAnnounced)
+            throw new InvalidOperationException($"{name} can't be called before {client} has connected - it offered several serializers and learns which one this hub picked once OnConnectedAsync is done");
+
+        var serializer = peer.Serializer ?? this.Serializer;
+        var payload = arguments.ToArray(serializer);
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, peer.Aborted, this.lifetime.Token);
         if (this.ClientCallTimeout > TimeSpan.Zero)
@@ -307,7 +326,7 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
             {
                 peer.SendLock.Release();
             }
-            return await answer.ConfigureAwait(false);
+            return new ClientAnswer(await answer.ConfigureAwait(false), serializer);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && cts.IsCancellationRequested)
         {
@@ -579,10 +598,12 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
         var hubOptions = this.registration.Options;
         string? rejection;
 
-        // a client without one is from before serializers were named - JSON was all there was
-        var serializer = info.Serializer ?? JsonHubSerializer.FormatName;
-        if (!serializer.Equals(this.Serializer.Name, StringComparison.OrdinalIgnoreCase))
-            rejection = $"Serializer mismatch - this hub uses {this.Serializer.Name}, the client {serializer}";
+        // a client without a list has one, and one without a name is from before they had any - JSON was all there was
+        var available = this.serializers.For(peer.Channel?.Transport?.GetType());
+        IReadOnlyList<string> offered = info.Serializers is { Count: > 0 } list ? list : [info.Serializer ?? JsonHubSerializer.FormatName];
+        var serializer = offered.Select(x => HubSerializers.Find(available, x)).FirstOrDefault(x => x != null);
+        if (serializer == null)
+            rejection = $"Serializer mismatch - this hub uses {String.Join(", ", available.Select(x => x.Name))}, the client {String.Join(", ", offered)}";
         else if (peer.Client == null && hubOptions.MaxClients is { } max && this.ReadyPeers.Count() >= max)
             rejection = "Host is full";
         else
@@ -594,6 +615,8 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
             // before the hub knows about it (and has had a chance to put it in groups)
             var client = new HubConnectedClient(peer.Id, info.Name, info.AppVersion, info.Properties ?? new(), 0);
             client.AcceptsClientCalls = info.ClientCalls;
+            peer.Serializer = serializer;
+            peer.AwaitsFormat = offered.Count > 1;
             if (info.HostProperties is { Count: > 0 } hostProperties)
                 client.HostProperties = new Dictionary<string, string>(hostProperties);
             configure?.Invoke(client);
@@ -820,6 +843,10 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
 
     // ---- IHubEndpoint: clients connected through another transport ----
 
+    public string? GetSerializer(string connectionId)
+        => this.connections.TryGetValue(connectionId, out var peer) ? peer.Serializer?.Name : null;
+
+
     public HubMethodKind GetMethodKind(string method) => this.dispatcher.GetMethodKind(method);
 
 
@@ -885,8 +912,9 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
                 abortRequested = true;
                 abortReason = reason;
             });
+            var serializer = peer.Serializer ?? this.Serializer;
             var result = await this.dispatcher
-                .Invoke(hub, method, new HubArgumentReader(this.Serializer, arguments), this.Serializer, cts.Token)
+                .Invoke(hub, method, new HubArgumentReader(serializer, arguments), serializer, cts.Token)
                 .ConfigureAwait(false);
 
             return new HubInvocationResult(result, abortRequested, abortReason);
@@ -968,8 +996,9 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
             await using var scope = this.services.CreateAsyncScope();
             // the transport sends StreamEnd (or the error) first, then disconnects
             var hub = this.CreateHub(scope.ServiceProvider, peer, client, stream.RequestAbort);
+            var serializer = peer.Serializer ?? this.Serializer;
             await using var items = this
-                .Items(() => this.dispatcher.Stream(hub, method, new HubArgumentReader(this.Serializer, arguments), this.Serializer, cts.Token), method, ex => error = ex, cts.Token)
+                .Items(() => this.dispatcher.Stream(hub, method, new HubArgumentReader(serializer, arguments), serializer, cts.Token), method, ex => error = ex, cts.Token)
                 .GetAsyncEnumerator(cts.Token);
             while (await items.MoveNextAsync().ConfigureAwait(false))
                 yield return items.Current;
@@ -1174,6 +1203,28 @@ internal sealed class HostPeer(string id, HubOptions options)
     /// Issued when the host holds dropped clients - the client proves who it is with it when it comes back
     /// </summary>
     public string? ResumeToken { get; set; }
+
+    /// <summary>
+    /// The format picked for this connection at its handshake - a resume keeps it
+    /// </summary>
+    public IHubSerializer? Serializer { get; set; }
+
+    /// <summary>
+    /// The client offered several formats, so it reads nothing until the reply names one
+    /// </summary>
+    public bool AwaitsFormat { get; set; }
+
+    /// <summary>
+    /// The client is in: OnConnectedAsync has run
+    /// </summary>
+    public bool IsAnnounced
+    {
+        get
+        {
+            lock (this.holdGate)
+                return this.announced;
+        }
+    }
 
     /// <summary>
     /// The link dropped and the client hasn't resumed (or been let go) yet

@@ -23,6 +23,12 @@ public sealed record HandshakeInfo(
     public bool ClientCalls { get; init; }
 
     /// <summary>
+    /// The formats the client can use on this transport, best first - the host picks the first it has and names it in the
+    /// reply (<see cref="HandshakeAck.Serializer"/>). Null when it has only <see cref="Serializer"/>, as older clients do.
+    /// </summary>
+    public List<string>? Serializers { get; init; }
+
+    /// <summary>
     /// Values the host app attached to the connection when it accepted it (eg. HttpHostTransport.AcceptAsync after the
     /// app authenticated the request) - trusted, unlike <see cref="Properties"/>, which the client sent. Never on the
     /// wire; null when the transport has none. Becomes <see cref="HubConnectedClient.HostProperties"/>.
@@ -64,6 +70,12 @@ public sealed record HandshakeAck(
     /// host that says so
     /// </summary>
     public bool Ping { get; init; }
+
+    /// <summary>
+    /// The format the host picked for this connection (<see cref="IHubEndpoint.GetSerializer"/>) - null from an older host,
+    /// which only takes the client's first
+    /// </summary>
+    public string? Serializer { get; init; }
 }
 
 

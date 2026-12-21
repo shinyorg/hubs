@@ -486,6 +486,7 @@ internal sealed class PeerHostSession(
         new HandshakeInfo(FrameCodec.ProtocolVersion, handshake.Name, handshake.AppVersion, handshake.Properties, Serializer: handshake.Serializer)
         {
             ClientCalls = handshake.ClientCalls,
+            Serializers = handshake.Serializers,
             // what the acceptor said, then what the transport itself was handed (eg. AcceptAsync's properties) over it
             HostProperties = HubAcceptResult.Merge(accepted.HostProperties, hostProperties ?? transport.HostProperties)
         },
@@ -606,7 +607,8 @@ internal sealed class PeerHostSession(
                     window > 0 ? window : null
                 )
                 {
-                    Ping = rejection == null ? true : null
+                    Ping = rejection == null ? true : null,
+                    Serializer = rejection == null ? hub?.Endpoint.GetSerializer(this.ConnectionId) : null
                 },
                 PeerJsonContext.Default.PeerHandshakeReply
             ));

@@ -89,6 +89,11 @@ public sealed record HubHandshake(
     /// The client answers <see cref="PeerMessageKind.ClientCall"/> - absent from older clients, which the host never calls
     /// </summary>
     public bool ClientCalls { get; init; }
+
+    /// <summary>
+    /// The formats the client can use, best first (<see cref="Shiny.UniversalHubs.Protocol.HandshakeInfo.Serializers"/>)
+    /// </summary>
+    public List<string>? Serializers { get; init; }
 }
 
 

@@ -30,6 +30,7 @@ Every package targets .NET 11 (`net11.0`), with platform builds where they need 
 | `Shiny.UniversalHubs.Http` | [![NuGet](https://img.shields.io/nuget/v/Shiny.UniversalHubs.Http.svg)](https://www.nuget.org/packages/Shiny.UniversalHubs.Http) | .NET, Android, iOS, Mac Catalyst | Hubs on [Shiny.Net.HttpServer](https://github.com/shinyorg/httpserver), found over mDNS, reachable through tunnels: a WebSocket per connection (`UseHttp(...)`), or Server-Sent Events + POSTs where WebSockets are blocked (`UseHttpSse(...)`). Replaces the HttpServer Switchboard. |
 | `Shiny.UniversalHubs.Multipeer` | [![NuGet](https://img.shields.io/nuget/v/Shiny.UniversalHubs.Multipeer.svg)](https://www.nuget.org/packages/Shiny.UniversalHubs.Multipeer) | iOS, Mac Catalyst, macOS | Apple devices with no shared network, over MultipeerConnectivity: `UseMultipeer(...)`. |
 | `Shiny.UniversalHubs.Nearby` | [![NuGet](https://img.shields.io/nuget/v/Shiny.UniversalHubs.Nearby.svg)](https://www.nuget.org/packages/Shiny.UniversalHubs.Nearby) | Android, iOS, macOS | Android, iPhones and Macs with no shared network, over Google's Nearby Connections: `UseNearby(...)`. |
+| `Shiny.UniversalHubs.MessagePack` | [![NuGet](https://img.shields.io/nuget/v/Shiny.UniversalHubs.MessagePack.svg)](https://www.nuget.org/packages/Shiny.UniversalHubs.MessagePack) | .NET | `MessagePackHubSerializer`: smaller messages than JSON, for one transport, one hub or the whole app. |
 | `Shiny.UniversalHubs.Mesh` | [![NuGet](https://img.shields.io/nuget/v/Shiny.UniversalHubs.Mesh.svg)](https://www.nuget.org/packages/Shiny.UniversalHubs.Mesh) | .NET | A multi-hop mesh over whichever transports you give it: `server.Mesh(...)`, `IMesh`. |
 
 Add the core and the transports you use. The transport packages also build for plain .NET, where a transport the
@@ -426,15 +427,27 @@ was accepted on the handshake (`HandshakeInfo.HostProperties`). The client side 
 
 ### Serializers
 
-Every hub uses the app's `IHubSerializer` (`JsonHubSerializer` unless you register another), or its own:
+Every hub uses the app's `IHubSerializer` (`JsonHubSerializer` unless you register another). A hub can have its own, and so
+can a transport - a compact format over Bluetooth, JSON everywhere else:
 
 ```csharp
-hub.Serializer(new MessagePackHubSerializer());        // host
-o.Serializer(new MessagePackHubSerializer());          // client
+hub.Serializer<BleHostTransport>(new MessagePackHubSerializer());     // host, one transport
+o.Serializer<BleClientTransport>(new MessagePackHubSerializer());     // client, one transport
+
+hub.Serializer(new MessagePackHubSerializer());                       // every transport of this hub
 ```
 
-The serializer's `Name` travels in the handshake, and a hub refuses a client whose serializer has another name. Values
-travel as the serializer wrote them, on every transport. Dynamic hubs are JSON.
+**The two sides agree when they connect.** The client offers what it has, best first - the transport's, its own, the app's,
+then JSON - and the host picks the first it has too. An app without the new format still connects, in JSON. A push to several
+clients is encoded once for each format they use.
+
+- `MessagePackHubSerializer` (`Shiny.UniversalHubs.MessagePack`) uses source-generated formatters only. Mark contract types
+  `[MessagePackObject]`, and declare a type that is only ever a whole argument or result:
+  `[MessagePackSerializable<List<Player>>] partial class Roots;`
+- For another format, implement `IHubSerializer`; its `Name` is what the two sides compare.
+- A client that offered several formats learns which one it got after `OnConnectedAsync`, so a client call made there throws.
+  Pushes are fine.
+- Dynamic hubs are JSON.
 
 ### Dynamic hubs
 

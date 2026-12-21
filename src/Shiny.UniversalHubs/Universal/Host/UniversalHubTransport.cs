@@ -132,5 +132,6 @@ internal sealed record HubRegistration(
     HubOptions Options,
     IReadOnlySet<Type> Transports,
     IReadOnlyDictionary<Type, object> Settings,
-    IHubSerializer? Serializer
+    IHubSerializer? Serializer,
+    IReadOnlyDictionary<Type, IHubSerializer> TransportSerializers
 );

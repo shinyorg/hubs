@@ -1,10 +1,13 @@
+using System.Buffers;
+
 namespace Shiny.UniversalHubs;
 
 /// <summary>
 /// Serializes contracts and results for the wire. Every hub uses the app's (registered before AddUniversalServer /
-/// AddUniversalHubClient - <see cref="JsonHubSerializer"/> unless you register another), or its own (the hub's and the
-/// client's <c>Serializer(...)</c>). Host and client must use the same one: its <see cref="Name"/> travels in the
-/// handshake, and a hub refuses a client whose serializer has another name.
+/// AddUniversalHubClient - <see cref="JsonHubSerializer"/> unless you register another), its own (the hub's and the
+/// client's <c>Serializer(...)</c>), or one for a transport (<c>Serializer&lt;TTransport&gt;(...)</c>). The two sides agree on
+/// one in the handshake, by <see cref="Name"/>: the client offers what it has, best first, and the host picks the first it
+/// has too. Both always have JSON.
 /// </summary>
 public interface IHubSerializer
 {
@@ -15,6 +18,11 @@ public interface IHubSerializer
 
     byte[] Serialize<T>(T value);
     T Deserialize<T>(ReadOnlySpan<byte> data);
+
+    /// <summary>
+    /// Writes straight into the message being built. Implement it when the format can: the default makes an array first.
+    /// </summary>
+    void Serialize<T>(T value, IBufferWriter<byte> output) => output.Write(this.Serialize(value));
 }
 
 

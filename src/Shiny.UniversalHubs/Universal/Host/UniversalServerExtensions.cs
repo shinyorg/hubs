@@ -342,13 +342,27 @@ public sealed class UniversalHubBuilder
 
 
     /// <summary>
-    /// The serializer this hub's calls, results and pushes use, instead of the app's IHubSerializer. Its clients must use
-    /// one with the same name - the handshake refuses any other.
+    /// The serializer this hub's calls, results and pushes use, instead of the app's IHubSerializer. A client without it
+    /// falls back to the app's, then to JSON.
     /// </summary>
     public UniversalHubBuilder Serializer(IHubSerializer serializer)
     {
         ArgumentNullException.ThrowIfNull(serializer);
         this.HubSerializer = serializer;
+        return this;
+    }
+
+
+    internal Dictionary<Type, IHubSerializer> TransportSerializers { get; } = new();
+
+    /// <summary>
+    /// The serializer this hub uses over one transport - a compact one over Bluetooth, say. A client that has it too uses
+    /// it; any other falls back to the hub's, the app's, then JSON.
+    /// </summary>
+    public UniversalHubBuilder Serializer<TTransport>(IHubSerializer serializer) where TTransport : class, IHubTransport
+    {
+        ArgumentNullException.ThrowIfNull(serializer);
+        this.TransportSerializers[typeof(TTransport)] = serializer;
         return this;
     }
 
@@ -474,8 +488,11 @@ public sealed class UniversalHubBuilder
 
     internal void Register(IServiceCollection services)
     {
+        if (this.TransportSerializers.Keys.FirstOrDefault(x => !this.Transports.Contains(x)) is { } unused)
+            throw new InvalidOperationException($"{this.Name} has a serializer for {unused.Name} but isn't served over it");
+
         this.register(services);
-        services.AddSingleton(new HubRegistration(this.HubType, this.Name, this.Options, this.Transports.ToHashSet(), new Dictionary<Type, object>(this.settings), this.HubSerializer));
+        services.AddSingleton(new HubRegistration(this.HubType, this.Name, this.Options, this.Transports.ToHashSet(), new Dictionary<Type, object>(this.settings), this.HubSerializer, this.TransportSerializers));
     }
 }
 

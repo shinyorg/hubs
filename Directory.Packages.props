@@ -31,6 +31,8 @@
     <ItemGroup>
         <!-- the core: the argument codec, and the source generator -->
         <PackageVersion Include="Shiny.Extensions.Serialization" Version="6.0.3"/>
+        <!-- Shiny.UniversalHubs.MessagePack -->
+        <PackageVersion Include="MessagePack" Version="4.1.1"/>
         <PackageVersion Include="System.Reactive" Version="7.0.0"/>
         <!-- Roslyn stays low on purpose: the generator ships in the package, and the compiler it was built against is the
              oldest one that can load it -->

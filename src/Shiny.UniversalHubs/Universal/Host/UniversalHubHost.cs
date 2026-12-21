@@ -194,7 +194,10 @@ internal sealed class UniversalHubHost : IUniversalHubHost
 
         foreach (var reg in registrations)
         {
-            var runtime = this.CreateRuntime(new HubDefinition(reg.HubType, reg.Key, reg.Options), HubDispatchers.Get(reg.HubType), reg.HubType.Name, null, reg.Serializer ?? this.serializer);
+            var runtime = this.CreateRuntime(new HubDefinition(reg.HubType, reg.Key, reg.Options), HubDispatchers.Get(reg.HubType), reg.HubType.Name, null, new HubSerializers(
+                [reg.Serializer, this.serializer, this.Json()],
+                reg.TransportSerializers
+            ));
             this.compiled.Add(new HubEntry(reg.Key, reg.HubType.Name, reg.HubType, reg.Transports, reg.Settings, runtime));
         }
     }
@@ -487,7 +490,7 @@ internal sealed class UniversalHubHost : IUniversalHubHost
                 name,
                 () => new HandlerHub(handler),
                 // dynamic hubs are JSON: their handlers see each value exactly as the caller wrote it
-                this.serializer as JsonHubSerializer ?? new JsonHubSerializer(this.services.GetService<ISerializer>())
+                new HubSerializers([this.Json()])
             );
             var entry = new HubEntry(key, name, null, transports, settings, runtime);
             this.dynamic[key] = entry;
@@ -516,17 +519,21 @@ internal sealed class UniversalHubHost : IUniversalHubHost
     internal void OnFileProgress(HubFileProgressEventArgs args) => this.FileTransferProgress?.Invoke(this, args);
 
 
-    HubRuntime CreateRuntime(HubDefinition registration, IHubDispatcher dispatcher, string name, Func<object>? createHub, IHubSerializer serializer)
+    JsonHubSerializer Json() => this.serializer as JsonHubSerializer ?? new JsonHubSerializer(this.services.GetService<ISerializer>());
+
+
+    HubRuntime CreateRuntime(HubDefinition registration, IHubDispatcher dispatcher, string name, Func<object>? createHub, HubSerializers serializers)
     {
         var runtime = new HubRuntime(
             registration,
             dispatcher,
             this.services,
             this.protocolOptions,
-            serializer,
+            serializers.For(null)[0],
             this.loggerFactory?.CreateLogger($"Shiny.UniversalHubs.{name}"),
             name,
-            createHub
+            createHub,
+            serializers
         )
         {
             HostName = this.options.LocalName,

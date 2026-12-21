@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <TargetFramework>net11.0</TargetFramework>
+        <IsAotCompatible>true</IsAotCompatible>
+        <RootNamespace>Shiny.UniversalHubs</RootNamespace>
+        <Description>A MessagePack serializer for Shiny.UniversalHubs - smaller messages than JSON, for one hub, one transport or the whole app, with source generated formatters only (Native AOT, no reflection)</Description>
+        <PackageTags>$(PackageTags) messagepack msgpack serializer</PackageTags>
+    </PropertyGroup>
+    <ItemGroup>
+        <!-- its generator comes along: the app's own [MessagePackObject] types need it -->
+        <PackageReference Include="MessagePack" />
+        <ProjectReference Include="..\Shiny.UniversalHubs\Shiny.UniversalHubs.csproj" />
+    </ItemGroup>
+</Project>

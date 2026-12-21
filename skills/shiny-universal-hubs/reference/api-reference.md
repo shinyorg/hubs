@@ -130,7 +130,8 @@ public sealed class UniversalHubBuilder
     public string Name { get; }
     public UniversalHubBuilder MaxClients(int? maxClients);                              // default 8, across transports
     public UniversalHubBuilder ValidateClient(Func<HandshakeInfo, string?> validate);
-    public UniversalHubBuilder Serializer(IHubSerializer serializer);
+    public UniversalHubBuilder Serializer(IHubSerializer serializer);                    // this hub's, instead of the app's
+    public UniversalHubBuilder Serializer<TTransport>(IHubSerializer serializer);        // over one transport
     public UniversalHubBuilder MaxConcurrentCalls(int? max, int waiting = 64);           // default 16 per client; then TooManyCalls
     public UniversalHubBuilder MaxConcurrentStreams(int? max);                           // default 16 per client
     public UniversalHubBuilder CallsInOrder();                                           // one call at a time per client
@@ -250,7 +251,8 @@ public interface IHubEndpoint
 {
     HubDefinition Registration { get; }
     Type ContractType { get; }
-    IHubSerializer Serializer { get; }
+    IHubSerializer Serializer { get; }                       // the hub's; a connection may use another
+    string? GetSerializer(string connectionId);              // the format picked: put it in HandshakeAck.Serializer
     Task<string?> Connect(string connectionId, HandshakeInfo info, IHubPeerChannel channel, CancellationToken cancellationToken);   // null = accepted
     HubMethodKind GetMethodKind(string method);
     Task<HubInvocationResult> Invoke(string connectionId, string method, ReadOnlyMemory<byte> arguments, CancellationToken cancellationToken);
@@ -338,6 +340,7 @@ public class UniversalHubClientOptions
     public UniversalHubClientOptions Priority(params Type[] transports);
     public UniversalHubClientOptions Priority<T1, T2>();  // <T1,T2,T3>, <T1,T2,T3,T4>
     public UniversalHubClientOptions Serializer(IHubSerializer serializer);
+    public UniversalHubClientOptions Serializer<TTransport>(IHubSerializer serializer);  // over one client transport
     public UniversalHubClientOptions Protocol(Action<HubProtocolOptions> configure);
     // transport packages: .UseBluetoothLE(service, characteristic, scanFor), .UseHttp(type, h => ...), .UseMultipeer(type, o => ...), .UseNearby(id, o => ...)
 }
@@ -414,10 +417,13 @@ public interface IUniversalHubClientFactory<out TContract> where TContract : cla
 ```csharp
 public interface IHubSerializer
 {
-    string Name { get; }                       // compared in the handshake
+    string Name { get; }                       // the format: what the two sides agree on in the handshake
     byte[] Serialize<T>(T value);
     T Deserialize<T>(ReadOnlySpan<byte> data);
+    void Serialize<T>(T value, IBufferWriter<byte> output);   // optional: writes without an array in between
 }
+// Shiny.UniversalHubs.MessagePack - options null = MessagePackSerializerOptions.DefaultAot, RejectTrailingData
+public sealed class MessagePackHubSerializer(MessagePackSerializerOptions? options = null) : IHubSerializer   // Name = "msgpack"
 public sealed class JsonHubSerializer(ISerializer? serializer = null) : IHubSerializer   // Name = "json"
 ```
 

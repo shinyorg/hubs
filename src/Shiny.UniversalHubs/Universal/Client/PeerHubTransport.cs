@@ -99,7 +99,8 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
                 PeerMessageKind.Handshake, id, this.characteristicUuid,
                 new HubHandshake(PeerProtocol.Version, info.Name, info.AppVersion, info.Properties, info.Resumable && this.reopen != null, info.Serializer)
                 {
-                    ClientCalls = info.ClientCalls
+                    ClientCalls = info.ClientCalls,
+                    Serializers = info.Serializers
                 },
                 PeerJsonContext.Default.HubHandshake
             ),
@@ -116,7 +117,7 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
         if (!reply.Accepted)
             this.Shutdown();
 
-        return new HandshakeAck(reply.Accepted, reply.Reason, reply.HostName, 0, false);
+        return new HandshakeAck(reply.Accepted, reply.Reason, reply.HostName, 0, false) { Serializer = reply.Serializer };
     }
 
 

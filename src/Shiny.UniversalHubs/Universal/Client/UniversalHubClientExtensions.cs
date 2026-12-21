@@ -44,8 +44,7 @@ public static class UniversalHubClientExtensions
         services.AddSingleton<IHubProxy<TContract>>(sp =>
         {
             var shared = sp.GetRequiredService<HubClientServices>();
-            var proxyServices = options.HubSerializer is { } own ? new HubClientServices(shared.Options, own, shared.LoggerFactory) : shared;
-            return (IHubProxy<TContract>)HubProxyFactories.Create<TContract>(proxyServices, hubName);
+            return (IHubProxy<TContract>)HubProxyFactories.Create<TContract>(shared.With(options.HubSerializer), hubName);
         });
         services.AddSingleton(sp => (TContract)sp.GetRequiredService<IHubProxy<TContract>>());
         services.AddSingleton<IUniversalHubClient<TContract>>(sp => new UniversalHubClient<TContract>(

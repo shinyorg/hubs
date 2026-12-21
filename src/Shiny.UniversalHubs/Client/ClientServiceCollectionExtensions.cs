@@ -15,7 +15,7 @@ internal static class ClientServiceCollectionExtensions
         services.AddHubCore();
         services.TryAddSingleton(sp => new HubClientServices(
             sp.GetRequiredService<HubProtocolOptions>(),
-            sp.GetRequiredService<IHubSerializer>(),
+            [sp.GetRequiredService<IHubSerializer>(), new JsonHubSerializer(sp.GetService<ISerializer>())],
             sp.GetService<ILoggerFactory>()
         ));
         return services;

@@ -62,7 +62,7 @@ public readonly struct HubPush<TContract> where TContract : class
 
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     public Task Send(string eventName, HubArgumentWriter arguments, CancellationToken cancellationToken = default)
-        => this.target.Send(eventName, arguments.ToArray(), cancellationToken);
+        => this.target.Send(eventName, arguments, cancellationToken);
 
     /// <summary>
     /// Calls a client handler and returns its answer - used by the generated client call extensions
@@ -70,29 +70,35 @@ public readonly struct HubPush<TContract> where TContract : class
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     public async Task<T> Call<T>(string name, HubArgumentWriter arguments, CancellationToken cancellationToken = default)
     {
-        var answer = await this.target.Call(name, arguments.ToArray(), cancellationToken).ConfigureAwait(false);
-        return this.serializer.Deserialize<T>(answer.Span);
+        var answer = await this.target.Call(name, arguments, cancellationToken).ConfigureAwait(false);
+        return answer.Serializer.Deserialize<T>(answer.Data.Span);
     }
 
-    internal Task<ReadOnlyMemory<byte>> CallSerialized(string name, HubArgumentWriter arguments, CancellationToken cancellationToken)
-        => this.target.Call(name, arguments.ToArray(), cancellationToken);
+    internal async Task<ReadOnlyMemory<byte>> CallSerialized(string name, HubArgumentWriter arguments, CancellationToken cancellationToken)
+        => (await this.target.Call(name, arguments, cancellationToken).ConfigureAwait(false)).Data;
 
     /// <summary>
     /// Calls a client handler that returns Task and waits for it to finish - used by the generated client call extensions
     /// </summary>
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     public Task Call(string name, HubArgumentWriter arguments, CancellationToken cancellationToken = default)
-        => this.target.Call(name, arguments.ToArray(), cancellationToken);
+        => this.target.Call(name, arguments, cancellationToken);
 }
+
+
+/// <summary>
+/// A client's answer, in the format its connection uses
+/// </summary>
+internal readonly record struct ClientAnswer(ReadOnlyMemory<byte> Data, IHubSerializer Serializer);
 
 
 internal sealed class PushTarget(HubRuntime runtime, Func<IEnumerable<HostPeer>> recipients)
 {
-    public Task Send(string eventName, byte[] payload, CancellationToken cancellationToken)
-        => runtime.Push(eventName, payload, recipients(), cancellationToken);
+    public Task Send(string eventName, HubArgumentWriter arguments, CancellationToken cancellationToken)
+        => runtime.Push(eventName, arguments, recipients(), cancellationToken);
 
-    public Task<ReadOnlyMemory<byte>> Call(string name, byte[] payload, CancellationToken cancellationToken)
-        => runtime.CallClient(name, payload, recipients(), cancellationToken);
+    public Task<ClientAnswer> Call(string name, HubArgumentWriter arguments, CancellationToken cancellationToken)
+        => runtime.CallClient(name, arguments, recipients(), cancellationToken);
 }
 
 

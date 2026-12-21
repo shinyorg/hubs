@@ -33,6 +33,11 @@ public sealed record HubHandshakeOptions(
     /// missed in between are replayed; calls in flight when the link dropped fail.
     /// </summary>
     public bool AutomaticReconnect { get; init; } = true;
+
+    /// <summary>
+    /// The serializers to offer the host, best first - null for the client's own
+    /// </summary>
+    internal IReadOnlyList<IHubSerializer>? Serializers { get; init; }
 }
 
 
@@ -169,6 +174,21 @@ public sealed class HubClientServices(
     ILoggerFactory? loggerFactory = null
 )
 {
+    internal HubClientServices(HubProtocolOptions options, IEnumerable<IHubSerializer?> serializers, ILoggerFactory? loggerFactory)
+        : this(options, serializers.First(x => x != null)!, loggerFactory)
+        => this.Serializers = new HubSerializers(serializers).For(null);
+
+    /// <summary>
+    /// What this client offers a host, best first
+    /// </summary>
+    internal IReadOnlyList<IHubSerializer> Serializers { get; } = [serializer];
+
+    /// <summary>
+    /// The same services for a client with a serializer of its own, ahead of the app's
+    /// </summary>
+    internal HubClientServices With(IHubSerializer? own)
+        => own == null ? this : new HubClientServices(this.Options, [own, .. this.Serializers], this.LoggerFactory);
+
     public HubProtocolOptions Options { get; } = options;
     public IHubSerializer Serializer { get; } = serializer;
     public ILoggerFactory? LoggerFactory { get; } = loggerFactory;

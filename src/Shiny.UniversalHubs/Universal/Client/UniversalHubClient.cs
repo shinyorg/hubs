@@ -306,7 +306,8 @@ internal sealed class UniversalHubClient<TContract> : IUniversalHubClient<TContr
         if (this.inner.Status != HubClientStatus.Disconnected)
             throw new InvalidOperationException($"Client is already {this.inner.Status}");
 
-        var context = new HubClientContext(this.client, options.ToHandshake() with { AutomaticReconnect = this.options.AutomaticReconnect });
+        var handshake = options.ToHandshake() with { AutomaticReconnect = this.options.AutomaticReconnect };
+        var serializers = this.options.ResolveSerializers(this.client.Services.Serializers);
         var order = options
             .Order(this.Transports)
             .Where(x => x.IsSupported && this.IsEnabled(x.GetType()) && host.Endpoints.ContainsKey(x.GetType()))
@@ -320,6 +321,7 @@ internal sealed class UniversalHubClient<TContract> : IUniversalHubClient<TContr
             var previous = Interlocked.Exchange(ref this.connectedThrough, transport);
             try
             {
+                var context = new HubClientContext(this.client, handshake with { Serializers = serializers.For(transport.GetType()) });
                 await transport.Connect(context, host, cancellationToken).ConfigureAwait(false);
                 this.logger?.LogInformation("Connected to {Host} over {Transport}", host.Name, transport.DisplayName);
                 return;

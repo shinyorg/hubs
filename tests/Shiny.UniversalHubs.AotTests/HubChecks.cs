@@ -1,0 +1,201 @@
+using System.Diagnostics.Metrics;
+using System.Net;
+using System.Text.Json.Serialization;
+using MessagePack;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Shiny.UniversalHubs.AotTests;
+
+[MessagePackObject]
+public record Note([property: Key(0)] string Text, [property: Key(1)] int Number);
+
+[MessagePackSerializable<List<Note>>]
+partial class NoteRoots;
+
+[JsonSerializable(typeof(Note))]
+[JsonSerializable(typeof(List<Note>))]
+[JsonSerializable(typeof(string))]
+partial class NoteJson : JsonSerializerContext;
+
+
+[UniversalHubContract]
+public interface INoteHub
+{
+    Task<List<Note>> Save(Note note);
+    Task<string> Fail(bool forTheClient);
+    Task Hold();
+    event Action<Note> Saved;
+}
+
+
+public sealed class NoteStore
+{
+    readonly List<Note> notes = new();
+    public SemaphoreSlim Gate { get; } = new(0);
+
+    public List<Note> Add(Note note)
+    {
+        lock (this.notes)
+        {
+            this.notes.Add(note);
+            return this.notes.ToList();
+        }
+    }
+}
+
+
+public class NoteHub(NoteStore store) : UniversalHub<INoteHub>
+{
+    public async Task<List<Note>> Save(Note note)
+    {
+        await this.Clients.All.Saved(note);
+        return store.Add(note);
+    }
+
+    public Task<string> Fail(bool forTheClient) => throw (forTheClient ? new HubException("Not yours") : new IOException("/private/path"));
+    public Task Hold() => store.Gate.WaitAsync();
+}
+
+
+sealed class LetEveryoneIn : IHubAcceptor
+{
+    public ValueTask<HubAcceptResult> AcceptAsync(HubAcceptContext context, CancellationToken cancellationToken) => new(HubAcceptResult.Accepted);
+}
+
+
+/// <summary>
+/// What a hub does around its calls, on a real loopback socket: formats, limits, hidden errors, metrics
+/// </summary>
+static class HubChecks
+{
+    public static async Task<int> Run()
+    {
+        Json.AddContext(NoteJson.Default);
+        var calls = 0;
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, x) =>
+        {
+            if (instrument.Meter.Name == HubDiagnostics.Name)
+                x.EnableMeasurementEvents(instrument);
+        };
+        listener.SetMeasurementEventCallback<double>((instrument, _, _, _) =>
+        {
+            if (instrument.Name == "shiny.hubs.call.duration")
+                Interlocked.Increment(ref calls);
+        });
+        listener.Start();
+
+        await using var host = new ServiceCollection()
+            .AddLogging()
+            .AddSingleton<NoteStore>()
+            .AddUniversalServer(server => server
+                .Accept(_ => new LetEveryoneIn())
+                .Http(o => o.Advertise = false)
+                .HttpServer(http =>
+                {
+                    http.Options.Address = IPAddress.Loopback;
+                    http.Options.Port = 0;
+                })
+                .AddHub<NoteHub>("notes", h => h
+                    .MaxConcurrentCalls(1, waiting: 1)
+                    .UseHttp()
+                    .Serializer<HttpHostTransport>(new MessagePackHubSerializer())))
+            .BuildServiceProvider();
+        await host.GetRequiredService<IUniversalHubHost>().Start();
+        var address = HttpHubHost.FromUrl(new Uri(host.GetRequiredService<HttpHostTransport>().ListenUrls[0]));
+
+        await using var packed = Client(o => o.Serializer<HttpClientTransport>(new MessagePackHubSerializer()));
+        await using var json = Client(_ => { });
+        var (first, second) = (packed.GetRequiredService<IUniversalHubClient<INoteHub>>(), json.GetRequiredService<IUniversalHubClient<INoteHub>>());
+        var heard = 0;
+        var failed = 0;
+
+        failed += await Check("Hub formats", async () =>
+        {
+            first.Hub.Saved += x => Interlocked.Add(ref heard, x.Number);
+            second.Hub.Saved += x => Interlocked.Add(ref heard, x.Number);
+            await first.Connect(address, new HubConnectOptions("Packed"));
+            await second.Connect(address, new HubConnectOptions("Json"));
+
+            var endpoint = host.GetRequiredService<IHubContext<NoteHub>>();
+            var formats = endpoint.ConnectedClients.OrderBy(x => x.Name).Select(x => endpoint.TransportEndpoint.GetSerializer(x.Id));
+            Require(String.Join(",", formats) == "json,msgpack", $"formats were {String.Join(",", formats)}");
+
+            await first.Hub.Save(new Note("a", 1));
+            var notes = await second.Hub.Save(new Note("b", 10));
+            Require(notes.SequenceEqual([new Note("a", 1), new Note("b", 10)]), "the notes came back wrong");
+            await Until(() => Volatile.Read(ref heard) == 22);
+        });
+        failed += await Check("Hub errors", async () =>
+        {
+            Require((await Error(() => first.Hub.Fail(true))).Message == "Not yours", "a HubException's message was lost");
+            var hidden = await Error(() => first.Hub.Fail(false));
+            Require(hidden.RemoteErrorType == HubRemoteException.CallFailed && !hidden.Message.Contains("private"), $"told the client: {hidden.Message}");
+        });
+        failed += await Check("Hub call limit", async () =>
+        {
+            Task[] held = [first.Hub.Hold(), first.Hub.Hold()];
+            var refused = await Error(() => first.Hub.Hold());
+            host.GetRequiredService<NoteStore>().Gate.Release(2);
+            await Task.WhenAll(held);
+            Require(refused.RemoteErrorType == HubRemoteException.TooManyCalls, $"refused with {refused.RemoteErrorType}");
+        });
+        failed += await Check("Hub metrics", () => Until(() => Volatile.Read(ref calls) >= 6));
+
+        await host.GetRequiredService<IUniversalHubHost>().Stop();
+        return failed;
+    }
+
+
+    static ServiceProvider Client(Action<UniversalHubClientOptions> configure) => new ServiceCollection()
+        .AddLogging()
+        .AddUniversalHubClient<INoteHub>("notes", o =>
+        {
+            o.UseHttp();
+            configure(o);
+        })
+        .BuildServiceProvider();
+
+
+    static async Task<HubRemoteException> Error(Func<Task> call)
+    {
+        try
+        {
+            await call().WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        catch (HubRemoteException ex)
+        {
+            return ex;
+        }
+        throw new InvalidOperationException("the call didn't fail");
+    }
+
+
+    static void Require(bool condition, string message)
+    {
+        if (!condition)
+            throw new InvalidOperationException(message);
+    }
+
+
+    static async Task Until(Func<bool> condition)
+    {
+        for (var i = 0; i < 500 && !condition(); i++)
+            await Task.Delay(20);
+        Require(condition(), "condition not met in time");
+    }
+
+
+    static async Task<int> Check(string name, Func<Task> check)
+    {
+        try
+        {
+            await check();
+            return Report.Check(name, true);
+        }
+        catch (Exception ex)
+        {
+            return Report.Check(name, false, ex.Message, ex.StackTrace);
+        }
+    }
+}

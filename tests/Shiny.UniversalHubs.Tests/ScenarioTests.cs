@@ -64,6 +64,25 @@ public class ScenarioTests
     }
 
 
+    // both sides prefer a format of their own, so a value read or written in the wrong one fails the scenario
+    [Theory]
+    [MemberData(nameof(Transports))]
+    public async Task AllInOrderInAnotherFormat(string transport)
+    {
+        var (host, client) = (new ScrambledSerializer(), new ScrambledSerializer());
+        await using var fixture = await ScenarioTransportFixture.Create(transport, host, client);
+        var scenarios = ScenarioTransportFixture.HandedTheHost(transport)
+            ? ScenarioCatalog.All.Where(x => x.Area != "Discovery")
+            : ScenarioCatalog.All;
+
+        var results = await ScenarioRunner.Run(fixture.CreateContext, scenarios, cancellationToken: TestContext.Current.CancellationToken);
+
+        var failed = results.Where(x => x.Outcome != ScenarioOutcome.Passed).Select(x => $"{x.Name}: {x.Message}").ToList();
+        Assert.True(failed.Count == 0, $"{transport}:\n{String.Join('\n', failed)}");
+        Assert.True(host.Used > 0 && client.Used > 0);
+    }
+
+
     public static TheoryData<string> Transports() => new(ScenarioTransportFixture.Transports);
 
 
@@ -115,11 +134,11 @@ sealed class ScenarioTransportFixture : IAsyncDisposable
     FakeBlePeripheral? bleDevice;
 
 
-    public static async Task<ScenarioTransportFixture> Create(string transport)
+    public static async Task<ScenarioTransportFixture> Create(string transport, IHubSerializer? hostSerializer = null, IHubSerializer? clientSerializer = null)
     {
         ScenarioConstants.RegisterJson();
         var fixture = new ScenarioTransportFixture();
-        await fixture.Start(transport);
+        await fixture.Start(transport, hostSerializer, clientSerializer);
         return fixture;
     }
 
@@ -184,7 +203,7 @@ sealed class ScenarioTransportFixture : IAsyncDisposable
     );
 
 
-    async Task Start(string transport)
+    async Task Start(string transport, IHubSerializer? hostSerializer, IHubSerializer? clientSerializer)
     {
         var multipeer = new FakeMultipeerNetwork();
         var nearby = new FakeNearbyNetwork();
@@ -199,6 +218,8 @@ sealed class ScenarioTransportFixture : IAsyncDisposable
         else
             builder.Services.AddSingleton(NoBluetoothHosting.Create());
         builder.Services.AddScenarioHost();
+        if (hostSerializer != null)
+            builder.Services.AddSingleton(hostSerializer);
 
         switch (transport)
         {
@@ -256,6 +277,8 @@ sealed class ScenarioTransportFixture : IAsyncDisposable
         await this.app.Services.GetRequiredService<IUniversalHubHost>().Start();
 
         var client = new ServiceCollection().AddLogging();
+        if (clientSerializer != null)
+            client.AddSingleton(clientSerializer);
         switch (transport)
         {
             case Http:

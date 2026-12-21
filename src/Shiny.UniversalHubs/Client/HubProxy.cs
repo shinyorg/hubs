@@ -103,10 +103,13 @@ public abstract class HubProxy : IHubConnection, IDisposable
             var conn = this.Begin();
             try
             {
+                conn.Offered = options?.Serializers ?? this.services.Serializers;
+                if (conn.Offered.Count == 1)
+                    conn.UseFormat(conn.Offered[0]);
                 conn.External = createTransport(new ExternalEvents(this, conn));
 
                 // the transport says whether it can resume - it knows whether it can reopen its link
-                var ack = await conn.External.Handshake(this.CreateHandshake(options, options?.AutomaticReconnect ?? true), cancellationToken).ConfigureAwait(false);
+                var ack = await conn.External.Handshake(CreateHandshake(conn.Offered, options, options?.AutomaticReconnect ?? true), cancellationToken).ConfigureAwait(false);
                 this.Accept(conn, ack, options);
             }
             catch (Exception ex)
@@ -321,33 +324,41 @@ public abstract class HubProxy : IHubConnection, IDisposable
     // ---- used by generated proxies ----
 
     [EditorBrowsable(EditorBrowsableState.Never)]
-    protected HubArgumentWriter CreateArguments() => new(this.services.Serializer);
+    protected HubArgumentWriter CreateArguments() => new(this.Serializer);
+
+    // what the current connection agreed on
+    IHubSerializer Serializer => this.connection?.Serializer ?? this.services.Serializer;
 
 
     [EditorBrowsable(EditorBrowsableState.Never)]
     protected async Task<T> InvokeCore<T>(string method, HubArgumentWriter arguments, CancellationToken cancellationToken)
     {
-        this.AssertConnected();
-        var result = await this.InvokeRaw(method, arguments.ToArray(), cancellationToken).ConfigureAwait(false);
-        return this.services.Serializer.Deserialize<T>(result.Span);
+        var conn = this.AssertCallable();
+        var result = await this.ExternalInvoke(conn, method, arguments, cancellationToken).ConfigureAwait(false);
+        return conn.Serializer!.Deserialize<T>(result.Span);
     }
 
 
     [EditorBrowsable(EditorBrowsableState.Never)]
     protected async Task InvokeVoidCore(string method, HubArgumentWriter arguments, CancellationToken cancellationToken)
-    {
-        this.AssertConnected();
-        await this.InvokeRaw(method, arguments.ToArray(), cancellationToken).ConfigureAwait(false);
-    }
+        => await this.ExternalInvoke(this.AssertCallable(), method, arguments, cancellationToken).ConfigureAwait(false);
 
 
     [EditorBrowsable(EditorBrowsableState.Never)]
-    protected async IAsyncEnumerable<T> StreamCore<T>(string method, HubArgumentWriter arguments, [EnumeratorCancellation] CancellationToken cancellationToken)
+    protected IAsyncEnumerable<T> StreamCore<T>(string method, HubArgumentWriter arguments, CancellationToken cancellationToken)
     {
-        this.AssertConnected();
-        var items = this.ExternalStream(this.Transport, method, arguments.ToArray(), cancellationToken);
+        // encoded now: the stream starts when it is enumerated, and the values may have changed by then
+        arguments.ToArray(this.Serializer);
+        return this.StreamItems<T>(method, arguments, cancellationToken);
+    }
+
+
+    async IAsyncEnumerable<T> StreamItems<T>(string method, HubArgumentWriter arguments, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var conn = this.AssertCallable();
+        var items = this.ExternalStream(conn, method, arguments, cancellationToken);
         await foreach (var item in items.ConfigureAwait(false))
-            yield return this.services.Serializer.Deserialize<T>(item.Span);
+            yield return conn.Serializer!.Deserialize<T>(item.Span);
     }
 
 
@@ -357,10 +368,7 @@ public abstract class HubProxy : IHubConnection, IDisposable
     /// </summary>
     [EditorBrowsable(EditorBrowsableState.Never)]
     protected Task<ReadOnlyMemory<byte>> InvokeSerializedCore(string method, HubArgumentWriter arguments, CancellationToken cancellationToken)
-    {
-        this.AssertConnected();
-        return this.InvokeRaw(method, arguments.ToArray(), cancellationToken);
-    }
+        => this.ExternalInvoke(this.AssertCallable(), method, arguments, cancellationToken);
 
 
     /// <summary>
@@ -368,28 +376,30 @@ public abstract class HubProxy : IHubConnection, IDisposable
     /// </summary>
     [EditorBrowsable(EditorBrowsableState.Never)]
     protected IAsyncEnumerable<ReadOnlyMemory<byte>> StreamSerializedCore(string method, HubArgumentWriter arguments, CancellationToken cancellationToken)
-    {
-        this.AssertConnected();
-        return this.ExternalStream(this.Transport, method, arguments.ToArray(), cancellationToken);
-    }
-
-
-    Task<ReadOnlyMemory<byte>> InvokeRaw(string method, byte[] arguments, CancellationToken cancellationToken)
-        => this.ExternalInvoke(this.Transport, method, arguments, cancellationToken);
+        => this.ExternalStream(this.AssertCallable(), method, arguments, cancellationToken);
 
 
     IHubConnectionTransport Transport => this.connection?.External ?? throw new HubDisconnectedException("Not connected to a host");
 
 
-    async Task<ReadOnlyMemory<byte>> ExternalInvoke(IHubConnectionTransport external, string method, byte[] arguments, CancellationToken cancellationToken)
+    /// <summary>
+    /// The connection a call goes out on. The call keeps it: its arguments and its result are in this connection's format.
+    /// </summary>
+    Connection AssertCallable()
     {
-        this.AssertPayload(arguments);
-        var conn = this.connection ?? throw new HubDisconnectedException("Not connected to a host");
+        this.AssertConnected();
+        return this.connection is { External: not null, Serializer: not null } conn ? conn : throw new HubDisconnectedException("Not connected to a host");
+    }
+
+
+    async Task<ReadOnlyMemory<byte>> ExternalInvoke(Connection conn, string method, HubArgumentWriter writer, CancellationToken cancellationToken)
+    {
+        var arguments = this.Encode(conn, writer);
         using var timeout = new CancellationTokenSource(this.services.Options.RequestTimeout);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, conn.Lifetime.Token, timeout.Token);
         try
         {
-            return await external.Invoke(method, arguments, cts.Token).ConfigureAwait(false);
+            return await conn.External!.Invoke(method, arguments, cts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -421,12 +431,11 @@ public abstract class HubProxy : IHubConnection, IDisposable
     }
 
 
-    async IAsyncEnumerable<ReadOnlyMemory<byte>> ExternalStream(IHubConnectionTransport external, string method, byte[] arguments, [EnumeratorCancellation] CancellationToken cancellationToken)
+    async IAsyncEnumerable<ReadOnlyMemory<byte>> ExternalStream(Connection conn, string method, HubArgumentWriter writer, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        this.AssertPayload(arguments);
-        var conn = this.connection ?? throw new HubDisconnectedException("Not connected to a host");
+        var arguments = this.Encode(conn, writer);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, conn.Lifetime.Token);
-        await using var e = external.Stream(method, arguments, cts.Token).GetAsyncEnumerator(cts.Token);
+        await using var e = conn.External!.Stream(method, arguments, cts.Token).GetAsyncEnumerator(cts.Token);
 
         while (true)
         {
@@ -447,10 +456,13 @@ public abstract class HubProxy : IHubConnection, IDisposable
     }
 
 
-    void AssertPayload(byte[] arguments)
+    byte[] Encode(Connection conn, HubArgumentWriter writer)
     {
+        var arguments = writer.ToArray(conn.Serializer!);
         if (arguments.Length > this.services.Options.MaxPayloadSize)
             throw new HubException($"Payload is {arguments.Length} bytes which exceeds MaxPayloadSize ({this.services.Options.MaxPayloadSize}) - send large content as a file");
+
+        return arguments;
     }
 
 
@@ -471,7 +483,7 @@ public abstract class HubProxy : IHubConnection, IDisposable
 
 
     [EditorBrowsable(EditorBrowsableState.Never)]
-    protected byte[] SerializeClientResult<T>(T value) => this.services.Serializer.Serialize(value);
+    protected byte[] SerializeClientResult<T>(T value) => this.Serializer.Serialize(value);
 
 
     [EditorBrowsable(EditorBrowsableState.Never)]
@@ -508,16 +520,18 @@ public abstract class HubProxy : IHubConnection, IDisposable
     }
 
 
-    HandshakeInfo CreateHandshake(HubHandshakeOptions? options, bool resumable) => new(
+    static HandshakeInfo CreateHandshake(IReadOnlyList<IHubSerializer> offered, HubHandshakeOptions? options, bool resumable) => new(
         FrameCodec.ProtocolVersion,
         options?.Name,
         options?.AppVersion,
         options?.Properties,
         resumable,
-        this.services.Serializer.Name
+        offered[0].Name
     )
     {
-        ClientCalls = true
+        ClientCalls = true,
+        // one says it all, and a Bluetooth handshake is better short
+        Serializers = offered.Count > 1 ? offered.Select(x => x.Name).ToList() : null
     };
 
 
@@ -525,6 +539,11 @@ public abstract class HubProxy : IHubConnection, IDisposable
     {
         if (!ack.Accepted)
             throw new HubException($"Host refused the connection: {ack.Reason}");
+
+        // an older host names none: it only takes a client whose first is its own
+        var serializer = ack.Serializer is { } picked ? HubSerializers.Find(conn.Offered, picked) : conn.Offered[0];
+        if (serializer == null)
+            throw new HubException($"Host refused the connection: it picked the serializer {ack.Serializer}, which this client doesn't have");
 
         lock (this.stateGate)
         {
@@ -536,6 +555,7 @@ public abstract class HubProxy : IHubConnection, IDisposable
             conn.Ack = ack;
             conn.HostName = ack.HostName;
             conn.ClientName = options?.Name;
+            conn.UseFormat(serializer);
             // raised under the gate, so a teardown that follows is seen after Connected, never before it
             this.SetStatus(HubClientStatus.Connected, null);
             this.Connected?.Invoke(this, EventArgs.Empty);
@@ -563,6 +583,11 @@ public abstract class HubProxy : IHubConnection, IDisposable
             this.logger?.LogDebug(ex, "Previous push pump failed");
         }
 
+        // a push made while the host was still letting this client in can beat the reply that names its format
+        await conn.FormatKnown.Task.ConfigureAwait(false);
+        if (conn.Serializer is not { } serializer)
+            return;
+
         await foreach (var item in conn.Pushes.Reader.ReadAllAsync().ConfigureAwait(false))
         {
             var message = item.Message;
@@ -581,7 +606,7 @@ public abstract class HubProxy : IHubConnection, IDisposable
                 }
                 else
                 {
-                    this.OnPush(message.Name ?? "", new HubArgumentReader(this.services.Serializer, message.Payload));
+                    this.OnPush(message.Name ?? "", new HubArgumentReader(serializer, message.Payload));
                 }
             }
             catch (Exception ex)
@@ -615,6 +640,7 @@ public abstract class HubProxy : IHubConnection, IDisposable
         {
             // pushes already received are still raised (in order); nothing more is queued
             conn.Pushes.Writer.TryComplete();
+            conn.FormatKnown.TrySetResult();
             conn.Lifetime.Cancel();
             await this.CloseMedia(conn).ConfigureAwait(false);
 
@@ -692,7 +718,7 @@ public abstract class HubProxy : IHubConnection, IDisposable
 
             // in line with the pushes: the host sent the call after them, so the handler sees what they did. It runs off the
             // pump - a handler may take as long as the host lets it, and later pushes still go out
-            Action start = () => started.TrySetResult(Task.Run(() => client.OnClientCall(name, new HubArgumentReader(client.services.Serializer, arguments), cts.Token), cts.Token));
+            Action start = () => started.TrySetResult(Task.Run(() => client.OnClientCall(name, new HubArgumentReader(conn.Serializer ?? conn.Offered[0], arguments), cts.Token), cts.Token));
             if (!conn.Pushes.Writer.TryWrite(new PumpItem(new HubMessage(FrameKind.ClientCall, 0, name, arguments), start)))
                 throw new HubDisconnectedException("The connection to the host was closed", conn.CloseReason);
 
@@ -750,6 +776,27 @@ public abstract class HubProxy : IHubConnection, IDisposable
 
     sealed class Connection
     {
+        /// <summary>
+        /// The serializers this connection offers its host, best first
+        /// </summary>
+        public IReadOnlyList<IHubSerializer> Offered { get; set; } = [];
+
+        /// <summary>
+        /// The one in use: the host's pick, or the only one offered - null until it is known
+        /// </summary>
+        public IHubSerializer? Serializer { get; private set; }
+
+        /// <summary>
+        /// Completes when the format is known, or the connection ended without one
+        /// </summary>
+        public TaskCompletionSource FormatKnown { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void UseFormat(IHubSerializer serializer)
+        {
+            this.Serializer = serializer;
+            this.FormatKnown.TrySetResult();
+        }
+
         public HandshakeAck? Ack { get; set; }
         public string? HostName { get; set; }
         public string? ClientName { get; set; }

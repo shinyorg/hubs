@@ -155,6 +155,8 @@ triggers:
   - ble advertisement overflow
   - IHubSerializer
   - JsonHubSerializer
+  - MessagePackHubSerializer
+  - Shiny.UniversalHubs.MessagePack
   - serializer mismatch
   - HubException
   - HubRemoteException
@@ -517,8 +519,17 @@ mesh.Neighbors / mesh.Nodes / NeighborsChanged / MediaChannelOpened
 ## Serializers
 
 `IHubSerializer` (`Name`, `Serialize<T>`, `Deserialize<T>`); default `JsonHubSerializer` ("json", Shiny's AOT JSON - add
-your `JsonSerializerContext` with `Json.AddContext(...)`). Per hub: `hub.Serializer(x)`; per client: `o.Serializer(x)`.
-Names must match or the handshake refuses. Dynamic hubs are JSON.
+your `JsonSerializerContext` with `Json.AddContext(...)`). Per transport: `hub.Serializer<BleHostTransport>(x)` +
+`o.Serializer<BleClientTransport>(x)`; per hub: `hub.Serializer(x)` + `o.Serializer(x)`; or the app's, from DI.
+
+- Negotiated by `Name` at connect: client offers transport's, own, app's, JSON; the host picks the first it has. JSON is
+  always there, so nothing is refused between v4 apps. With `UseHttp(serverSentEvents: true)` set it for `HttpHostTransport`
+  and `HttpSseHostTransport`. A serializer for a transport that isn't set up throws at registration.
+- MessagePack: package `Shiny.UniversalHubs.MessagePack`, `new MessagePackHubSerializer()`. Contract types need
+  `[MessagePackObject]` + `[Key(n)]` (`[property: Key(0)]` on records); root-only types (`List<Player>`, `Player[]`) need
+  `[MessagePackSerializable<List<Player>>] partial class Roots;`. Keep the JSON context too: it is the fallback.
+- Client calls (`await Clients.Caller.X()`) inside `OnConnectedAsync` throw for a client that offered several formats.
+- Dynamic hubs are JSON.
 
 ## Resume, disconnects, files, media
 

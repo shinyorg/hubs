@@ -112,7 +112,17 @@ public interface IHubEndpoint
 {
     HubDefinition Registration { get; }
     Type ContractType { get; }
+
+    /// <summary>
+    /// The hub's own serializer (or the app's) - a connection may use another: <see cref="GetSerializer"/>
+    /// </summary>
     IHubSerializer Serializer { get; }
+
+    /// <summary>
+    /// The name of the format picked for a connected client. A transport puts it in the handshake reply
+    /// (<see cref="HandshakeAck.Serializer"/>), so the client knows what to read and write.
+    /// </summary>
+    string? GetSerializer(string connectionId) => null;
 
     /// <summary>
     /// Admits a client: applies MaxClients and ValidateClient, registers it and runs OnConnectedAsync.
