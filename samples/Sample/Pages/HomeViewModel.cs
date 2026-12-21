@@ -83,6 +83,14 @@ public partial class HomeViewModel(
     }
 
 
+    [RelayCommand]
+    async Task Club()
+    {
+        if (this.SaveName())
+            await shell.Navigator.NavigateToClub();
+    }
+
+
     bool SaveName()
     {
         var name = this.PlayerName?.Trim();

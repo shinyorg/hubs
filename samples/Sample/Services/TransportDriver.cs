@@ -19,7 +19,7 @@ public sealed record SampleTransport(string Key, string Label, string Icon, Type
 /// IUniversalHubHost.Start&lt;T&gt; / Stop&lt;T&gt; and IUniversalHubClient.SetEnabled.
 /// </summary>
 [Singleton]
-public class TransportDriver(IUniversalHubHost host, IUniversalHubClient<IGameHub> game, IUniversalHubClient<IChatHub> chat)
+public class TransportDriver(IUniversalHubHost host, IUniversalHubClient<IGameHub> game, IUniversalHubClient<IChatHub> chat, IUniversalHubClient<IClubHub> club)
 {
     /// <summary>
     /// Every transport the sample knows - Multipeer is Apple only, Nearby is Android only (see MauiProgram.NearbyServiceId)
@@ -149,6 +149,8 @@ public class TransportDriver(IUniversalHubHost host, IUniversalHubClient<IGameHu
                 await host.StartHub<ChatHub>([transport.HostType]);
             if (host.GetRunningTransports<GameHub>().Count > 0)
                 await host.StartHub<GameHub>([transport.HostType]);
+            if (host.GetRunningTransports<ClubHub>().Count > 0)
+                await host.StartHub<ClubHub>([transport.HostType]);
         }
         else
         {
@@ -161,6 +163,7 @@ public class TransportDriver(IUniversalHubHost host, IUniversalHubClient<IGameHu
     {
         await game.SetEnabled(transport.ClientType, on);
         await chat.SetEnabled(transport.ClientType, on);
+        await club.SetEnabled(transport.ClientType, on);
     }
 
 

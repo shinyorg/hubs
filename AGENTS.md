@@ -110,7 +110,9 @@ exists on its own: its hubs, generator, files and media channels are the core he
   for people with old Shiny.BluetoothLE.Hubs code.
 - `samples/Sample`: MAUI, iOS and Android - a game, a chat, calls (`samples/Sample/Calls`, app code over media
   channels), and the **Transports** page (`Services/TransportDriver.cs`): host and client switches per transport and
-  Solo, so each transport can be tested on its own.
+  Solo, so each transport can be tested on its own. The members' club (`Services/ClubSetup.cs`, `ClubHost.cs`,
+  `Hub/ClubHub.cs`) has pairing, a demo sign-in, `[HubRequires]`, a filter, call limits, a client stream, compression and
+  metrics; `ClubSetup` is its registration on phones and the Mac.
 - `samples/Sample.MacOS`: the same app on macOS (maui-labs AppKit). It links all of `samples/Sample`, so code there must
   compile for macOS too: no MAUI `MainThread` (inject Shiny's `IPlatform`). Only `MauiProgram` and the app delegate are
   Mac-only, and it registers Shiny's macOS BLE stacks itself. Build it with `--no-incremental` after editing

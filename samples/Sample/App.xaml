@@ -14,6 +14,7 @@
             <Color x:Key="OColor">#1E88E5</Color>
 
             <pages:IsNotNullConverter x:Key="IsNotNullConverter" />
+            <pages:InvertedBoolConverter x:Key="InvertedBool" />
             <pages:TurnStrokeConverter x:Key="TurnStrokeConverter" />
             <pages:WinningCellConverter x:Key="WinningCellConverter" />
             <pages:MarkColorConverter x:Key="MarkColorConverter" />

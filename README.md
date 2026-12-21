@@ -796,7 +796,9 @@ or can't be asked, hosting and joining over HTTP fail with that reason instead o
 
 `samples/Sample` (MAUI: Android, iOS) and `samples/Sample.MacOS` (AppKit) are a tic-tac-toe game and an always-on chat
 with calls, hosting and joining over every transport. The **Transports** page turns each transport on and off for hosting
-and connecting, and **Solo** runs one alone both ways, so each can be tested on its own.
+and connecting, and **Solo** runs one alone both ways, so each can be tested on its own. The **Members' club** is a hub for
+paired devices only, with a button for each guard and limit: signing in as a guest, member or admin, permissions, a call
+limit, a client stream, compression, a log written by a filter, and forgetting a paired device.
 
 ```
 dotnet build samples/Sample -f net11.0-android -t:Run

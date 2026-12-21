@@ -55,6 +55,10 @@
             <Button Text="Join a game"
                     Command="{Binding JoinCommand}"
                     Style="{StaticResource SecondaryButton}" />
+
+            <Button Text="🔐 Members' club - pairing &amp; permissions"
+                    Command="{Binding ClubCommand}"
+                    Style="{StaticResource SecondaryButton}" />
         </VerticalStackLayout>
     </Grid>
 </ContentPage>

@@ -113,6 +113,7 @@ public static class MauiProgram
                 .UseNearby()
 #endif
                 .UseBluetoothLE(ServiceUuid, ChatHubCharacteristicUuid))
+            .AddClub(ServiceUuid)   // paired devices only, sign-in, permissions, limits - see ClubSetup
         );
 
         // ---- clients: find hosts over every transport, and connect over the first that works, in this order ----
@@ -135,6 +136,13 @@ public static class MauiProgram
             // the chat header's "48 ms" - a ping every 2 seconds while visiting
             o.LatencyInterval = TimeSpan.FromSeconds(2);
         });
+
+        builder.Services.AddClubClient(ServiceUuid, MultipeerServiceType
+#if ANDROID
+            , o => o.UseNearby(NearbyServiceId)
+#endif
+        );
+        builder.Services.AddSingleton<ClubHost>();
 
         // turns each transport on and off, hosting and connecting - the Transports page
         builder.Services.AddSingleton<TransportDriver>();

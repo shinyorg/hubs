@@ -77,6 +77,7 @@ public static class MauiProgram
                 .UseHttp(ChatMdnsServiceType, allowTunnel: true)
                 .UseMultipeer()
                 .UseBluetoothLE(ServiceUuid, ChatHubCharacteristicUuid))
+            .AddClub(ServiceUuid)
         );
 
         // ---- clients: find hosts over every transport, and connect over the first that works, in this order ----
@@ -88,6 +89,8 @@ public static class MauiProgram
             .UseHttp(ChatMdnsServiceType)
             .UseMultipeer(MultipeerServiceType)
             .UseBluetoothLE(ServiceUuid, ChatHubCharacteristicUuid));
+
+        builder.Services.AddClubClient(ServiceUuid, MultipeerServiceType);
 
         // calls, as on the phones
         builder.Services.AddHubCalls(calls => calls.Host<ChatHub>().Client<IChatHub>(hub => hub.OpenCalls()));

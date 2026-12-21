@@ -35,12 +35,21 @@ public class PlayerSettings
 
     public string Name
     {
+        get => CurrentName;
+        set => Preferences.Set(nameof(this.Name), value);
+    }
+
+
+    /// <summary>
+    /// <see cref="Name"/>, for what is set up before the container is
+    /// </summary>
+    public static string CurrentName
+    {
         get
         {
-            var name = Preferences.Get(nameof(this.Name), DeviceInfo.Current.Name);
+            var name = Preferences.Get(nameof(Name), DeviceInfo.Current.Name);
             return name.Length > 12 ? name[..12].Trim() : name;
         }
-        set => Preferences.Set(nameof(this.Name), value);
     }
 
 

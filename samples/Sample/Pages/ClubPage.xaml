@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+             xmlns:local="clr-namespace:Sample.Pages"
+             xmlns:services="clr-namespace:Sample.Services"
+             xmlns:hubs="clr-namespace:Shiny.UniversalHubs;assembly=Shiny.UniversalHubs"
+             x:Class="Sample.Pages.ClubPage"
+             x:DataType="local:ClubViewModel"
+             Title="Members' club">
+
+    <ScrollView>
+        <VerticalStackLayout Padding="16" Spacing="12">
+            <Label Text="A hub that only takes paired devices. Open yours on one device and visit it from another: both show a code to compare, the first time only."
+                   FontSize="13" />
+
+            <!-- this device's own club -->
+            <Border Padding="12" StrokeShape="RoundRectangle 10">
+                <VerticalStackLayout Spacing="6">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <Label Text="My club" FontAttributes="Bold" VerticalOptions="Center" />
+                        <Switch Grid.Column="1" IsToggled="{Binding IsOpen}" />
+                    </Grid>
+                    <Label Text="{Binding HostStatus}" FontSize="12" TextColor="Gray" />
+                    <VerticalStackLayout BindableLayout.ItemsSource="{Binding Log}" Spacing="2">
+                        <BindableLayout.ItemTemplate>
+                            <DataTemplate x:DataType="services:ClubCall">
+                                <Grid ColumnDefinitions="24,*">
+                                    <Label Text="{Binding Icon}" FontSize="12" />
+                                    <Label Grid.Column="1" Text="{Binding Text}" FontSize="12" />
+                                </Grid>
+                            </DataTemplate>
+                        </BindableLayout.ItemTemplate>
+                    </VerticalStackLayout>
+                </VerticalStackLayout>
+            </Border>
+
+            <!-- someone else's -->
+            <Border Padding="12" StrokeShape="RoundRectangle 10">
+                <VerticalStackLayout Spacing="8">
+                    <Label Text="Visit a club" FontAttributes="Bold" />
+                    <Label Text="{Binding Status}" FontSize="12" TextColor="Gray" />
+
+                    <HorizontalStackLayout Spacing="6">
+                        <Button Text="Guest" Command="{Binding SignInCommand}" CommandParameter="guest" Opacity="{Binding GuestOpacity}" />
+                        <Button Text="Member" Command="{Binding SignInCommand}" CommandParameter="member" Opacity="{Binding MemberOpacity}" />
+                        <Button Text="Admin" Command="{Binding SignInCommand}" CommandParameter="admin" Opacity="{Binding AdminOpacity}" />
+                    </HorizontalStackLayout>
+
+                    <VerticalStackLayout BindableLayout.ItemsSource="{Binding Hosts}"
+                                         IsVisible="{Binding IsVisiting, Converter={StaticResource InvertedBool}}"
+                                         Spacing="6">
+                        <BindableLayout.ItemTemplate>
+                            <DataTemplate x:DataType="local:HostItem">
+                                <Border Padding="12" StrokeShape="RoundRectangle 10">
+                                    <VerticalStackLayout>
+                                        <Label Text="{Binding Name}" FontAttributes="Bold" />
+                                        <Label Text="{Binding Reach}" FontSize="12" TextColor="Gray" />
+                                    </VerticalStackLayout>
+                                    <Border.GestureRecognizers>
+                                        <TapGestureRecognizer Command="{Binding VisitCommand, Source={RelativeSource AncestorType={x:Type local:ClubViewModel}}, x:DataType=local:ClubViewModel}"
+                                                              CommandParameter="{Binding .}" />
+                                    </Border.GestureRecognizers>
+                                </Border>
+                            </DataTemplate>
+                        </BindableLayout.ItemTemplate>
+                    </VerticalStackLayout>
+
+                    <VerticalStackLayout IsVisible="{Binding IsVisiting}" Spacing="6">
+                        <Button Text="{Binding CountText}" Command="{Binding CountCommand}" />
+                        <Button Text="Reset - members" Command="{Binding ResetCommand}" />
+                        <Button Text="Announce - admins" Command="{Binding AnnounceCommand}" />
+                        <Button Text="10 slow calls at once" Command="{Binding FloodCommand}" />
+                        <Button Text="Stream 1 MB to the host" Command="{Binding UploadCommand}" />
+                        <Button Text="Send compressed text" Command="{Binding CompressCommand}" />
+                        <Button Text="Leave" Command="{Binding LeaveCommand}" Style="{StaticResource SecondaryButton}" />
+                    </VerticalStackLayout>
+
+                    <Label Text="{Binding Result}" FontSize="13" />
+                </VerticalStackLayout>
+            </Border>
+
+            <!-- who this device knows -->
+            <Border Padding="12" StrokeShape="RoundRectangle 10">
+                <VerticalStackLayout Spacing="6">
+                    <Label Text="Paired devices" FontAttributes="Bold" />
+                    <Label Text="Forgetting one disconnects it. It has to pair again."
+                           FontSize="12" TextColor="Gray" />
+                    <VerticalStackLayout BindableLayout.ItemsSource="{Binding Paired}" Spacing="6">
+                        <BindableLayout.ItemTemplate>
+                            <DataTemplate x:DataType="hubs:PairedDevice">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <Label Text="{Binding Name}" VerticalOptions="Center" />
+                                    <Button Grid.Column="1"
+                                            Text="Forget"
+                                            Command="{Binding ForgetCommand, Source={RelativeSource AncestorType={x:Type local:ClubViewModel}}, x:DataType=local:ClubViewModel}"
+                                            CommandParameter="{Binding .}" />
+                                </Grid>
+                            </DataTemplate>
+                        </BindableLayout.ItemTemplate>
+                    </VerticalStackLayout>
+                </VerticalStackLayout>
+            </Border>
+
+            <Button Text="🔌 Transports" Command="{Binding TransportsCommand}" />
+        </VerticalStackLayout>
+    </ScrollView>
+</ContentPage>
