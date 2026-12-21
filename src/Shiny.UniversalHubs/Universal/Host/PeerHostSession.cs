@@ -201,7 +201,6 @@ internal sealed class PeerHostSession(
 
     void Take(ReadOnlyMemory<byte> data, bool isInside)
     {
-        HubDiagnostics.Moved(data.Length, true, this.Binding?.Name, transport.HubTransport);
         PeerMessage message;
         try
         {
@@ -219,6 +218,9 @@ internal sealed class PeerHostSession(
             this.ReceivedSecure(message);
             return;
         }
+
+        // not the sealed message it came in, or a paired client's would count twice
+        HubDiagnostics.Moved(data.Length, true, this.Binding?.Name, transport.HubTransport);
 
         if (PeerProtocol.TryReadLane(message, out var lane))
         {

@@ -281,6 +281,34 @@ public class PairingTests : IAsyncLifetime
 
 
     [Fact]
+    public async Task APairedClientsMessagesAreCountedOnce()
+    {
+        await this.Host();
+        var client = await Connect(this.Client());
+        await WhoAmI(client);
+
+        var arrived = 0;
+        using var listener = new System.Diagnostics.Metrics.MeterListener();
+        listener.InstrumentPublished = (instrument, x) =>
+        {
+            if (instrument.Name == "shiny.hubs.io")
+                x.EnableMeasurementEvents(instrument);
+        };
+        listener.SetMeasurementEventCallback<long>((_, _, tags, _) =>
+        {
+            var all = tags.ToArray();
+            if (all.Contains(new("direction", "in")) && all.Contains(new("hub", nameof(WhoHub))))
+                Interlocked.Increment(ref arrived);
+        });
+        listener.Start();
+
+        await WhoAmI(client);
+        await WhoAmI(client);
+        Assert.Equal(2, Volatile.Read(ref arrived));
+    }
+
+
+    [Fact]
     public async Task TwoDevicesPairOnceAndThenKnowEachOther()
     {
         var host = await this.Host();
