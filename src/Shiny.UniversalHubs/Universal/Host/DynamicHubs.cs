@@ -51,6 +51,24 @@ public sealed class DynamicHubDefinition(string name)
     /// </summary>
     public bool RequirePairing { get; init; }
 
+    internal List<(string? Method, HubRequirement Requirement)> Requirements { get; } = new();
+
+    /// <summary>
+    /// Who may call a method, as <see cref="HubRequiresAttribute"/> says for a compiled hub: a permission, which the app's
+    /// <see cref="IHubAuthorizer"/> is asked for, a role of the signed in user, or both. Everything required of a method holds.
+    /// </summary>
+    /// <param name="method">The method, in whatever case - null for every method</param>
+    /// <param name="permission">What <see cref="IHubAuthorizer"/> is asked for</param>
+    /// <param name="role">The role the client's user has to be in</param>
+    public DynamicHubDefinition Requires(string? method, string? permission = null, string? role = null)
+    {
+        if (String.IsNullOrWhiteSpace(permission) && String.IsNullOrWhiteSpace(role))
+            throw new ArgumentException("Say which permission or role is required", nameof(permission));
+
+        this.Requirements.Add((method, new HubRequirement(permission, role)));
+        return this;
+    }
+
     /// <summary>
     /// What a transport is told about this hub, by the settings' type - transports add theirs with extension methods
     /// (<c>UseHttp</c>, <c>UseBluetoothLE</c>)
@@ -318,6 +336,8 @@ internal sealed class DynamicHubRegistry(
         ArgumentNullException.ThrowIfNull(definition);
         ArgumentNullException.ThrowIfNull(handler);
         UniversalServerExtensions.ValidateHubName(definition.Name);
+        if (!host.HasAuthorizer && definition.Requirements.Any(x => x.Requirement.Permission != null))
+            throw new InvalidOperationException($"{definition.Name} asks for permissions and nothing decides who has them - set up server.Authorize(...)");
 
         lock (this.sync)
         {
@@ -350,7 +370,7 @@ internal sealed class DynamicHubRegistry(
             var entry = host.AddDynamic(
                 definition.Name,
                 definition.Name,
-                new HubOptions { MaxClients = definition.MaxClients, AllowAnyone = options.AllowAnyone, RequireUser = definition.RequireUser, RequirePairing = definition.RequirePairing },
+                new HubOptions { MaxClients = definition.MaxClients, AllowAnyone = options.AllowAnyone, RequireUser = definition.RequireUser, RequirePairing = definition.RequirePairing, Requirements = definition.Requirements.ToList() },
                 new HandlerAdapter(handler),
                 transports,
                 settings

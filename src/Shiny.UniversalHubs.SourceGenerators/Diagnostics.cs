@@ -59,6 +59,10 @@ static class Diagnostics
         "SUH015", "[MeshBroadcast] can't be used like this", "{0}", Category, DiagnosticSeverity.Error, true);
 
 
+    public static readonly DiagnosticDescriptor InvalidRequirement = new(
+        "SUH016", "[HubRequires] has no effect here", "{0}", Category, DiagnosticSeverity.Error, true);
+
+
     public static DiagnosticDescriptor ById(string id) => id switch
     {
         "SUH001" => HubMethodMismatch,
@@ -75,6 +79,7 @@ static class Diagnostics
         "SUH013" => InvalidLane,
         "SUH014" => UnsupportedMeshMember,
         "SUH015" => InvalidMeshBroadcast,
+        "SUH016" => InvalidRequirement,
         _ => UnsupportedParameter
     };
 }

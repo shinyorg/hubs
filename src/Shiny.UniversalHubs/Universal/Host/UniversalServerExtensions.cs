@@ -64,6 +64,14 @@ public static partial class UniversalServerExtensions
             server.AuthenticatorRegistration(services);
         if (server.PairingSettings != null)
             services.AddSingleton(server.PairingSettings);
+        if (server.AuthorizerRegistration != null)
+            server.AuthorizerRegistration(services);
+        options.Filters.AddRange(server.Filters);
+
+        // closed by default: nobody finds out from a method that anyone could call
+        var asking = services.Any(x => x.ServiceType == typeof(IHubAuthorizer)) ? null : server.Hubs.FirstOrDefault(x => HubDispatchers.Get(x.HubType).NeedsAuthorizer);
+        if (asking != null)
+            throw new InvalidOperationException($"{asking.HubType.Name} asks for permissions with [HubRequires] and nothing decides who has them - set up server.Authorize(...)");
 
         foreach (var setup in server.TransportSetups.Values)
             setup(services, server);
@@ -279,6 +287,83 @@ public sealed class UniversalServerBuilder
             throw new InvalidOperationException("Pairing is set up already - a device pairs once, for every hub");
 
         this.PairingSettings = HubPairingBuilder.Build(configure);
+        return this;
+    }
+
+
+    /// <summary>
+    /// Runs a filter around the calls and streams of every hub (see <see cref="IHubFilter"/>), created once by the container
+    /// </summary>
+    public UniversalServerBuilder Filter<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TFilter>() where TFilter : class, IHubFilter
+    {
+        this.ServiceActions.Add(static services => services.TryAddSingleton<TFilter>());
+        return this.Filter(static sp => sp.GetRequiredService<TFilter>());
+    }
+
+
+    /// <summary>
+    /// Runs a filter around every hub's calls and streams, created once by <paramref name="create"/> - no reflection in the container
+    /// </summary>
+    public UniversalServerBuilder Filter(Func<IServiceProvider, IHubFilter> create)
+    {
+        ArgumentNullException.ThrowIfNull(create);
+        this.Filters.Add(new HubFilterRegistration(create));
+        return this;
+    }
+
+
+    /// <summary>
+    /// Runs a function around every hub's calls and streams
+    /// </summary>
+    public UniversalServerBuilder Filter(Func<HubFilterContext, HubFilterDelegate, ValueTask> filter)
+    {
+        ArgumentNullException.ThrowIfNull(filter);
+        var instance = new DelegateHubFilter(filter);
+        return this.Filter(_ => instance);
+    }
+
+
+    internal List<HubFilterRegistration> Filters { get; } = new();
+    internal Action<IServiceCollection>? AuthorizerRegistration { get; private set; }
+
+
+    /// <summary>
+    /// Decides who has the permissions hub methods ask for with <c>[HubRequires("...")]</c>, as a class the container creates once
+    /// </summary>
+    public UniversalServerBuilder Authorize<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TAuthorizer>()
+        where TAuthorizer : class, IHubAuthorizer
+        => this.SetAuthorizer(services => services.AddSingleton<IHubAuthorizer, TAuthorizer>());
+
+
+    /// <summary>
+    /// Decides who has the permissions hub methods ask for, created once by <paramref name="create"/> - no reflection in the container
+    /// </summary>
+    public UniversalServerBuilder Authorize(Func<IServiceProvider, IHubAuthorizer> create)
+    {
+        ArgumentNullException.ThrowIfNull(create);
+        return this.SetAuthorizer(services => services.AddSingleton(create));
+    }
+
+
+    /// <summary>
+    /// Decides who has the permissions hub methods ask for with a function
+    /// <code>
+    /// server.Authorize((call, permission, ct) =&gt; roles.Has(call.Client.UserId, permission))
+    /// </code>
+    /// </summary>
+    public UniversalServerBuilder Authorize(Func<HubFilterContext, string, CancellationToken, ValueTask<bool>> isAllowed)
+    {
+        ArgumentNullException.ThrowIfNull(isAllowed);
+        return this.SetAuthorizer(services => services.AddSingleton<IHubAuthorizer>(new DelegateHubAuthorizer(isAllowed)));
+    }
+
+
+    UniversalServerBuilder SetAuthorizer(Action<IServiceCollection> register)
+    {
+        if (this.AuthorizerRegistration != null)
+            throw new InvalidOperationException("A universal server has one authorizer - tell hubs apart in it (HubFilterContext.Hub)");
+
+        this.AuthorizerRegistration = register;
         return this;
     }
 
@@ -578,6 +663,38 @@ public sealed class UniversalHubBuilder
     {
         this.Options.DetailedErrors = enabled;
         return this;
+    }
+
+
+    /// <summary>
+    /// Runs a filter around the calls and streams of this hub (see <see cref="IHubFilter"/>), created once by the container
+    /// </summary>
+    public UniversalHubBuilder Filter<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TFilter>() where TFilter : class, IHubFilter
+    {
+        this.Server.ServiceActions.Add(static services => services.TryAddSingleton<TFilter>());
+        return this.Filter(static sp => sp.GetRequiredService<TFilter>());
+    }
+
+
+    /// <summary>
+    /// Runs a filter around this hub's calls and streams, created once by <paramref name="create"/> - no reflection in the container
+    /// </summary>
+    public UniversalHubBuilder Filter(Func<IServiceProvider, IHubFilter> create)
+    {
+        ArgumentNullException.ThrowIfNull(create);
+        this.Options.Filters.Add(new HubFilterRegistration(create));
+        return this;
+    }
+
+
+    /// <summary>
+    /// Runs a function around this hub's calls and streams
+    /// </summary>
+    public UniversalHubBuilder Filter(Func<HubFilterContext, HubFilterDelegate, ValueTask> filter)
+    {
+        ArgumentNullException.ThrowIfNull(filter);
+        var instance = new DelegateHubFilter(filter);
+        return this.Filter(_ => instance);
     }
 
 

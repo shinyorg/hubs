@@ -29,6 +29,17 @@ public interface IHubDispatcher
     bool TakesStream(string method) => false;
 
     /// <summary>
+    /// What the hub asks of who calls the method, from [HubRequires]
+    /// </summary>
+    IReadOnlyList<HubRequirement> Requires(string method) => [];
+
+    /// <summary>
+    /// Whether any method requires something, and whether that takes an IHubAuthorizer
+    /// </summary>
+    bool HasRequirements => false;
+    bool NeedsAuthorizer => false;
+
+    /// <summary>
     /// The contract's methods, events and client calls - what a transport may number
     /// </summary>
     IReadOnlyList<string> Names => [];
@@ -50,6 +61,9 @@ public abstract class HubDispatcher<THub, TContract> : IHubDispatcher, IHubFacto
 
     public abstract HubMethodKind GetMethodKind(string method);
     public virtual bool TakesStream(string method) => false;
+    public virtual IReadOnlyList<HubRequirement> Requires(string method) => [];
+    public virtual bool HasRequirements => false;
+    public virtual bool NeedsAuthorizer => false;
     public virtual IReadOnlyList<string> Names => [];
     public abstract Task<byte[]?> Invoke(THub hub, string method, HubArgumentReader args, IHubSerializer serializer, CancellationToken cancellationToken);
     public abstract IAsyncEnumerable<byte[]> Stream(THub hub, string method, HubArgumentReader args, IHubSerializer serializer, CancellationToken cancellationToken);

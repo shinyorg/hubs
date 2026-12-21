@@ -118,6 +118,18 @@ public sealed class UniversalHubGenerator : IIncrementalGenerator
             }
         });
 
+        // [HubRequires] where it would be ignored
+        var requirements = context.SyntaxProvider.ForAttributeWithMetadataName(
+            ModelBuilder.RequiresAttributeName,
+            static (_, _) => true,
+            static (ctx, ct) => ModelBuilder.CheckRequirement(ctx.TargetSymbol, ct)
+        );
+        context.RegisterSourceOutput(requirements, static (spc, diagnostics) =>
+        {
+            foreach (var d in diagnostics)
+                spc.ReportDiagnostic(d.ToDiagnostic());
+        });
+
         // hubs - dispatchers, IHubContext<THub>.Clients, and push senders for external contracts
         context.RegisterSourceOutput(hubs.Collect(), static (spc, all) =>
         {

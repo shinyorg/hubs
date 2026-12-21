@@ -464,6 +464,63 @@ public class GeneratorTests
     }
 
 
+    [Theory]
+    [InlineData("[HubRequires] public Task Post(string text) => Task.CompletedTask;")]
+    [InlineData("[HubRequires(\"\")] public Task Post(string text) => Task.CompletedTask;")]
+    [InlineData("[HubRequires(\"x\")] public Task Other() => Task.CompletedTask; public Task Post(string text) => Task.CompletedTask;")]
+    public void ARequirementThatDoesNothingIsCaught(string members)
+    {
+        var (diagnostics, _) = Run(Usings + $$"""
+            namespace Demo;
+            [UniversalHubContract] public interface IChat { Task Post(string text); }
+            public class ChatHub : UniversalHub<IChat> { {{members}} }
+            """);
+        Assert.Contains(diagnostics, x => x.Id == "SUH016");
+    }
+
+
+    [Fact]
+    public void RequirementsBelongOnHubs()
+    {
+        var (contract, _) = Run(Usings + """
+            namespace Demo;
+            [UniversalHubContract] public interface IChat { [HubRequires("x")] Task Post(string text); }
+            """);
+        var (other, _) = Run(Usings + """
+            namespace Demo;
+            [HubRequires(Role = "admin")] public class Helper { }
+            """);
+        Assert.Contains(contract, x => x.Id == "SUH016");
+        Assert.Contains(other, x => x.Id == "SUH016");
+    }
+
+
+    [Fact]
+    public void RequirementsAreGenerated()
+    {
+        var (diagnostics, sources) = Run(Usings + """
+            namespace Demo;
+            [UniversalHubContract] public interface IChat { Task Post(string text); Task Kick(string who); }
+            public abstract class Base<T> : UniversalHub<T> where T : class
+            {
+                [HubRequires("a\"b")] public virtual Task Kick(string who) => Task.CompletedTask;
+            }
+            [HubRequires(Role = "member")]
+            public class ChatHub : Base<IChat>
+            {
+                public Task Post(string text) => Task.CompletedTask;
+                public override Task Kick(string who) => Task.CompletedTask;
+            }
+            """);
+        Assert.Empty(diagnostics);
+        var dispatcher = Assert.Single(sources, x => x.Contains("class ChatHub_HubDispatcher") || x.Contains("ChatHub_HubDispatcher :"));
+        Assert.Contains("NeedsAuthorizer => true", dispatcher);
+        Assert.Contains("""requiresOfAll = new global::Shiny.UniversalHubs.HubRequirement[1] { new global::Shiny.UniversalHubs.HubRequirement(null, "member") }""", dispatcher);
+        Assert.Contains("""HubRequirement("a\"b", null)""", dispatcher);
+        Assert.Contains("\"Kick\" => requiresOfKick", dispatcher);
+    }
+
+
     [Fact]
     public void MeshNodeMistakesAreCaught()
     {

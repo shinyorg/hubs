@@ -67,6 +67,18 @@ public class HubOptions
     /// </summary>
     public bool DetailedErrors { get; set; }
 
+    internal List<HubFilterRegistration> Filters { get; } = new();
+
+    /// <summary>
+    /// A part of the library that happens to be a hub (the mesh's links) - none of the app's filters' business
+    /// </summary>
+    internal bool IsInternal { get; set; }
+
+    /// <summary>
+    /// What a dynamic hub's methods require, by name - null for every method
+    /// </summary>
+    internal IReadOnlyList<(string? Method, HubRequirement Requirement)> Requirements { get; set; } = [];
+
     /// <summary>
     /// Refuses clients nobody is signed in on (<see cref="HubConnectedClient.User"/>)
     /// </summary>
@@ -94,6 +106,8 @@ public class UniversalServerOptions
     /// over BLE - a 31 byte advertisement has little room). Null for none.
     /// </summary>
     public string? LocalName { get; set; }
+
+    internal List<HubFilterRegistration> Filters { get; } = new();
 
     /// <summary>
     /// Identifies this host across transports, so a client that sees it over several shows it once. Defaults to a new id
@@ -254,6 +268,31 @@ public sealed record HubFileProgressEventArgs(
     string FileName,
     HubTransferProgress Progress
 );
+
+
+/// <summary>
+/// A filter as it was added - created once, however many hubs it runs on
+/// </summary>
+internal sealed class HubFilterRegistration(Func<IServiceProvider, IHubFilter> create)
+{
+    readonly object gate = new();
+    IHubFilter? instance;
+    IServiceProvider? owner;
+
+    public IHubFilter Get(IServiceProvider services)
+    {
+        lock (this.gate)
+        {
+            // the same registrations may build more than one container
+            if (this.instance == null || !ReferenceEquals(this.owner, services))
+            {
+                this.instance = create(services);
+                this.owner = services;
+            }
+            return this.instance;
+        }
+    }
+}
 
 
 /// <summary>

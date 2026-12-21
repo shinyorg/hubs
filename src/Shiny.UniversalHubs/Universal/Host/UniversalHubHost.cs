@@ -222,6 +222,7 @@ internal sealed class UniversalHubHost : IUniversalHubHost
         ArgumentNullException.ThrowIfNull(context);
         return this.Acceptance.Accept(context, cancellationToken);
     }
+    public bool HasAuthorizer => this.services.GetService<IHubAuthorizer>() != null;
     public bool FilesEnabled => this.options.FileTransfers != null;
 
     /// <summary>
@@ -533,6 +534,28 @@ internal sealed class UniversalHubHost : IUniversalHubHost
     JsonHubSerializer Json() => this.serializer as JsonHubSerializer ?? new JsonHubSerializer(this.services.GetService<ISerializer>());
 
 
+    HubFilters? CreateFilters(HubOptions hub, IHubDispatcher dispatcher)
+    {
+        var added = hub.IsInternal ? [] : this.options.Filters.Concat(hub.Filters).ToList();
+        var requires = dispatcher.HasRequirements || hub.Requirements.Count > 0;
+        if (added.Count == 0 && !requires)
+            return null;
+
+        // a dynamic hub's handler may not care about upper and lower case, so its requirements don't either
+        IReadOnlyList<HubRequirement> Requires(string method) => hub.Requirements.Count == 0
+            ? dispatcher.Requires(method)
+            : hub.Requirements.Where(x => x.Method == null || x.Method.Equals(method, StringComparison.OrdinalIgnoreCase)).Select(x => x.Requirement).ToList();
+
+        return new HubFilters(() =>
+        {
+            var filters = added.Select(x => x.Get(this.services)).ToList();
+            if (requires)
+                filters.Insert(0, new HubPermissionFilter(Requires, () => this.services.GetService<IHubAuthorizer>()));
+            return filters;
+        });
+    }
+
+
     HubRuntime CreateRuntime(HubDefinition registration, IHubDispatcher dispatcher, string name, Func<object>? createHub, HubSerializers serializers, IReadOnlyDictionary<Type, int>? compression = null)
     {
         var runtime = new HubRuntime(
@@ -548,6 +571,7 @@ internal sealed class UniversalHubHost : IUniversalHubHost
         )
         {
             HostName = this.options.LocalName,
+            Filters = this.CreateFilters(registration.Options, dispatcher),
             Compression = compression ?? new Dictionary<Type, int>(),
             ResumeWindow = this.options.ResumeWindow,
             ResumeBufferSize = this.options.ResumeBufferSize,

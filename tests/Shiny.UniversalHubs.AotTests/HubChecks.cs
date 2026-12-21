@@ -25,6 +25,8 @@ public interface INoteHub
     Task<List<Note>> Save(Note note);
     Task<string> Fail(bool forTheClient);
     Task Hold();
+    Task<string> Clear();
+    Task<string> Close();
     event Action<Note> Saved;
 }
 
@@ -55,6 +57,31 @@ public class NoteHub(NoteStore store) : UniversalHub<INoteHub>
 
     public Task<string> Fail(bool forTheClient) => throw (forTheClient ? new HubException("Not yours") : new IOException("/private/path"));
     public Task Hold() => store.Gate.WaitAsync();
+
+    [HubRequires("notes.clear")]
+    public Task<string> Clear() => Task.FromResult("cleared");
+
+    [HubRequires(Role = "admin")]
+    public Task<string> Close() => Task.FromResult("closed");
+}
+
+
+sealed class CountCalls : IHubFilter
+{
+    public int Count;
+
+    public async ValueTask Invoke(HubFilterContext context, HubFilterDelegate next)
+    {
+        await next(context);
+        Interlocked.Increment(ref this.Count);
+    }
+}
+
+
+sealed class AnnMayClear : IHubAuthorizer
+{
+    public ValueTask<bool> IsAllowed(HubFilterContext context, string permission, CancellationToken cancellationToken)
+        => new(permission == "notes.clear" && context.Client.UserId == "ann");
 }
 
 
@@ -91,6 +118,8 @@ static class HubChecks
             .AddSingleton<NoteStore>()
             .AddUniversalServer(server => server
                 .Accept(_ => new LetEveryoneIn())
+                .Filter<CountCalls>()
+                .Authorize(_ => new AnnMayClear())
                 .Authenticate((token, _) => Task.FromResult<HubSignIn?>(token == "ann" ? new ClaimsPrincipal(new ClaimsIdentity([new("sub", token)], "Test")) : null))
                 .Http(o => o.Advertise = false)
                 .HttpServer(http =>
@@ -143,6 +172,15 @@ static class HubChecks
             var users = host.GetRequiredService<IHubContext<NoteHub>>().ConnectedClients.Select(x => x.UserId).ToList();
             Require(users is ["ann", "ann"], $"users were {String.Join(",", users)}");
             return Task.CompletedTask;
+        });
+        failed += await Check("Filters and permissions", async () =>
+        {
+            var filter = host.GetRequiredService<CountCalls>();
+            var before = Volatile.Read(ref filter.Count);
+            Require(await first.Hub.Clear() == "cleared", "the wrong answer");
+            Require(Volatile.Read(ref filter.Count) == before + 1, "the filter didn't run");
+            var refused = await Error(() => first.Hub.Close());
+            Require(refused.RemoteErrorType == HubRemoteException.NotAllowed, $"refused with {refused.RemoteErrorType}");
         });
         failed += await Check("Hub errors", async () =>
         {

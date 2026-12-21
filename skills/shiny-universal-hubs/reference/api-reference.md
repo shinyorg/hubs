@@ -251,6 +251,34 @@ UniversalHubClientOptions AllowUnencryptedToken();
 // a client transport of your own: HandshakeInfo.Tokens?.Get(linkIsEncrypted, ct) -> send it as HandshakeInfo.AccessToken (and on a resume)
 ```
 
+## Permissions and filters
+
+```csharp
+[AttributeUsage(Class | Method, AllowMultiple = true)]                      // on hubs, not contracts; read by the generator
+public sealed class HubRequiresAttribute : Attribute { HubRequiresAttribute(); HubRequiresAttribute(string permission); string? Role { get; set; } }
+
+// UniversalServerBuilder - one authorizer per server; required once a hub uses a permission
+UniversalServerBuilder Authorize(Func<HubFilterContext, string, CancellationToken, ValueTask<bool>> isAllowed);
+UniversalServerBuilder Authorize<TAuthorizer>() where TAuthorizer : class, IHubAuthorizer;
+UniversalServerBuilder Authorize(Func<IServiceProvider, IHubAuthorizer> create);
+public interface IHubAuthorizer { ValueTask<bool> IsAllowed(HubFilterContext context, string permission, CancellationToken cancellationToken); }
+
+// UniversalServerBuilder (every hub) and UniversalHubBuilder (one)
+Filter<TFilter>() where TFilter : class, IHubFilter;
+Filter(Func<IServiceProvider, IHubFilter> create);
+Filter(Func<HubFilterContext, HubFilterDelegate, ValueTask> filter);
+
+public interface IHubFilter { ValueTask Invoke(HubFilterContext context, HubFilterDelegate next); }
+public delegate ValueTask HubFilterDelegate(HubFilterContext context);
+public sealed class HubFilterContext
+{
+    string Hub; string Method; bool IsStream; HubConnectedClient Client; ClaimsPrincipal? User; IHubTransport? Transport;
+    IServiceProvider Services; CancellationToken CancellationToken;
+}
+
+DynamicHubDefinition Requires(string? method, string? permission = null, string? role = null);   // null method = every method
+```
+
 ## Pairing
 
 ```csharp
@@ -839,6 +867,7 @@ public class HubException : Exception;                          // "Host refused
 public class HubRemoteException : HubException
 {
     public string RemoteErrorType { get; }                      // the HubException's class name, or one of these
+    public const string NotAllowed; // "HubNotAllowed": [HubRequires], or a filter that didn't go on
     public const string RenameRefused, CallFailed, TooManyCalls; // "HubRenameRefused", "HubCallFailed", "HubTooManyCalls"
 }
 public static class HubDiagnostics { public const string Name = "Shiny.UniversalHubs"; }   // the Meter and ActivitySource

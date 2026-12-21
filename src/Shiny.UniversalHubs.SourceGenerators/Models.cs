@@ -69,7 +69,13 @@ sealed record ContractModel(
 ) : IEquatable<ContractModel>;
 
 /// <param name="ReturnsTask">A one-way call's method is a Task the host awaits, rather than void</param>
-sealed record HubMethodBinding(string Name, bool PassCancellationToken, bool ReturnsTask) : IEquatable<HubMethodBinding>;
+/// <param name="Requires">What the method itself asks of its caller</param>
+sealed record HubMethodBinding(string Name, bool PassCancellationToken, bool ReturnsTask, EquatableArray<RequirementModel> Requires) : IEquatable<HubMethodBinding>;
+
+/// <summary>
+/// A [HubRequires]
+/// </summary>
+sealed record RequirementModel(string? Permission, string? Role) : IEquatable<RequirementModel>;
 
 /// <summary>
 /// One constructor parameter, filled from the container. <paramref name="Default"/> is the expression to use when the
@@ -87,6 +93,7 @@ sealed record HubModel(
     bool IsPublic,
     ContractModel Contract,
     EquatableArray<HubMethodBinding> Bindings,
+    EquatableArray<RequirementModel> Requires,       // of every method
     EquatableArray<ConstructorModel> Constructors,   // public ones, the most parameters first
     EquatableArray<DiagnosticInfo> Diagnostics
 ) : IEquatable<HubModel>;

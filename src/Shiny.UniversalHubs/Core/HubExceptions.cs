@@ -40,6 +40,12 @@ public class HubRemoteException(string remoteErrorType, string message) : HubExc
     /// </summary>
     public const string TooManyCalls = "HubTooManyCalls";
 
+    /// <summary>
+    /// The <see cref="RemoteErrorType"/> of a call this client may not make (<c>[HubRequires]</c>), or that a filter refused
+    /// without saying why
+    /// </summary>
+    public const string NotAllowed = "HubNotAllowed";
+
     public string RemoteErrorType { get; } = remoteErrorType;
 
     /// <summary>

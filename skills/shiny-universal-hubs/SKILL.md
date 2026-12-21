@@ -63,6 +63,12 @@ triggers:
   - IHubAuthenticator
   - HubSignIn
   - RequireUser
+  - hub permissions
+  - hub authorization
+  - HubRequires
+  - IHubAuthorizer
+  - hub filter
+  - IHubFilter
   - hub pairing
   - pair devices
   - encrypt Bluetooth
@@ -225,6 +231,7 @@ triggers:
   - SUH013
   - SUH014
   - SUH015
+  - SUH016
   - HubFile
   - HubMedia
   - HubMediaMode
@@ -412,6 +419,19 @@ IAsyncEnumerable<string> Transcribe(IAsyncEnumerable<byte[]> audio, Cancellation
 - `Clients.User(id)`, `Clients.Users(a, b)` (case-sensitive, every transport), `Context.UserId`,
   `HubConnection.UserId`, `HubConnectedClient.UserId`, `IHubContext.DisconnectUser(id, reason)` (returns the count).
 - `IHubContext.Disconnect(c => ..., reason)` closes every connection a predicate picks (returns the count).
+
+### Who may call what (permissions and filters)
+
+- `[HubRequires("chat.kick")]` (permission) / `[HubRequires(Role = "admin")]` (role of `Context.User`) on the hub class or its
+  methods, NEVER on the contract. Several: all hold. Permissions need `server.Authorize((call, permission, ct) => ValueTask<bool>)`,
+  `Authorize<T>()` or `Authorize(sp => ...)` with an `IHubAuthorizer`; registration throws without one. Asked at every call, so cache.
+  Refused -> `HubRemoteException` with `RemoteErrorType == HubRemoteException.NotAllowed`. Dynamic hubs:
+  `new DynamicHubDefinition("x").Requires(method, permission, role)` (null method = all).
+- Checks that depend on the arguments go in the method: throw a `HubException`.
+- `server.Filter<T>()` (every hub) / `hub.Filter<T>()`, or a factory, or `async (context, next) => ...`: an `IHubFilter` around every
+  call, one-way call and stream, after `[HubRequires]`. One instance, thread safe. Call `next(context)` once; throw to refuse. Has
+  `Hub`, `Method`, `IsStream`, `Client`, `User`, `Transport`, `Services`, `CancellationToken`, not the arguments. Don't use one for
+  who gets in (that's `Accept`), or on a hub with high-rate game input.
 
 ### Who gets in (accept / authentication)
 
@@ -681,6 +701,7 @@ await client.Hub.Invoke("Answer", [json]);
 | SUH013 | A `HubFile`, `HubMedia` or stream where it can't work: inside another type, in an event or `void` method, two files or streams in one call, a stream inside a `Task` |
 | SUH014 | A member a mesh contract can't have: an event, property, `void` method or stream |
 | SUH015 | `[MeshBroadcast]` with `[MeshDirect]`, on a method only one node can take, or `MaxHops` outside 1-255 |
+| SUH016 | `[HubRequires]` that would do nothing: on a contract, a class that isn't a hub, a method no client can call, or without a permission or role |
 
 ## Platform setup
 

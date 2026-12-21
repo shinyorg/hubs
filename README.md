@@ -202,6 +202,33 @@ await hubContext.DisconnectUser("allan", "Signed out");
 - `HubConnectedClient.UserId`, `Context.UserId` and `HubConnection.UserId` have it. User ids are case-sensitive. A
   `GetUserId` that throws refuses the client.
 
+### Who may call what
+
+```csharp
+[HubRequires("chat.kick")]          // a permission: your app decides
+public Task Kick(string userId) { ... }
+
+[HubRequires(Role = "admin")]       // a role of Context.User
+public Task Close() { ... }
+
+server.Authorize((call, permission, ct) => roles.Has(call.Client.UserId, permission));   // a ValueTask<bool>
+```
+
+On the hub or its methods, never on the contract. A hub that asks for permissions doesn't register without an authorizer, and a
+refused call fails with `HubRemoteException.NotAllowed`. Dynamic hubs use `definition.Requires("Kick", "chat.kick")`.
+
+To log, measure or refuse calls in general, add an `IHubFilter`. It runs around every call and stream:
+
+```csharp
+server.Filter<AuditFilter>();       // every hub; hub.Filter<T>() for one
+
+public async ValueTask Invoke(HubFilterContext context, HubFilterDelegate next)
+{
+    logger.LogInformation("{Method} by {User}", context.Method, context.Client.UserId);
+    await next(context);            // throw instead to refuse the call
+}
+```
+
 ### Sharing a contract without a shared assembly
 
 Mark the contract `[ExportHubContract]` and set `UniversalHubsContractsOutputPath` in its project: each build writes

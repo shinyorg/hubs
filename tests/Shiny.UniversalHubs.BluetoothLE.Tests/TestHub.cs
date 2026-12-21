@@ -36,13 +36,22 @@ public partial class TestJsonContext : JsonSerializerContext;
 
 public class HubLog
 {
-    public List<string> Entries { get; } = new();
+    readonly List<string> entries = new();
+
+    public IReadOnlyList<string> Entries
+    {
+        get
+        {
+            lock (this.entries)
+                return this.entries.ToList();
+        }
+    }
     public TaskCompletionSource<bool> SlowCancelled { get; set; } = new();
 
     public void Add(string entry)
     {
-        lock (this.Entries)
-            this.Entries.Add(entry);
+        lock (this.entries)
+            this.entries.Add(entry);
     }
 }
 

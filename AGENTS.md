@@ -188,6 +188,11 @@ exists on its own: its hubs, generator, files and media channels are the core he
   transport gets the token from `HandshakeInfo.Tokens.Get(isEncrypted)`, which refuses an open link; a link says so with
   `IPeerConnection.IsEncrypted`. Renewal is the client call `$token`, so it needs nothing of a transport. Records holding a token
   override `ToString`: never log one.
+- **Filters and permissions** (`Host/HubFilter.cs`, `Host/HubPermissions.cs`): around the method in `HubRuntime.Run` / `RunStream`,
+  inside the call's scope. `HubRuntime.Filters` is null without any, and that path must stay as it was. A filter never makes a
+  call succeed that its method didn't. `[HubRequires]` is read by the generator into `IHubDispatcher.Requires`; the check is the
+  first filter. A `[HubRequires]` that would be ignored has to be SUH016. Library hubs (the mesh's link hub) are `IsInternal`:
+  the app's filters don't see them.
 - **Pairing** (`Pairing/`): `NoiseHandshake` is Noise XX over .NET's P-256, AES-GCM and SHA-256; `SecureLink` runs it, compares
   the code and is then the pipe under a second `WebSocketPeerConnection`, all in `PeerMessageKind.Secure` messages on any
   `IPeerConnection` (`FramePipe` is one over GATT, in `FrameKind.Peer` frames). The host's `PeerHostSession` switches its

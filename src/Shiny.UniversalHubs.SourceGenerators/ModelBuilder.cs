@@ -491,6 +491,7 @@ static partial class ModelBuilder
             IsEffectivelyPublic(hub),
             contractModel,
             bindings.ToArray(),
+            HubRequirements(hub),
             BuildConstructors(hub),
             diagnostics.ToArray()
         );
@@ -530,7 +531,7 @@ static partial class ModelBuilder
             }
             else
             {
-                bindings.Add(new HubMethodBinding(cm.Name, match.PassToken!.Value, !match.Method.ReturnsVoid));
+                bindings.Add(new HubMethodBinding(cm.Name, match.PassToken!.Value, !match.Method.ReturnsVoid, MethodRequirements(type, cm.Name)));
             }
         }
         return bindings;

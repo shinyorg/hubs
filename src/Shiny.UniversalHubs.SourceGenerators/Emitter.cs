@@ -157,6 +157,35 @@ static partial class Emitter
     }
 
 
+    static void Requirements(StringBuilder sb, HubModel h)
+    {
+        var methods = h.Bindings.Where(x => x.Requires.Count > 0).ToList();
+        if (methods.Count == 0 && h.Requires.Count == 0)
+            return;
+
+        static string List(IEnumerable<RequirementModel> all)
+            => string.Join(", ", all.Distinct().Select(x => $"new global::Shiny.UniversalHubs.HubRequirement({Literal(x.Permission)}, {Literal(x.Role)})"));
+
+        const string Type = "global::Shiny.UniversalHubs.HubRequirement[]";
+        sb.AppendLine($"    static readonly {Type} requiresOfAll = new {Type.Replace("[]", $"[{h.Requires.Count}]")} {{ {List(h.Requires)} }};");
+        foreach (var m in methods)
+            sb.AppendLine($"    static readonly {Type} requiresOf{m.Name} = new {Type} {{ {List(h.Requires.Concat(m.Requires))} }};");
+        sb.AppendLine("    public override bool HasRequirements => true;");
+        if (h.Requires.Concat(methods.SelectMany(x => x.Requires)).Any(x => x.Permission != null))
+            sb.AppendLine("    public override bool NeedsAuthorizer => true;");
+        sb.AppendLine("    public override global::System.Collections.Generic.IReadOnlyList<global::Shiny.UniversalHubs.HubRequirement> Requires(string method) => method switch");
+        sb.AppendLine("    {");
+        foreach (var m in methods)
+            sb.AppendLine($"        \"{m.Name}\" => requiresOf{m.Name},");
+        sb.AppendLine("        _ => requiresOfAll");
+        sb.AppendLine("    };");
+        sb.AppendLine();
+    }
+
+
+    static string Literal(string? value) => value == null ? "null" : Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(value, true);
+
+
     public static string HubDispatcher(HubModel h)
     {
         var c = h.Contract;
@@ -192,6 +221,8 @@ static partial class Emitter
         var names = c.Methods.Select(x => x.Name).Concat(c.Events.Select(x => x.Name)).Concat(c.ClientCalls.Select(x => x.Name)).Select(x => $"\"{x}\"");
         sb.AppendLine($"    public override global::System.Collections.Generic.IReadOnlyList<string> Names {{ get; }} = new string[] {{ {string.Join(", ", names)} }};");
         sb.AppendLine();
+
+        Requirements(sb, h);
 
         // invoke
         sb.AppendLine($"    public override async global::System.Threading.Tasks.Task<byte[]?> Invoke({h.FullName} hub, string method, global::Shiny.UniversalHubs.HubArgumentReader args, global::Shiny.UniversalHubs.IHubSerializer serializer, global::System.Threading.CancellationToken cancellationToken)");

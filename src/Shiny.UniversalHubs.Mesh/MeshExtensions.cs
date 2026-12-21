@@ -43,6 +43,7 @@ public static class MeshExtensions
             // nodes prove who they are at Hello / Join, and the mesh limits its own work
             hub.MaxClients(null).MaxConcurrentCalls(null).AllowAnyone();
             hub.Serializer(MeshHubSerializer.Instance);
+            hub.Options.IsInternal = true;
         });
         server.ServiceActions.Add(services =>
         {

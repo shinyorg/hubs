@@ -76,6 +76,11 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
     /// </summary>
     public bool IsRunning { get; set; }
 
+    /// <summary>
+    /// What runs around each call - null for nothing
+    /// </summary>
+    public HubFilters? Filters { get; init; }
+
     public string? HostName { get; set; }
 
     /// <summary>
@@ -1089,15 +1094,24 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
         try
         {
             await using var scope = this.services.CreateAsyncScope();
-            var hub = this.CreateHub(scope.ServiceProvider, peer, client, reason =>
+            Task<byte[]?> Call()
             {
-                // the transport sends the reply first, then disconnects
-                abortRequested = true;
-                abortReason = reason;
-            });
-            var result = await this.dispatcher
-                .Invoke(hub, method, reader, serializer, cancellationToken)
-                .ConfigureAwait(false);
+                var hub = this.CreateHub(scope.ServiceProvider, peer, client, reason =>
+                {
+                    // the transport sends the reply first, then disconnects
+                    abortRequested = true;
+                    abortReason = reason;
+                });
+                return this.dispatcher.Invoke(hub, method, reader, serializer, cancellationToken);
+            }
+
+            byte[]? result = null;
+            if (this.Filters == null)
+                result = await Call().ConfigureAwait(false);
+            else
+                await this.Filters
+                    .Run(new HubFilterContext(this.registration.Name, method, false, client, scope.ServiceProvider, cancellationToken), async () => result = await Call().ConfigureAwait(false))
+                    .ConfigureAwait(false);
 
             return new HubInvocationResult(result, abortRequested, abortReason);
         }
@@ -1229,9 +1243,14 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
         {
             await using var scope = this.services.CreateAsyncScope();
             // the transport sends StreamEnd (or the error) first, then disconnects
-            var hub = this.CreateHub(scope.ServiceProvider, peer, client, stream.RequestAbort);
+            IAsyncEnumerable<byte[]> Start() => this.dispatcher.Stream(
+                this.CreateHub(scope.ServiceProvider, peer, client, stream.RequestAbort), method, reader, serializer, cts.Token
+            );
+            IAsyncEnumerable<byte[]> Filtered() => this.Filters!.Stream(
+                new HubFilterContext(this.registration.Name, method, true, client, scope.ServiceProvider, cts.Token), Start, cts.Token
+            );
             await using var items = this
-                .Items(() => this.dispatcher.Stream(hub, method, reader, serializer, cts.Token), method, ex => error = ex, cts.Token)
+                .Items(this.Filters == null ? Start : Filtered, method, ex => error = ex, cts.Token)
                 .GetAsyncEnumerator(cts.Token);
             while (await items.MoveNextAsync().ConfigureAwait(false))
                 yield return items.Current;
