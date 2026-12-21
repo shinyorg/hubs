@@ -573,9 +573,9 @@ client.Hub.StateChanged += state => ...;
 
 A client whose link drops comes back as the same connection on every transport: same connection id, groups and
 `Properties`, with the pushes it missed replayed. The host holds a dropped client for `UniversalServerOptions.ResumeWindow`
-(30 seconds) and keeps up to `ResumeBufferSize` (128) pushes for it; the client reconnects by itself and its status is
+(30 seconds; it comes back with a signature, not just a token, except in a browser) and keeps up to `ResumeBufferSize` (128) pushes for it; the client reconnects by itself and its status is
 `Reconnecting` until it is back. `OnDisconnectedAsync` runs (`ClientTimeout`) only if the window runs out. Calls in flight
-fail (`HubDisconnectedException`), and media channels and file transfers close. A client resumes on the transport it
+fail (`HubDisconnectedException`), and `HubMedia` and client streams close; a `HubFile` and its call carry on. A client resumes on the transport it
 dropped from.
 
 ## Disconnect reasons

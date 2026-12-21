@@ -126,6 +126,15 @@ static class HubChecks
             Require(notes.SequenceEqual([new Note("a", 1), new Note("b", 10)]), "the notes came back wrong");
             await Until(() => Volatile.Read(ref heard) == 22);
         });
+        failed += await Check("Resume proof", () =>
+        {
+            var key = HubResumeKey.Create()!;
+            var challenge = new HubResumeChallenge("token");
+            var proof = challenge.Answer(key.Sign(challenge.Nonce.Span, "token"));
+            Require(proof.IsBy(Convert.FromBase64String(key.PublicKey)), "the key's own signature was refused");
+            Require(!proof.IsBy(Convert.FromBase64String(HubResumeKey.Create()!.PublicKey)), "another key's signature was taken");
+            return Task.CompletedTask;
+        });
         failed += await Check("Hub errors", async () =>
         {
             Require((await Error(() => first.Hub.Fail(true))).Message == "Not yours", "a HubException's message was lost");

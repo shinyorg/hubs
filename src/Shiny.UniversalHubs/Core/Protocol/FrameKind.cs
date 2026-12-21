@@ -13,12 +13,14 @@ public enum FrameKind : byte
     Rename = 0x14,
     Resume = 0x15,          // a dropped client back on a new link, payload = ResumeInfo; answered with a HandshakeAck
     Ping = 0x16,            // a latency probe, empty; answered with a Pong of the same id - only to a host whose HandshakeAck says Ping
+    ResumeProof = 0x19,     // the client's signature over a ResumeChallenge; answered with a HandshakeAck
     ClientCallResult = 0x17,// the answer to a ClientCall, id = the call's, payload = the result (empty for Task)
     ClientCallError = 0x18, // the client's handler failed, id = the call's, payload = RemoteError
     // Disconnect (0x40) is also sent client -> host when the client leaves
 
     // host -> client
     HandshakeAck = 0x02,
+    ResumeChallenge = 0x03, // instead of a HandshakeAck to a Resume: what to sign - only for a client whose handshake had a ResumeKey
     Completion = 0x21,
     StreamItem = 0x22,
     StreamEnd = 0x23,

@@ -258,6 +258,7 @@ public interface IHubEndpoint
     HubDefinition Registration { get; }
     Type ContractType { get; }
     IHubSerializer Serializer { get; }                       // the hub's; a connection may use another
+    HubResumeChallenge? ChallengeResume(string resumeToken); // not null: send Nonce, get the signature, Resume(challenge.Answer(signature), ...)
     int? GetCompression(string connectionId);               // compress from this size, null for not at all: HandshakeAck.CompressFrom
     string? GetSerializer(string connectionId);              // the format picked: put it in HandshakeAck.Serializer
     Task<string?> Connect(string connectionId, HandshakeInfo info, IHubPeerChannel channel, CancellationToken cancellationToken);   // null = accepted

@@ -693,6 +693,17 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
     static string NewToken() => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
 
 
+    // one that can't be read stays a key nobody can answer for, rather than none
+    static byte[]? ReadResumeKey(string? key)
+    {
+        if (key == null)
+            return null;
+
+        var bytes = new byte[256];
+        return Convert.TryFromBase64String(key, bytes, out var size) ? bytes[..size] : [];
+    }
+
+
     /// <summary>
     /// The handshake rules every transport shares. Returns null when the client is in.
     /// </summary>
@@ -719,6 +730,7 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
             var client = new HubConnectedClient(peer.Id, info.Name, info.AppVersion, info.Properties ?? new(), 0);
             client.AcceptsClientCalls = info.ClientCalls;
             peer.Serializer = serializer;
+            peer.ResumeKey = ReadResumeKey(info.ResumeKey);
             peer.Compresses = info.Compression == HubCompression.Deflate;
             peer.AwaitsFormat = offered.Count > 1;
             peer.Lanes = new HubLanes(true, new HubLaneLimits(hubOptions.MaxFileSize, hubOptions.MaxMediaPacketSize, hubOptions.MaxOpenMedia), this.logger)
@@ -1289,14 +1301,21 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
 
     public Task<string?> Resume(string resumeToken, string connectionIdPrefix, IHubPeerChannel channel, Func<string, Task> accepted, CancellationToken cancellationToken)
         // like Connect, the transport checks whether it is running - IsRunning is BLE's
-        => this.Resume(resumeToken, connectionIdPrefix, null, channel, accepted);
+        => this.Resume(resumeToken, null, connectionIdPrefix, null, channel, accepted);
+
+    public Task<string?> Resume(HubResumeProof proof, string connectionIdPrefix, IHubPeerChannel channel, Func<string, Task> accepted, CancellationToken cancellationToken)
+        => this.Resume(proof.Token, proof, connectionIdPrefix, null, channel, accepted);
+
+
+    public HubResumeChallenge? ChallengeResume(string resumeToken)
+        => this.FindResumable(resumeToken, _ => true)?.ResumeKey != null ? new HubResumeChallenge(resumeToken) : null;
 
 
     /// <summary>
     /// Resumes a connection made through the calling transport: its id starts with <paramref name="connectionIdPrefix"/>
     /// and, when given, <paramref name="ownChannel"/> recognizes its last channel
     /// </summary>
-    public async Task<string?> Resume(string resumeToken, string connectionIdPrefix, Func<IHubPeerChannel, bool>? ownChannel, IHubPeerChannel channel, Func<string, Task> accepted)
+    public async Task<string?> Resume(string resumeToken, HubResumeProof? proof, string connectionIdPrefix, Func<IHubPeerChannel, bool>? ownChannel, IHubPeerChannel channel, Func<string, Task> accepted)
     {
         var peer = this.FindResumable(resumeToken, x =>
             x.Channel != null
@@ -1304,6 +1323,13 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
             && (ownChannel == null || ownChannel(x.Channel)));
         if (peer == null)
             return NotResumable;
+
+        // before anything about the connection changes: its own client may still be on it
+        if (peer.ResumeKey is { } key && proof?.IsBy(key) != true)
+        {
+            this.logger?.LogWarning("Refused to resume {Connection}: the client has its token but not its key", peer.Id);
+            return NotResumable;
+        }
 
         var resumed = await this.Reattach(
             peer,
@@ -1428,6 +1454,11 @@ internal sealed class HostPeer(string id, HubOptions options)
     /// Issued when the host holds dropped clients - the client proves who it is with it when it comes back
     /// </summary>
     public string? ResumeToken { get; set; }
+
+    /// <summary>
+    /// What the client proves itself with to resume - null when the token is enough
+    /// </summary>
+    public byte[]? ResumeKey { get; set; }
 
     /// <summary>
     /// The format picked for this connection at its handshake - a resume keeps it

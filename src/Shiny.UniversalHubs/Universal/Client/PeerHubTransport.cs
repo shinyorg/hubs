@@ -45,6 +45,7 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
     IReadOnlyList<string>? names;
     // what the host said to compress from - null when it doesn't
     int? compressFrom;
+    HubResumeKey? resumeKey;
     volatile IReadOnlyDictionary<string, int> numbers = new Dictionary<string, int>();
     volatile bool leaving;
     volatile bool closed;
@@ -99,6 +100,9 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
 
     public async Task<HandshakeAck> Handshake(HandshakeInfo info, CancellationToken cancellationToken)
     {
+        if (info.Resumable && this.reopen != null)
+            this.resumeKey = HubResumeKey.Create();
+
         var reply = (await this.Request(
             PeerMessageKind.Handshake,
             this.characteristicUuid,
@@ -108,6 +112,7 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
                 {
                     ClientCalls = info.ClientCalls,
                     Compression = HubCompression.Deflate,
+                    ResumeKey = this.resumeKey?.PublicKey,
                     Serializers = info.Serializers
                 },
                 PeerJsonContext.Default.HubHandshake
@@ -470,6 +475,10 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
                     waiting.TrySetException(ToRemote(message));
                 break;
 
+            case PeerMessageKind.ResumeChallenge:
+                this.ProveResume(message);
+                break;
+
             case PeerMessageKind.FileDone:
                 if (this.fileDone.TryGetValue(message.Id, out var done))
                     done.TrySetResult(message);
@@ -534,6 +543,18 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
     {
         this.numbers = listed.Select((x, i) => (Name: x, Number: i + 1)).DistinctBy(x => x.Name).ToDictionary(x => x.Name, x => x.Number, StringComparer.Ordinal);
         Volatile.Write(ref this.names, listed);
+    }
+
+
+    // the token may have been overheard: only this process has the key
+    void ProveResume(PeerMessage challenge)
+    {
+        if (this.resuming && this.resumeKey is { } key && this.resumeToken is { } token)
+        {
+            var proof = new PeerSend(PeerMessageKind.ResumeProof, challenge.Id, null, key.Sign(challenge.Payload.Span, token));
+            lock (this.sendLock)
+                this.connection.Send(proof);
+        }
     }
 
 

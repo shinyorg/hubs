@@ -99,6 +99,11 @@ public sealed record HubHandshake(
     /// The compression the client can do (<see cref="Shiny.UniversalHubs.Protocol.HandshakeInfo.Compression"/>)
     /// </summary>
     public string? Compression { get; init; }
+
+    /// <summary>
+    /// The key the client proves itself with to resume (<see cref="Shiny.UniversalHubs.Protocol.HandshakeInfo.ResumeKey"/>)
+    /// </summary>
+    public string? ResumeKey { get; init; }
 }
 
 

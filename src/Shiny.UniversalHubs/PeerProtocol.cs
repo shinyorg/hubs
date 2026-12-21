@@ -208,7 +208,10 @@ public enum PeerMessageKind : byte
     ClientCallError = 0x17,     // the client's handler failed - id = the call's, payload = PeerError
     Send = 0x18,                // a one-way call: name = method, payload = arguments - never answered, not even with an error
 
+    ResumeProof = 0x19,         // the signature over a ResumeChallenge - id = the Resume's; answered with a HandshakeReply
+
     // host -> client
+    ResumeChallenge = 0x03,     // instead of a reply to a Resume: what to sign, id = the Resume's - only when the handshake had a ResumeKey
     HandshakeReply = 0x02,      // payload = PeerHandshakeReply
     Completion = 0x20,          // payload = the result, empty for Task
     StreamItem = 0x21,          // payload = the item

@@ -95,6 +95,9 @@ internal sealed class PeerHostSession(
     // the hub's names by number, once the reply that lists them is on its way
     // what the two sides agreed to compress from - null when they don't
     int? compressFrom;
+    // a resume waiting for the client's signature
+    ChallengedResume? challenged;
+    sealed record ChallengedResume(PeerMessage Resume, HubResumeChallenge Challenge);
     IReadOnlyDictionary<string, int>? numbers;
 
 
@@ -198,6 +201,11 @@ internal sealed class PeerHostSession(
 
             case PeerMessageKind.Resume:
                 _ = this.Resume(message);
+                break;
+
+            case PeerMessageKind.ResumeProof:
+                if (Interlocked.Exchange(ref this.challenged, null) is { } asked)
+                    _ = this.Resume(asked.Resume, asked.Challenge.Answer(message.Payload));
                 break;
 
             case PeerMessageKind.Invoke:
@@ -525,6 +533,7 @@ internal sealed class PeerHostSession(
         {
             ClientCalls = handshake.ClientCalls,
             Compression = handshake.Compression,
+            ResumeKey = handshake.ResumeKey,
             Serializers = handshake.Serializers,
             // what the acceptor said, then what the transport itself was handed (eg. AcceptAsync's properties) over it
             HostProperties = HubAcceptResult.Merge(accepted.HostProperties, hostProperties ?? transport.HostProperties)
@@ -538,7 +547,7 @@ internal sealed class PeerHostSession(
     /// A client whose session dropped, back on this new one with its resume token. Accepted, this session takes over the
     /// held connection - its id, groups and Items - the reply goes out, then the pushes it missed.
     /// </summary>
-    async Task Resume(PeerMessage message)
+    async Task Resume(PeerMessage message, HubResumeProof? proof = null)
     {
         if (Interlocked.Exchange(ref this.handshaking, 1) == 1)
         {
@@ -557,6 +566,15 @@ internal sealed class PeerHostSession(
         }
 
         var hub = transport.FindRunning(message.Name);
+        if (proof == null && resume != null && hub?.Endpoint.ChallengeResume(resume.Token) is { } challenge)
+        {
+            // back here with the answer - until then it is still a session that hasn't finished its handshake
+            Volatile.Write(ref this.challenged, new ChallengedResume(message, challenge));
+            Volatile.Write(ref this.handshaking, 0);
+            this.Send(PeerMessageKind.ResumeChallenge, message.Id, null, challenge.Nonce);
+            return;
+        }
+
         string? rejection;
         if (resume == null)
             rejection = "Malformed resume";
@@ -571,7 +589,8 @@ internal sealed class PeerHostSession(
                 var accepted = await this.Accept(hub, null).ConfigureAwait(false);
                 rejection = accepted.IsAccepted ? null : accepted.Reason;
                 if (accepted.IsAccepted)
-                    rejection = await hub.Endpoint.Resume(resume.Token, transport.ConnectionPrefix, this, connectionId =>
+                {
+                    Func<string, Task> resumed = connectionId =>
                     {
                         // under the hub's send lock: this session is the connection now, and its reply goes ahead of the replay
                         this.ConnectionId = connectionId;
@@ -579,7 +598,12 @@ internal sealed class PeerHostSession(
                         this.peer = transport.CreatePeer(connection);
                         this.Reply(message.Id, null, resume.Token, hub);
                         return Task.CompletedTask;
-                    }, this.lifetime.Token).ConfigureAwait(false);
+                    };
+                    rejection = await (proof == null
+                        ? hub.Endpoint.Resume(resume.Token, transport.ConnectionPrefix, this, resumed, this.lifetime.Token)
+                        : hub.Endpoint.Resume(proof, transport.ConnectionPrefix, this, resumed, this.lifetime.Token)
+                    ).ConfigureAwait(false);
+                }
             }
             catch (Exception ex)
             {

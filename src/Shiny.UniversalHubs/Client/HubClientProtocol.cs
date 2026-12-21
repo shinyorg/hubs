@@ -21,6 +21,7 @@ internal sealed class HubClientProtocol(
     readonly SemaphoreSlim writeLock = new(1, 1);
     readonly MessageReassembler reassembler = new(options.MaxPayloadSize, options.ReassemblyTimeout, options.MaxPartialMessages) { TakesCompressed = true };
     int? compressFrom;
+    HubResumeKey? resumeKey;
     int nextId;
 
     public int Mtu { get; set; } = 23;
@@ -179,7 +180,8 @@ internal sealed class HubClientProtocol(
 
     public async Task<HandshakeAck> Handshake(HandshakeInfo info, CancellationToken cancellationToken)
     {
-        var reply = await this.Call(FrameKind.Handshake, null, ProtocolSerializer.Serialize(info with { Compression = HubCompression.Deflate }), cancellationToken).ConfigureAwait(false);
+        this.resumeKey = info.Resumable ? HubResumeKey.Create() : null;
+        var reply = await this.Call(FrameKind.Handshake, null, ProtocolSerializer.Serialize(info with { Compression = HubCompression.Deflate, ResumeKey = this.resumeKey?.PublicKey }), cancellationToken).ConfigureAwait(false);
         return reply.Kind == FrameKind.HandshakeAck
             ? this.ReadAck(reply)
             : throw Unexpected(reply);
@@ -193,6 +195,9 @@ internal sealed class HubClientProtocol(
     public async Task<HandshakeAck> Resume(ResumeInfo info, CancellationToken cancellationToken)
     {
         var reply = await this.Call(FrameKind.Resume, null, ProtocolSerializer.Serialize(info), cancellationToken).ConfigureAwait(false);
+        if (reply.Kind == FrameKind.ResumeChallenge && this.resumeKey is { } key)
+            reply = await this.Call(FrameKind.ResumeProof, null, key.Sign(reply.Payload.Span, info.Token), cancellationToken).ConfigureAwait(false);
+
         return reply.Kind == FrameKind.HandshakeAck
             ? this.ReadAck(reply)
             : throw Unexpected(reply);

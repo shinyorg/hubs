@@ -35,6 +35,12 @@ public sealed record HandshakeInfo(
     public string? Compression { get; init; }
 
     /// <summary>
+    /// A public key the client made for this connection (P-256, SubjectPublicKeyInfo, base64). With one, only a client that
+    /// signs the host's challenge resumes the connection. Null from a client that can't (a browser), whose token has to do.
+    /// </summary>
+    public string? ResumeKey { get; init; }
+
+    /// <summary>
     /// Values the host app attached to the connection when it accepted it (eg. HttpHostTransport.AcceptAsync after the
     /// app authenticated the request) - trusted, unlike <see cref="Properties"/>, which the client sent. Never on the
     /// wire; null when the transport has none. Becomes <see cref="HubConnectedClient.HostProperties"/>.

@@ -233,6 +233,19 @@ public interface IHubEndpoint
         => Task.FromResult<string?>("This host can't resume connections");
 
     /// <summary>
+    /// What a client with this resume token must sign first, for a connection whose handshake had a
+    /// <see cref="HandshakeInfo.ResumeKey"/> - null when the token is enough, or isn't known. Without the answer,
+    /// <see cref="Resume(string, string, IHubPeerChannel, Func{string, Task}, CancellationToken)"/> refuses such a connection.
+    /// </summary>
+    HubResumeChallenge? ChallengeResume(string resumeToken) => null;
+
+    /// <summary>
+    /// Resumes with the client's answer to <see cref="ChallengeResume"/>
+    /// </summary>
+    Task<string?> Resume(HubResumeProof proof, string connectionIdPrefix, IHubPeerChannel channel, Func<string, Task> accepted, CancellationToken cancellationToken)
+        => Task.FromResult<string?>("This host can't resume connections");
+
+    /// <summary>
     /// The client renamed itself: runs ValidateClient with the new name, then OnRenamedAsync. Returns null when renamed,
     /// otherwise why it was refused - relay it to the client as a <see cref="HubRemoteException"/> of type
     /// <see cref="HubRemoteException.RenameRefused"/>.

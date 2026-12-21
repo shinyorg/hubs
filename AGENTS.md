@@ -153,6 +153,8 @@ exists on its own: its hubs, generator, files and media channels are the core he
     never sends what the host didn't announce. The other way round, `HandshakeInfo.ClientCalls` / `HubHandshake.ClientCalls`
     say the client answers client calls; the host never calls a client that didn't.
   - HTTP: `UniversalHubProtocol.Version` - the WebSocket and SSE routes and the mDNS TXT keys (`sse` lists the SSE hubs).
+  - Resumes are signed (`HubResumeProof.cs`): the handshake's `ResumeKey`, then `ResumeChallenge` / `ResumeProof`. The core
+    refuses a keyed connection without its proof, whatever the transport did. Browsers send no key.
   - Compression (`HubCompression`, `hub.Compress<T>`): offered in the handshake (`Compression`), agreed by `CompressFrom` in the
     reply, marked by the high bit of the kind on both wires - so kinds stay below 0x80. The size limit is on the unpacked data.
     Deflate only: .NET has no Brotli in a browser.

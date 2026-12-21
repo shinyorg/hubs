@@ -220,7 +220,12 @@ internal sealed class FrameHostSession
                     break;
 
                 case FrameKind.Resume:
-                    await this.OnResume(link, message).ConfigureAwait(false);
+                    await this.OnResume(link, message, null).ConfigureAwait(false);
+                    break;
+
+                case FrameKind.ResumeProof:
+                    if (link.TakeChallenge() is { } challenged)
+                        await this.OnResume(link, message with { Payload = challenged.Resume }, challenged.Challenge.Answer(message.Payload)).ConfigureAwait(false);
                     break;
 
                 case FrameKind.Cancel:
@@ -396,7 +401,7 @@ internal sealed class FrameHostSession
     /// A client back on a new link with its resume token. Accepted, the held connection moves onto this link - same
     /// connection id, groups and Items - the ack goes out, then the pushes it missed.
     /// </summary>
-    async Task OnResume(FrameHostLink link, HubMessage message)
+    async Task OnResume(FrameHostLink link, HubMessage message, HubResumeProof? proof)
     {
         ResumeInfo? info = null;
         try
@@ -417,6 +422,12 @@ internal sealed class FrameHostSession
             rejection = $"Unsupported protocol version {info.ProtocolVersion}";
         else if (link.ConnectionId != null)
             rejection = "Already connected";
+        else if (proof == null && this.endpoint.ChallengeResume(info.Token) is { } challenge)
+        {
+            link.Challenge(message.Payload, challenge);
+            await this.Send(link, FrameKind.ResumeChallenge, message.MessageId, null, challenge.Nonce, this.lifetime.Token).ConfigureAwait(false);
+            return;
+        }
         else if (await this.AskAcceptor(link, null).ConfigureAwait(false) is { IsAccepted: false } refused)
             // asked again on a resume, so a client refused since can't come back
             rejection = refused.Reason;
@@ -424,6 +435,7 @@ internal sealed class FrameHostSession
         {
             rejection = await this.endpoint.Resume(
                 info.Token,
+                proof,
                 // only a connection made over these frames resumes over them
                 "",
                 channel => channel is FrameHostLink.LinkChannel own && ReferenceEquals(own.Session, this),
@@ -643,6 +655,30 @@ internal sealed class FrameHostLink
     public int? CompressFrom { get; set; }
 
     public string? ResumeToken { get; set; }
+
+    (ReadOnlyMemory<byte> Resume, HubResumeChallenge Challenge)? challenged;
+
+    /// <summary>
+    /// A resume on this link waits for the client's signature
+    /// </summary>
+    public void Challenge(ReadOnlyMemory<byte> resume, HubResumeChallenge challenge)
+    {
+        lock (this.Reassembler)
+            this.challenged = (resume, challenge);
+    }
+
+    /// <summary>
+    /// The resume that waited - once: a challenge is good for one answer
+    /// </summary>
+    public (ReadOnlyMemory<byte> Resume, HubResumeChallenge Challenge)? TakeChallenge()
+    {
+        lock (this.Reassembler)
+        {
+            var waiting = this.challenged;
+            this.challenged = null;
+            return waiting;
+        }
+    }
 
     /// <summary>
     /// Issued in the handshake ack when the host serves BLE media channels - the client's first frame on that channel
