@@ -121,6 +121,7 @@ public sealed class UniversalServerBuilder
     public UniversalServerBuilder AddTransport<TTransport>() where TTransport : class, IHubTransport;
     public UniversalServerBuilder Accept(Func<HubAcceptContext, CancellationToken, ValueTask<HubAcceptResult>> accept);   // one per server
     public UniversalServerBuilder Accept<TAcceptor>() where TAcceptor : class, IHubAcceptor;                            // from DI
+    public UniversalServerBuilder Accept(Func<IServiceProvider, IHubAcceptor> create);
     // transport packages: .BluetoothLE(o => ...), .Http(o => ...), .HttpServer(http => ...), .Multipeer(type, o => ...), .Nearby(id, o => ...)
 }
 
@@ -130,6 +131,11 @@ public sealed class UniversalHubBuilder
     public UniversalHubBuilder MaxClients(int? maxClients);                              // default 8, across transports
     public UniversalHubBuilder ValidateClient(Func<HandshakeInfo, string?> validate);
     public UniversalHubBuilder Serializer(IHubSerializer serializer);
+    public UniversalHubBuilder MaxConcurrentCalls(int? max, int waiting = 64);           // default 16 per client; then TooManyCalls
+    public UniversalHubBuilder MaxConcurrentStreams(int? max);                           // default 16 per client
+    public UniversalHubBuilder CallsInOrder();                                           // one call at a time per client
+    public UniversalHubBuilder DetailedErrors(bool enabled = true);                      // development: every exception's message
+    public UniversalHubBuilder AllowAnyone();                                            // no warning about an unguarded hub
     public UniversalHubBuilder UseTransport<TTransport>(object? settings = null) where TTransport : class, IHubTransport;
     // transport packages: .UseBluetoothLE(service, characteristic, advertise), .UseHttp(type, allowTunnel, serverSentEvents), .UseHttpSse(type, allowTunnel), .UseMultipeer(), .UseNearby()
 }
@@ -143,6 +149,8 @@ public class UniversalServerOptions
     public Func<HubConnection, string?>? GetUserId { get; set; }        // default: authenticated ClaimsPrincipal name (HTTP), else null; throw to refuse
     public TimeSpan ClientCallTimeout { get; set; } = 30s;              // client calls -> TimeoutException; <= 0 waits while connected
     public TimeSpan AcceptTimeout { get; set; } = 30s;                  // the acceptor's limit, then refused; <= 0 waits
+    public TimeSpan HandshakeTimeout { get; set; } = 10s;               // a peer that never hand-shakes is dropped; <= 0 waits
+    public int MaxPendingHandshakes { get; set; } = 32;                 // per hub over HTTP, per transport otherwise
     public Func<UniversalHubFileRequest, bool>? AuthorizeFile { get; set; }
     public HubFileTransferOptions? FileTransfers { get; }
     public UniversalServerOptions EnableFileTransfers(string rootDirectory, Action<HubFileTransferOptions>? configure = null);
@@ -497,6 +505,8 @@ public class HttpTransportOptions
     public bool ManageHttpServer { get; set; } = true;
     public bool ExternalServer { get; set; }                    // the app's own HttpServer + AcceptAsync: no server, routes or mDNS here
     public IList<string> DynamicServiceTypes { get; }
+    public HttpTransportOptions AllowedOrigins(params IEnumerable<string> origins);   // web pages other than this server's own
+    public HttpTransportOptions AllowAnyOrigin();
 }
 public sealed class HttpClientTransportOptions
 {
@@ -703,7 +713,13 @@ public static class MeshProtocol
 
 ```csharp
 public class HubException : Exception;                          // "Host refused: ..." for refusals
-public class HubRemoteException : HubException { public string RemoteErrorType { get; } }
+public class HubRemoteException : HubException
+{
+    public string RemoteErrorType { get; }                      // the HubException's class name, or one of these
+    public const string RenameRefused, CallFailed, TooManyCalls; // "HubRenameRefused", "HubCallFailed", "HubTooManyCalls"
+}
+public static class HubDiagnostics { public const string Name = "Shiny.UniversalHubs"; }   // the Meter and ActivitySource
+// shiny.hubs.connections, .call.duration, .call.refused, .push.sent, .io, .queued, .client.round_trip
 public class HubDisconnectedException : HubException { public HubDisconnect? Disconnect { get; } }
 public class HubFileTransferNotSupportedException : HubException;
 public class HubProtocolOptions { int MaxPayloadSize = 256 KB; TimeSpan ReassemblyTimeout = 30s; TimeSpan RequestTimeout = 30s; int MaxPartialMessages = 16; }

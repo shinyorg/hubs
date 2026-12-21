@@ -172,6 +172,26 @@ await host.StartHub<GameHub, NearbyHostTransport>();
   from extensions: `connection.Peripheral()` (BLE), `connection.HttpContext()` (the WebSocket's request: user, headers),
   `connection.MultipeerPeer()`, `connection.NearbyPeer()`.
 
+### Limits, errors and metrics
+
+```csharp
+.AddHub<GameHub>("game", hub => hub
+    .MaxConcurrentCalls(16)        // the default, for each client: the next 64 wait their turn, then calls are refused
+    .MaxConcurrentStreams(16)      // counted on their own
+    .CallsInOrder()                // instead: one call at a time for each client, in the order it made them
+    .AllowAnyone()                 // it is meant to be open: no warning about it
+    .DetailedErrors())             // development only
+```
+
+- **Only a `HubException`'s message reaches the client.** Any other exception becomes "The call failed" with an id that is
+  in the host's log, and `RemoteErrorType` `HubCallFailed`. Throw `HubException` for anything the client should read, in
+  `OnConnectedAsync`, `OnRenamedAsync` and `GetUserId` too. `DetailedErrors()` sends everything.
+- **A peer that connects and never hand-shakes** is dropped after `UniversalServerOptions.HandshakeTimeout` (10 seconds), and
+  at most `MaxPendingHandshakes` (32) may be waiting: one more drops the oldest.
+- **Metrics and traces** are published by a `Meter` and an `ActivitySource` named `Shiny.UniversalHubs`
+  (`HubDiagnostics.Name`): connections, calls and their duration, refused calls, pushes, bytes, queued bytes and the
+  client's round trip. Tags name the hub, method and transport, never a connection or user.
+
 ### Bluetooth LE
 
 ```csharp
@@ -213,6 +233,10 @@ server.HttpServer(http => http.AddQuickTunnel());   // the HttpServer itself: po
   of anything you share - `connection.HttpContext()` has the request's user.
 - Clients connect to an address you have with `HttpHubHost.FromUrl(new Uri("https://abc.a.pinggy.link"))`.
 - **`connection.HttpContext()`** is the request the client connected with (its `User`, headers), on both HTTP transports.
+
+- **Web pages:** a browser lets any page connect to any address, so a page may only use a hub its own server serves. Allow
+  others with `server.Http(o => o.AllowedOrigins("https://app.example.com"))`, or `AllowAnyOrigin()`. Anything else gets 403.
+  Native apps send no `Origin` and are unaffected.
 
 #### On your own HttpServer
 

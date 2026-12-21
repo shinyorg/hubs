@@ -219,6 +219,10 @@ triggers:
   - MeshBuilder
   - MeshOptions
   - IMeshHandler
+  - HubDiagnostics
+  - MaxConcurrentCalls
+  - CallsInOrder
+  - AllowedOrigins
   - IMeshRequestHandler
   - IMeshFileHandler
   - IMeshTrust
@@ -384,6 +388,18 @@ Rules:
 - A transport that can't start is skipped while another starts; one the platform lacks reports `IsSupported = false`.
 - In a hub: `connection.Transport is BleHostTransport`, `connection.Peripheral()`, `connection.HttpContext()`,
   `connection.MultipeerPeer()`, `connection.NearbyPeer()`.
+
+### Limits, errors, metrics
+- `hub.MaxConcurrentCalls(16)` (default, per client; next 64 wait, then `HubRemoteException.TooManyCalls`),
+  `hub.MaxConcurrentStreams(16)`, `hub.CallsInOrder()` (one at a time, in order; don't await something that needs another
+  call from the same client).
+- **Throw `HubException` for anything a client should read.** Other exceptions reach it as `HubCallFailed` with an id from the
+  host's log - also from `OnConnectedAsync`, `OnRenamedAsync`, `GetUserId`. `hub.DetailedErrors()` for development only.
+- A hub with no acceptor and no `ValidateClient` logs a warning at start; `hub.AllowAnyone()` when that is intended.
+- `UniversalServerOptions.HandshakeTimeout` (10 s) and `MaxPendingHandshakes` (32) bound connections that never hand-shake.
+- Web pages from another origin get 403: `server.Http(o => o.AllowedOrigins("https://app.example.com"))` (a Blazor dev server
+  needs it), `AllowAnyOrigin()`. Native apps aren't affected. Applies to `AcceptAsync` / `OpenAsync` too.
+- OpenTelemetry: `AddMeter(HubDiagnostics.Name)`, `AddSource(HubDiagnostics.Name)`.
 
 ### BLE specifics
 
