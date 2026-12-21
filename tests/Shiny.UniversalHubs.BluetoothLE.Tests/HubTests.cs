@@ -161,7 +161,7 @@ public class HubTests : IAsyncLifetime
     {
         var hub = await this.Connect();
         var ex = await Assert.ThrowsAsync<HubRemoteException>(() => hub.Fail());
-        Assert.Equal(nameof(InvalidOperationException), ex.RemoteErrorType);
+        Assert.Equal(nameof(HubException), ex.RemoteErrorType);
         Assert.Equal("boom", ex.Message);
     }
 

@@ -44,7 +44,7 @@ public class GameHub(GameSession session) : UniversalHub<IGameHub>
     {
         var game = session.Game;
         if (await game.GetMark(this.Context.ConnectionId) == Mark.None)
-            throw new InvalidOperationException("Spectators can't start a rematch");
+            throw new HubException("Spectators can't start a rematch");
 
         await game.Rematch();
         await session.BroadcastState();

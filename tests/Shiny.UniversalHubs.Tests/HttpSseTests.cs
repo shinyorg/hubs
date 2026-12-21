@@ -133,7 +133,7 @@ public class HttpSseTests : IAsyncLifetime
         Assert.Contains("record:void works", this.log.Entries);
 
         var errors = await Assert.ThrowsAsync<HubRemoteException>(() => client.Hub.Fail());
-        Assert.Equal(nameof(InvalidOperationException), errors.RemoteErrorType);
+        Assert.Equal(nameof(HubException), errors.RemoteErrorType);
     }
 
 

@@ -169,7 +169,7 @@ public class DynamicHubTests : IAsyncLifetime
         Assert.Equal([1, 2, 3], items);
 
         var failed = await Assert.ThrowsAsync<HubRemoteException>(() => client.Hub.Fail());
-        Assert.Equal(nameof(InvalidOperationException), failed.RemoteErrorType);
+        Assert.Equal(nameof(HubException), failed.RemoteErrorType);
         Assert.Equal("boom", failed.Message);
 
         var rule = await Assert.ThrowsAsync<HubRemoteException>(() => client.Hub.Rule());
@@ -443,7 +443,7 @@ public class DynamicHubTests : IAsyncLifetime
                     throw new HubRemoteException("GameRule", "Not your turn");
 
                 default:
-                    throw new InvalidOperationException("boom");
+                    throw new HubException("boom");
             }
         }
 
@@ -461,7 +461,7 @@ public class DynamicHubTests : IAsyncLifetime
         public Task OnConnectedAsync(HubConnection connection)
         {
             if (this.RefuseWith != null)
-                throw new InvalidOperationException(this.RefuseWith);
+                throw new HubException(this.RefuseWith);
 
             this.Add($"connected:{connection.Client.Name}:{TransportAssert.Name(connection.Transport)}");
             return Task.CompletedTask;

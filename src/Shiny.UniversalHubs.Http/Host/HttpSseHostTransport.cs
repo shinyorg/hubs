@@ -186,6 +186,9 @@ public sealed class HttpSseHostTransport : IHubTransport, IDynamicHubTransport, 
 
     async Task Serve(HttpContext ctx, string? hubName, IReadOnlyDictionary<string, string>? properties, CancellationToken cancellationToken)
     {
+        if (!this.server.CheckOrigin(ctx))
+            return;
+
         var hub = this.FindHub(hubName, ctx);
         if (hub == null)
         {
@@ -217,7 +220,7 @@ public sealed class HttpSseHostTransport : IHubTransport, IDynamicHubTransport, 
                 this.sessions.Add(session);
 
             this.logger?.LogDebug("HTTP SSE session {Id} from {Remote} for {Hub}", session.ConnectionId, remote, hub.Name);
-            connection.Start(session);
+            session.Start();
 
             var keepAlive = line.KeepAlive(KeepAliveInterval);
             try
@@ -316,6 +319,9 @@ public sealed class HttpSseHostTransport : IHubTransport, IDynamicHubTransport, 
     /// </summary>
     SseLine? FindLine(HttpContext ctx, string? hubName, string? id)
     {
+        if (!this.server.CheckOrigin(ctx))
+            return null;
+
         var hub = this.FindHub(hubName, ctx);
         SseLine? line = null;
         if (hub != null && id != null && this.lines.TryGetValue(id, out var found) && ReferenceEquals(found.Hub, hub))
@@ -423,6 +429,7 @@ public sealed class HttpSseHostTransport : IHubTransport, IDynamicHubTransport, 
         public UniversalServerOptions ServerOptions => http.ServerOptions;
         public ILogger? Logger => http.Logger;
         public IHubBinding Requested => hub;
+        public object PendingScope => hub;
 
         public IHubBinding? FindRunning(string? key)
             => hub.Key.Equals(key, StringComparison.OrdinalIgnoreCase) && http.IsRunning(hub) ? hub : null;

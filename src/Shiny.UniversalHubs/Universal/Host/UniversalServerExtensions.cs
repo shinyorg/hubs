@@ -202,6 +202,17 @@ public sealed class UniversalServerBuilder
     }
 
 
+    /// <summary>
+    /// The app's say over who gets in, created once by <paramref name="create"/> - no reflection in the container
+    /// </summary>
+    public UniversalServerBuilder Accept(Func<IServiceProvider, IHubAcceptor> create)
+    {
+        ArgumentNullException.ThrowIfNull(create);
+        this.SetAcceptor(services => services.AddSingleton(create));
+        return this;
+    }
+
+
     void SetAcceptor(Action<IServiceCollection> register)
     {
         if (this.AcceptorRegistration != null)
@@ -365,6 +376,66 @@ public sealed class UniversalHubBuilder
     {
         ArgumentNullException.ThrowIfNull(validate);
         this.Options.ValidateClient = validate;
+        return this;
+    }
+
+
+    /// <summary>
+    /// How many calls one client may have running at once - 16 unless set, null for no limit. The next
+    /// <paramref name="waiting"/> wait their turn, in the order they were made; past that a call fails with
+    /// HubRemoteException.TooManyCalls. Streams have their own limit (<see cref="MaxConcurrentStreams"/>).
+    /// </summary>
+    public UniversalHubBuilder MaxConcurrentCalls(int? max, int waiting = 64)
+    {
+        if (max < 1)
+            throw new ArgumentOutOfRangeException(nameof(max), "MaxConcurrentCalls must be at least 1, or null for no limit");
+        ArgumentOutOfRangeException.ThrowIfNegative(waiting);
+
+        this.Options.MaxConcurrentCalls = max;
+        this.Options.MaxWaitingCalls = waiting;
+        return this;
+    }
+
+
+    /// <summary>
+    /// How many streams one client may have running at once - 16 unless set, null for no limit
+    /// </summary>
+    public UniversalHubBuilder MaxConcurrentStreams(int? max)
+    {
+        if (max < 1)
+            throw new ArgumentOutOfRangeException(nameof(max), "MaxConcurrentStreams must be at least 1, or null for no limit");
+
+        this.Options.MaxConcurrentStreams = max;
+        return this;
+    }
+
+
+    /// <summary>
+    /// Runs each client's calls one at a time, in the order it made them - without it, calls sent back to back overlap and
+    /// can finish in any order. Streams still run beside them. A method must not wait for something that needs another
+    /// call from the same client (a client call whose handler calls the hub back): that call waits for the method.
+    /// </summary>
+    public UniversalHubBuilder CallsInOrder() => this.MaxConcurrentCalls(1, this.Options.MaxWaitingCalls);
+
+
+    /// <summary>
+    /// Sends clients the type and message of every exception a method throws. Without it only a HubException's message is
+    /// sent; anything else becomes "The call failed" with an id that is in the host's log. For development only.
+    /// </summary>
+    public UniversalHubBuilder DetailedErrors(bool enabled = true)
+    {
+        this.Options.DetailedErrors = enabled;
+        return this;
+    }
+
+
+    /// <summary>
+    /// Says the hub is meant to be open to anyone who can reach it. A hub with no acceptor and no ValidateClient logs a
+    /// warning when it starts; this silences it.
+    /// </summary>
+    public UniversalHubBuilder AllowAnyone()
+    {
+        this.Options.AllowAnyone = true;
         return this;
     }
 

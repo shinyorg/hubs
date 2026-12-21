@@ -65,7 +65,7 @@ public class TestHub(HubLog log) : UniversalHub<ITestHub>
     public override Task OnRenamedAsync(string? previousName)
     {
         if (this.Context.Client.Name == "Boom")
-            throw new InvalidOperationException("Not that name");
+            throw new HubException("Not that name");
 
         log.Add($"renamed:{previousName}->{this.Context.Client.Name}");
         return Task.CompletedTask;
@@ -81,7 +81,7 @@ public class TestHub(HubLog log) : UniversalHub<ITestHub>
         return Task.CompletedTask;
     }
 
-    public Task Fail() => throw new InvalidOperationException("boom");
+    public Task Fail() => throw new HubException("boom");
 
     // the hub may omit the contract's CancellationToken parameter ... or take it, like here
     public async Task<string> Slow(int delayMs, CancellationToken cancellationToken)

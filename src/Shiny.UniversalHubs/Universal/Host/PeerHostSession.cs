@@ -21,6 +21,12 @@ internal interface IPeerHostTransport
     /// </summary>
     string ConnectionPrefix { get; }
 
+    /// <summary>
+    /// What a session that hasn't finished its handshake counts against - the hub an HTTP request named, null for the
+    /// whole transport
+    /// </summary>
+    object? PendingScope => null;
+
     UniversalHubHost Host { get; }
     UniversalServerOptions ServerOptions { get; }
     ILogger? Logger { get; }
@@ -98,11 +104,68 @@ internal sealed class PeerHostSession(
 
     ILogger? Logger => transport.Logger;
 
+    /// <summary>
+    /// Connected, and not (yet) in a hub
+    /// </summary>
+    internal bool IsPending => this.Binding == null && Volatile.Read(ref this.closed) == 0;
+
+    internal long Opened { get; } = Stopwatch.GetTimestamp();
+
+
+    /// <summary>
+    /// Starts the connection. A peer that never hand-shakes is dropped, and so is the oldest of too many that haven't yet.
+    /// Call it once the transport lists the session.
+    /// </summary>
+    public void Start()
+    {
+        connection.Start(this);
+        _ = this.EnforceHandshake();
+
+        var pending = transport.Sessions.Where(x => x.IsPending && ReferenceEquals(x.PeerTransport.PendingScope, transport.PendingScope)).ToList();
+        // every one past the limit: two arriving together would otherwise both pick the same oldest
+        foreach (var oldest in pending.OrderBy(x => x.Opened).Take(pending.Count - transport.ServerOptions.MaxPendingHandshakes))
+        {
+            oldest.Logger?.LogWarning("More than {Max} connections haven't finished their handshake - dropping the oldest", transport.ServerOptions.MaxPendingHandshakes);
+            oldest.Close();
+        }
+    }
+
+
+    async Task EnforceHandshake()
+    {
+        var timeout = transport.ServerOptions.HandshakeTimeout;
+        if (timeout <= TimeSpan.Zero)
+            return;
+
+        try
+        {
+            await Task.Delay(timeout, this.lifetime.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        // sent and still being decided (by a person, perhaps) is the acceptor's time, not the peer's
+        if (Volatile.Read(ref this.handshaking) == 0)
+        {
+            this.Logger?.LogInformation("Dropping {Peer}: no handshake within {Timeout}", connection.RemoteName, timeout);
+            this.Close();
+        }
+    }
+
+
+    /// <summary>
+    /// What a peer may be told about a failure outside the hub's own code
+    /// </summary>
+    static string Relayable(Exception ex) => ex is HubException ? ex.Message : "The host could not do that";
+
 
     // ---- from the client ----
 
     public void Received(ReadOnlyMemory<byte> data)
     {
+        HubDiagnostics.Moved(data.Length, true, this.Binding?.Name, transport.HubTransport);
         PeerMessage message;
         try
         {
@@ -392,7 +455,7 @@ internal sealed class PeerHostSession(
             catch (Exception ex)
             {
                 this.Logger?.LogWarning(ex, "Handshake from {Peer} failed", connection.RemoteName);
-                rejection = ex.Message;
+                rejection = Relayable(ex);
             }
             if (rejection != null)
             {
@@ -481,7 +544,7 @@ internal sealed class PeerHostSession(
             catch (Exception ex)
             {
                 this.Logger?.LogWarning(ex, "Resume from {Peer} failed", connection.RemoteName);
-                rejection = ex.Message;
+                rejection = Relayable(ex);
             }
         }
 
@@ -645,7 +708,8 @@ internal sealed class PeerHostSession(
         }
         catch (Exception ex) when (!this.lifetime.IsCancellationRequested)
         {
-            this.SendError(message.Id, HubRemoteException.TypeOf(ex), ex.Message);
+            this.Logger?.LogWarning(ex, "Renaming {Peer} failed", connection.RemoteName);
+            this.SendError(message.Id, HubRemoteException.TypeOf(ex), Relayable(ex));
         }
     }
 
@@ -799,7 +863,7 @@ internal sealed class PeerHostSession(
         catch (Exception ex)
         {
             this.Logger?.LogWarning(ex, "Storing {File} from {Peer} failed", upload.Name, connection.RemoteName);
-            done = new PeerFileDone(false, ex.Message, 0);
+            done = new PeerFileDone(false, Relayable(ex), 0);
         }
         finally
         {
@@ -882,6 +946,7 @@ internal sealed class PeerHostSession(
         // one message at a time, so a session's messages leave in the order they were made
         lock (this.sendLock)
             connection.Send(message);
+        HubDiagnostics.Moved(message.Length, false, this.Binding?.Name, transport.HubTransport);
     }
 
 

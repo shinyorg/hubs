@@ -109,7 +109,7 @@ public class TestHub(HubLog log) : UniversalHub<ITestHub>
         return Task.CompletedTask;
     }
 
-    public Task Fail() => throw new InvalidOperationException("boom");
+    public Task Fail() => throw new HubException("boom");
 
     public async IAsyncEnumerable<int> Count(int to, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
@@ -127,7 +127,7 @@ public class TestHub(HubLog log) : UniversalHub<ITestHub>
             await Task.Yield();
             yield return i;
         }
-        throw new ArgumentException("ran out");
+        throw new HubException("ran out");
     }
 
     public Task JoinGroup(string group) => this.Groups.AddToGroupAsync(this.Context.ConnectionId, group);

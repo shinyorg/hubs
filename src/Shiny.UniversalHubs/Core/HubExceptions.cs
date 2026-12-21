@@ -29,6 +29,17 @@ public class HubRemoteException(string remoteErrorType, string message) : HubExc
     /// </summary>
     public const string RenameRefused = "HubRenameRefused";
 
+    /// <summary>
+    /// The <see cref="RemoteErrorType"/> of a call that failed with something other than a <see cref="HubException"/>. What
+    /// went wrong stays on the host: the message holds only an id that is also in the host's log.
+    /// </summary>
+    public const string CallFailed = "HubCallFailed";
+
+    /// <summary>
+    /// The <see cref="RemoteErrorType"/> of a call refused because this client already had too many running and waiting
+    /// </summary>
+    public const string TooManyCalls = "HubTooManyCalls";
+
     public string RemoteErrorType { get; } = remoteErrorType;
 
     /// <summary>

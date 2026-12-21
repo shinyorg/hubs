@@ -39,7 +39,7 @@ public class AbortingHub : UniversalHub<IAbortingHub>
         await Task.Yield();
         yield return 1;
         this.Context.Abort("failed");
-        throw new InvalidOperationException("after abort");
+        throw new HubException("after abort");
     }
 }
 

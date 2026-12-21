@@ -121,7 +121,7 @@ public class HubRuntimeFixesTests : IAsyncLifetime
         Assert.Null(await this.runtime.Connect("c1", Info("A"), new StubChannel(), null));
 
         var stream = this.runtime.StartStream("c1", "Fail", HubArgumentWriter.Empty, TestContext.Current.CancellationToken);
-        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        await Assert.ThrowsAsync<HubException>(async () =>
         {
             await foreach (var _ in stream.Items)
             {
@@ -231,7 +231,7 @@ public class HubRuntimeFixesTests : IAsyncLifetime
             {
                 await Task.Yield();
                 call.Context.Abort("failing");
-                throw new InvalidOperationException("after abort");
+                throw new HubException("after abort");
             }
 
             var to = int.Parse(Encoding.UTF8.GetString(call.Arguments[0].Span));

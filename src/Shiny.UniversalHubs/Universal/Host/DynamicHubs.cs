@@ -16,6 +16,11 @@ public sealed class DynamicHubOptions
     /// How many dynamic hubs may exist at once. An mDNS TXT record lists about six hubs per service type.
     /// </summary>
     public int MaxHubs { get; set; } = 6;
+
+    /// <summary>
+    /// Dynamic hubs are meant to be open to anyone who can reach them - silences the warning about a hub nothing guards
+    /// </summary>
+    public bool AllowAnyone { get; set; }
 }
 
 
@@ -335,7 +340,7 @@ internal sealed class DynamicHubRegistry(
             var entry = host.AddDynamic(
                 definition.Name,
                 definition.Name,
-                new HubOptions { MaxClients = definition.MaxClients },
+                new HubOptions { MaxClients = definition.MaxClients, AllowAnyone = options.AllowAnyone },
                 new HandlerAdapter(handler),
                 transports,
                 settings

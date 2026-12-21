@@ -185,6 +185,20 @@ internal sealed class HttpHubServer(
     /// The app runs the HttpServer (HttpTransportOptions.ExternalServer): there's none here to start, stop, route or
     /// advertise
     /// </summary>
+    /// <summary>
+    /// Whether the page this request came from may use the hubs - answers 403 when not
+    /// </summary>
+    public bool CheckOrigin(HttpContext ctx)
+    {
+        if (HttpOrigins.IsAllowed(options, ctx.Request.Headers["Origin"].ToString(), ctx.Request.Headers["Host"].ToString(), ctx.Request.IsHttps || ctx.Connection.IsTunneled))
+            return true;
+
+        logger?.LogWarning("Refused a web page from {Origin} - allow it with HttpTransportOptions.AllowedOrigins", ctx.Request.Headers["Origin"].ToString());
+        ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+        return false;
+    }
+
+
     public bool IsExternal => options.ExternalServer;
 
 

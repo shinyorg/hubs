@@ -37,7 +37,7 @@ public sealed class MeshInbox : IMeshHandler<MeshChat>, IMeshRequestHandler<Mesh
     public Task<MeshEchoReply> OnRequest(MeshMessage<MeshEcho> request, CancellationToken cancellationToken)
     {
         if (request.Body.Text == "boom")
-            throw new InvalidOperationException("boom");
+            throw new HubException("boom");
         return Task.FromResult(new MeshEchoReply(request.Body.Text.ToUpperInvariant(), request.From));
     }
 
@@ -330,7 +330,7 @@ public class MeshTests : IAsyncLifetime
 
         var failed = await Assert.ThrowsAsync<MeshRequestException>(() => a.Mesh.Ask<MeshEcho, MeshEchoReply>(c.Id, new MeshEcho("boom"), TestContext.Current.CancellationToken));
         Assert.Equal("boom", failed.Message);
-        Assert.Equal(typeof(InvalidOperationException).FullName, failed.RemoteErrorType);
+        Assert.Equal(nameof(HubException), failed.RemoteErrorType);
 
         // C's traffic taught A the way: through B, two hops
         var route = a.Mesh.Nodes.Single(x => x.NodeId == c.Id);

@@ -826,7 +826,7 @@ public sealed class BleHostTransport : IDynamicHubTransport, IPeerHostTransport,
         );
         this.linkSessions[session] = 0;
         this.logger?.LogDebug("L2CAP link session {Id} from {Peer}", session.ConnectionId, link.RemoteName);
-        connection.Start(session);
+        session.Start();
     }
 
 

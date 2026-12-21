@@ -52,6 +52,7 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
         this.options = options;
         this.Serializer = serializer;
         this.logger = logger;
+        HubDiagnostics.Track(this);
     }
 
 
@@ -372,6 +373,9 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
         if (peer.Channel == null)
             throw new HubException("The client has no link");
 
+        if (item.Kind == FrameKind.Push)
+            HubDiagnostics.Pushed(this.Name, item.Name, peer.Channel);
+
         return item.Kind == FrameKind.HostRenamed
             ? peer.Channel.HostRenamed(ProtocolSerializer.ReadRename(item.Payload).Name, cancellationToken)
             : peer.Channel.Push(item.Name ?? String.Empty, item.Payload, cancellationToken);
@@ -582,7 +586,7 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
         else if (peer.Client == null && hubOptions.MaxClients is { } max && this.ReadyPeers.Count() >= max)
             rejection = "Host is full";
         else
-            rejection = hubOptions.ValidateClient?.Invoke(info);
+            rejection = this.Validate(info);
 
         if (rejection == null && peer.Client == null)
         {
@@ -603,6 +607,34 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
     }
 
 
+    string? Validate(HandshakeInfo info)
+    {
+        try
+        {
+            return this.registration.Options.ValidateClient?.Invoke(info);
+        }
+        catch (Exception ex)
+        {
+            return this.Relayable(ex, nameof(HubOptions.ValidateClient)).Message;
+        }
+    }
+
+
+    /// <summary>
+    /// What a client may be told about <paramref name="ex"/>. A <see cref="HubException"/> was written for it; anything else
+    /// can hold paths or database details, so it stays in the host's log under an id the client is given.
+    /// </summary>
+    Exception Relayable(Exception ex, string member)
+    {
+        if (ex is HubException || this.registration.Options.DetailedErrors)
+            return ex;
+
+        var id = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(4));
+        this.logger?.LogError(ex, "{Hub}.{Member} failed - the client was told error {ErrorId}", this.Name, member, id);
+        return new HubRemoteException(HubRemoteException.CallFailed, $"The call failed (error {id})");
+    }
+
+
     /// <summary>
     /// Works out which user the client belongs to (<see cref="GetUserId"/>) - returns why it can't connect when that throws
     /// </summary>
@@ -618,8 +650,7 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
         }
         catch (Exception ex)
         {
-            this.logger?.LogWarning(ex, "GetUserId failed for {Client} on {Hub}", client, this.Name);
-            return ex.Message;
+            return this.Relayable(ex, "GetUserId").Message;
         }
     }
 
@@ -661,7 +692,7 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
         {
             this.connections.TryRemove(new KeyValuePair<string, HostPeer>(peer.Id, peer));
             peer.Client = null;
-            return ex.Message;
+            return this.Relayable(ex, nameof(IHubInternal.OnConnectedAsync)).Message;
         }
 
         if (!peer.TryAnnounce())
@@ -701,7 +732,7 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
             {
                 HostProperties = client.HostProperties
             };
-            if (this.registration.Options.ValidateClient?.Invoke(info) is { } rejection)
+            if (this.Validate(info) is { } rejection)
                 return rejection;
 
             client.Name = name;
@@ -712,7 +743,7 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
             catch (Exception ex)
             {
                 client.Name = previous;
-                return ex.Message;
+                return this.Relayable(ex, nameof(IHubInternal.OnRenamedAsync)).Message;
             }
 
             this.logger?.LogInformation("Client {Client} on {Hub} renamed from '{Previous}'", client, this.Name, previous);
@@ -804,7 +835,7 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
         if (this.connections.ContainsKey(connectionId))
             return "Connection id is already in use";
 
-        var peer = this.peers.GetOrAdd(connectionId, id => new HostPeer(id));
+        var peer = this.peers.GetOrAdd(connectionId, id => new HostPeer(id, this.registration.Options));
         if (peer.Channel != null && !ReferenceEquals(peer.Channel, channel))
             return "Connection id is already in use";
 
@@ -821,25 +852,77 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
     }
 
 
-    public async Task<HubInvocationResult> Invoke(string connectionId, string method, ReadOnlyMemory<byte> arguments, CancellationToken cancellationToken)
+    /// <summary>
+    /// A place in line for a call that just arrived - null when the client isn't connected (running it says so). For a
+    /// transport that runs calls in the background: take it first, in arrival order.
+    /// </summary>
+    public CallSlot? QueueCall(string connectionId, HubMethodKind kind)
+        => !this.peers.TryGetValue(connectionId, out var peer) ? null : kind == HubMethodKind.Stream ? peer.Streams.Queue() : peer.Calls.Queue();
+
+
+    // takes its place before anything asynchronous, so calls made one after the other keep their order
+    public Task<HubInvocationResult> Invoke(string connectionId, string method, ReadOnlyMemory<byte> arguments, CancellationToken cancellationToken)
+        => this.Invoke(connectionId, method, arguments, this.QueueCall(connectionId, HubMethodKind.Invoke), cancellationToken);
+
+
+    public async Task<HubInvocationResult> Invoke(string connectionId, string method, ReadOnlyMemory<byte> arguments, CallSlot? slot, CancellationToken cancellationToken)
     {
+        using var turn = slot;
         var (peer, client) = this.GetExternal(connectionId);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(this.lifetime.Token, peer.Aborted, cancellationToken);
+        await this.WaitForTurn(slot, peer, method, cts.Token).ConfigureAwait(false);
+
         string? abortReason = null;
         var abortRequested = false;
-
-        await using var scope = this.services.CreateAsyncScope();
-        var hub = this.CreateHub(scope.ServiceProvider, peer, client, reason =>
+        var measure = HubDiagnostics.StartCall(this.Name, method, peer.Channel, false);
+        Exception? error = null;
+        try
         {
-            // the transport sends the reply first, then disconnects
-            abortRequested = true;
-            abortReason = reason;
-        });
-        var result = await this.dispatcher
-            .Invoke(hub, method, new HubArgumentReader(this.Serializer, arguments), this.Serializer, cts.Token)
-            .ConfigureAwait(false);
+            await using var scope = this.services.CreateAsyncScope();
+            var hub = this.CreateHub(scope.ServiceProvider, peer, client, reason =>
+            {
+                // the transport sends the reply first, then disconnects
+                abortRequested = true;
+                abortReason = reason;
+            });
+            var result = await this.dispatcher
+                .Invoke(hub, method, new HubArgumentReader(this.Serializer, arguments), this.Serializer, cts.Token)
+                .ConfigureAwait(false);
 
-        return new HubInvocationResult(result, abortRequested, abortReason);
+            return new HubInvocationResult(result, abortRequested, abortReason);
+        }
+        catch (Exception ex)
+        {
+            error = ex;
+            if (ex is OperationCanceledException && cts.IsCancellationRequested)
+                throw;
+
+            var relayed = this.Relayable(ex, method);
+            if (ReferenceEquals(relayed, ex))
+                throw;
+            throw relayed;
+        }
+        finally
+        {
+            measure.End(error);
+        }
+    }
+
+
+    async Task WaitForTurn(CallSlot? slot, HostPeer peer, string method, CancellationToken cancellationToken)
+    {
+        if (slot == null || slot.Ready.IsCompletedSuccessfully)
+            return;
+
+        try
+        {
+            await slot.Ready.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (HubRemoteException)
+        {
+            HubDiagnostics.Refused(this.Name, method, peer.Channel);
+            throw;
+        }
     }
 
 
@@ -864,20 +947,77 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
 
 
     public HubStreamInvocation StartStream(string connectionId, string method, ReadOnlyMemory<byte> arguments, CancellationToken cancellationToken)
-        => new(stream => this.RunStream(stream, connectionId, method, arguments, cancellationToken));
+        => this.StartStream(connectionId, method, arguments, this.QueueCall(connectionId, HubMethodKind.Stream), cancellationToken);
 
 
-    async IAsyncEnumerable<byte[]> RunStream(HubStreamInvocation stream, string connectionId, string method, ReadOnlyMemory<byte> arguments, [EnumeratorCancellation] CancellationToken cancellationToken)
+    public HubStreamInvocation StartStream(string connectionId, string method, ReadOnlyMemory<byte> arguments, CallSlot? slot, CancellationToken cancellationToken)
+        => new(stream => this.RunStream(stream, connectionId, method, arguments, slot, cancellationToken));
+
+
+    async IAsyncEnumerable<byte[]> RunStream(HubStreamInvocation stream, string connectionId, string method, ReadOnlyMemory<byte> arguments, CallSlot? slot, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
+        using var turn = slot;
         var (peer, client) = this.GetExternal(connectionId);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(this.lifetime.Token, peer.Aborted, cancellationToken);
+        await this.WaitForTurn(slot, peer, method, cts.Token).ConfigureAwait(false);
 
-        await using var scope = this.services.CreateAsyncScope();
-        // the transport sends StreamEnd (or the error) first, then disconnects
-        var hub = this.CreateHub(scope.ServiceProvider, peer, client, stream.RequestAbort);
-        var items = this.dispatcher.Stream(hub, method, new HubArgumentReader(this.Serializer, arguments), this.Serializer, cts.Token);
-        await foreach (var item in items.WithCancellation(cts.Token).ConfigureAwait(false))
-            yield return item;
+        var measure = HubDiagnostics.StartCall(this.Name, method, peer.Channel, true);
+        Exception? error = null;
+        try
+        {
+            await using var scope = this.services.CreateAsyncScope();
+            // the transport sends StreamEnd (or the error) first, then disconnects
+            var hub = this.CreateHub(scope.ServiceProvider, peer, client, stream.RequestAbort);
+            await using var items = this
+                .Items(() => this.dispatcher.Stream(hub, method, new HubArgumentReader(this.Serializer, arguments), this.Serializer, cts.Token), method, ex => error = ex, cts.Token)
+                .GetAsyncEnumerator(cts.Token);
+            while (await items.MoveNextAsync().ConfigureAwait(false))
+                yield return items.Current;
+        }
+        finally
+        {
+            measure.End(error);
+        }
+    }
+
+
+    /// <summary>
+    /// The method's own items, with a failure turned into what the client may be told
+    /// </summary>
+    async IAsyncEnumerable<byte[]> Items(Func<IAsyncEnumerable<byte[]>> start, string method, Action<Exception> failed, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        IAsyncEnumerator<byte[]>? items = null;
+        try
+        {
+            var more = true;
+            while (more)
+            {
+                try
+                {
+                    items ??= start().GetAsyncEnumerator(cancellationToken);
+                    more = await items.MoveNextAsync().ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    failed(ex);
+                    if (ex is OperationCanceledException && cancellationToken.IsCancellationRequested)
+                        throw;
+
+                    var relayed = this.Relayable(ex, method);
+                    if (ReferenceEquals(relayed, ex))
+                        throw;
+                    throw relayed;
+                }
+
+                if (more)
+                    yield return items.Current;
+            }
+        }
+        finally
+        {
+            if (items != null)
+                await items.DisposeAsync().ConfigureAwait(false);
+        }
     }
 
 
@@ -1008,8 +1148,15 @@ internal enum ResumeClaim
 }
 
 
-internal sealed class HostPeer(string id)
+internal sealed class HostPeer(string id, HubOptions options)
 {
+    /// <summary>
+    /// This client's running calls - they stay counted while its link is down
+    /// </summary>
+    public CallGate Calls { get; } = new(options.MaxConcurrentCalls, options.MaxWaitingCalls);
+
+    public CallGate Streams { get; } = new(options.MaxConcurrentStreams, options.MaxWaitingCalls);
+
     readonly CancellationTokenSource aborted = new();
     readonly object holdGate = new();
     List<QueuedSend>? held;

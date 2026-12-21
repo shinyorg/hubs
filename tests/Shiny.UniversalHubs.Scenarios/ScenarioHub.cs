@@ -26,7 +26,7 @@ public class ScenarioHub(ScenarioHostState state, UniversalServerOptions server)
     public Task<string?> WhoAmI() => Task.FromResult(this.Context.Client.Name);
     public Task<string> HostId() => Task.FromResult(server.HostId);
     public Task<string?> AcceptedBy() => Task.FromResult(this.Connection.HostProperties.GetValueOrDefault(ScenarioHostExtensions.AcceptedBy));
-    public Task Fail(string message) => throw new InvalidOperationException(message);
+    public Task Fail(string message) => throw new HubException(message);
 
     public async Task PushSequence(int count)
     {

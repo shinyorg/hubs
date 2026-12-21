@@ -171,6 +171,7 @@ internal sealed class UniversalHubHost : IUniversalHubHost
     readonly ILogger? logger;
     readonly SemaphoreSlim gate = new(1, 1);
     readonly List<HubEntry> compiled = new();
+    readonly ConcurrentDictionary<HubEntry, byte> warnedOpen = new();
     readonly ConcurrentDictionary<string, HubEntry> dynamic = new(StringComparer.OrdinalIgnoreCase);
     readonly object dynamicGate = new();
 
@@ -359,6 +360,7 @@ internal sealed class UniversalHubHost : IUniversalHubHost
                 }
             }
             this.UpdateRunning(hubs);
+            this.WarnAboutOpenHubs(hubs);
 
             var running = asked.Where(x => hubs.Any(x.IsRunning)).ToList();
             if (running.Count == 0)
@@ -413,6 +415,17 @@ internal sealed class UniversalHubHost : IUniversalHubHost
             this.gate.Release();
             this.RunningChanged?.Invoke(this, EventArgs.Empty);
         }
+    }
+
+
+    // a hub anyone nearby can use is fine for a party game and a surprise for everything else
+    void WarnAboutOpenHubs(IEnumerable<HubEntry> hubs)
+    {
+        if (this.Acceptance.Enabled)
+            return;
+
+        foreach (var hub in hubs.Where(x => x.Runtime.IsRunning && x.Runtime.Registration.Options is { ValidateClient: null, AllowAnyone: false } && this.warnedOpen.TryAdd(x, 0)))
+            this.logger?.LogWarning("Anyone who can reach {Hub} can use it: it has no acceptor (server.Accept) and no ValidateClient. Add one, or say it is meant to be open with hub.AllowAnyone()", hub.Name);
     }
 
 

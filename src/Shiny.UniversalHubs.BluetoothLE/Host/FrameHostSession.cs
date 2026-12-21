@@ -115,10 +115,16 @@ internal sealed class FrameHostSession
         {
             // calls run in the background, so a Cancel right behind its call could otherwise be looked at first and lost -
             // the call is known to the link from here, in arrival order
+            CallSlot? slot = null;
             if (message.Kind is FrameKind.Invoke or FrameKind.StreamInvoke)
+            {
                 link.Expect(message.MessageId);
+                // its place in line too: the background doesn't keep arrival order
+                if (link.ConnectionId is { } id)
+                    slot = this.endpoint.QueueCall(id, message.Kind == FrameKind.StreamInvoke ? HubMethodKind.Stream : HubMethodKind.Invoke);
+            }
 
-            _ = Task.Run(() => this.Dispatch(link, message));
+            _ = Task.Run(() => this.Dispatch(link, message, slot));
         }
 
         return true;
@@ -192,8 +198,9 @@ internal sealed class FrameHostSession
     public bool AttachMediaChannel(string connectionId, IHubMediaChannel channel) => this.endpoint.AttachMediaChannel(connectionId, channel);
 
 
-    async Task Dispatch(FrameHostLink link, HubMessage message)
+    async Task Dispatch(FrameHostLink link, HubMessage message, CallSlot? slot)
     {
+        using var turn = slot;
         try
         {
             switch (message.Kind)
@@ -214,7 +221,7 @@ internal sealed class FrameHostSession
                 case FrameKind.StreamInvoke:
                     try
                     {
-                        await this.OnInvoke(link, message).ConfigureAwait(false);
+                        await this.OnInvoke(link, message, slot).ConfigureAwait(false);
                     }
                     finally
                     {
@@ -471,7 +478,7 @@ internal sealed class FrameHostSession
     }
 
 
-    async Task OnInvoke(FrameHostLink link, HubMessage message)
+    async Task OnInvoke(FrameHostLink link, HubMessage message, CallSlot? slot)
     {
         if (link.ConnectionId is not { } connectionId)
         {
@@ -499,12 +506,12 @@ internal sealed class FrameHostSession
         {
             if (kind == HubMethodKind.Invoke)
             {
-                result = await this.endpoint.Invoke(connectionId, method, message.Payload, cts.Token).ConfigureAwait(false);
+                result = await this.endpoint.Invoke(connectionId, method, message.Payload, slot, cts.Token).ConfigureAwait(false);
                 await this.Send(link, FrameKind.Completion, message.MessageId, null, result.Result ?? ReadOnlyMemory<byte>.Empty, cts.Token).ConfigureAwait(false);
             }
             else
             {
-                stream = this.endpoint.StartStream(connectionId, method, message.Payload, cts.Token);
+                stream = this.endpoint.StartStream(connectionId, method, message.Payload, slot, cts.Token);
                 await foreach (var item in stream.Items.WithCancellation(cts.Token).ConfigureAwait(false))
                     await this.Send(link, FrameKind.StreamItem, message.MessageId, null, item, cts.Token).ConfigureAwait(false);
 

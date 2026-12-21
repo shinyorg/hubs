@@ -289,7 +289,7 @@ public class NearbyTests : IAsyncLifetime
     {
         var client = await this.Connect();
         var ex = await Assert.ThrowsAsync<HubRemoteException>(() => client.Hub.Fail());
-        Assert.Equal(nameof(InvalidOperationException), ex.RemoteErrorType);
+        Assert.Equal(nameof(HubException), ex.RemoteErrorType);
     }
 
 

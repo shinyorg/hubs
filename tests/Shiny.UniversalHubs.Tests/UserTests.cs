@@ -54,7 +54,7 @@ public class UserTests : IAsyncLifetime
             .Configure(o => o.GetUserId = c =>
             {
                 if (c.Client.Properties.TryGetValue("user", out var user))
-                    return user == "bad" ? throw new InvalidOperationException("Unknown user") : user;
+                    return user == "bad" ? throw new HubException("Unknown user") : user;
 
                 return null;
             })

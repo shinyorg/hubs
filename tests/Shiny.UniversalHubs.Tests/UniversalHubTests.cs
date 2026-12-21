@@ -539,7 +539,7 @@ public class UniversalHubTests : IAsyncLifetime
     {
         var client = await this.Connect();
         var ex = await Assert.ThrowsAsync<HubRemoteException>(() => client.Hub.Fail());
-        Assert.Equal(nameof(InvalidOperationException), ex.RemoteErrorType);
+        Assert.Equal(nameof(HubException), ex.RemoteErrorType);
         Assert.Equal("boom", ex.Message);
     }
 
@@ -568,7 +568,7 @@ public class UniversalHubTests : IAsyncLifetime
         });
 
         Assert.Equal([1, 2, 3], items);
-        Assert.Equal(nameof(ArgumentException), ex.RemoteErrorType);
+        Assert.Equal(nameof(HubException), ex.RemoteErrorType);
     }
 
 

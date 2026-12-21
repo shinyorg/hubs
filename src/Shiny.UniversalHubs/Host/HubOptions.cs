@@ -20,6 +20,34 @@ public class HubOptions
     /// Runs again with the new name when a client renames itself.
     /// </summary>
     public Func<HandshakeInfo, string?>? ValidateClient { get; set; }
+
+    /// <summary>
+    /// How many calls one client may have running at once, null for no limit. The next <see cref="MaxWaitingCalls"/> wait
+    /// their turn, in order; past that a call fails with <see cref="HubRemoteException.TooManyCalls"/>. Streams are counted
+    /// on their own (<see cref="MaxConcurrentStreams"/>), so long-running ones can't use this up.
+    /// </summary>
+    public int? MaxConcurrentCalls { get; set; } = 16;
+
+    /// <summary>
+    /// How many of a client's calls may wait for one of its running calls to finish
+    /// </summary>
+    public int MaxWaitingCalls { get; set; } = 64;
+
+    /// <summary>
+    /// How many streams one client may have running at once, null for no limit. Past it a stream waits like a call does.
+    /// </summary>
+    public int? MaxConcurrentStreams { get; set; } = 16;
+
+    /// <summary>
+    /// Sends clients the type and message of every exception, not only a <see cref="HubException"/>'s - for development:
+    /// they can hold file paths, database details and other things a client shouldn't see
+    /// </summary>
+    public bool DetailedErrors { get; set; }
+
+    /// <summary>
+    /// The hub is meant to be open to anyone who can reach it - silences the warning about a hub nothing guards
+    /// </summary>
+    public bool AllowAnyone { get; set; }
 }
 
 
@@ -77,6 +105,18 @@ public class UniversalServerOptions
     /// client's own connect timeout has to cover it too. Zero or less waits for as long as the peer does.
     /// </summary>
     public TimeSpan AcceptTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// How long a peer that connected has to send its handshake before it is dropped. The time the acceptor takes doesn't
+    /// count (that is <see cref="AcceptTimeout"/>). Zero or less waits forever.
+    /// </summary>
+    public TimeSpan HandshakeTimeout { get; set; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// How many peers may be connected without having finished their handshake - for each hub over HTTP, for each transport
+    /// otherwise. One more drops the oldest of them, so idle connections can't keep real clients out.
+    /// </summary>
+    public int MaxPendingHandshakes { get; set; } = 32;
 
     /// <summary>
     /// Gate for file transfers, on every transport - return false to refuse. The rest of the rules are the

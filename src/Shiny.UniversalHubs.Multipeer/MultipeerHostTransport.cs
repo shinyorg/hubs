@@ -188,6 +188,6 @@ public sealed class MultipeerHostTransport : IHubTransport, IPeerHostTransport
         var session = new PeerHostSession(this, connection, accepted.HostProperties);
         this.sessions[session] = 0;
         logger?.LogDebug("Multipeer session {Id} with {Peer}", session.ConnectionId, connection.RemoteName);
-        connection.Start(session);
+        session.Start();
     }
 }

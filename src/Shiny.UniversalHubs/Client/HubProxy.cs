@@ -268,6 +268,7 @@ public abstract class HubProxy : IHubConnection, IDisposable
         var latency = System.Diagnostics.Stopwatch.GetElapsedTime(started);
 
         conn.Latency = latency;
+        HubDiagnostics.RoundTripped(latency);
         this.LatencyChanged?.Invoke(this, latency);
         return latency;
     }

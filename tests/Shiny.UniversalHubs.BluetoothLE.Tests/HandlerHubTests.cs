@@ -127,7 +127,7 @@ public class HandlerHubTests : IAsyncLifetime
         Assert.Equal([1, 2, 3], items);
 
         var ex = await Assert.ThrowsAsync<HubRemoteException>(() => client.Fail());
-        Assert.Equal(nameof(InvalidOperationException), ex.RemoteErrorType);
+        Assert.Equal(nameof(HubException), ex.RemoteErrorType);
 
         // a relayed error keeps its own type
         this.handler.Relay = true;
@@ -284,7 +284,7 @@ public class HandlerHubTests : IAsyncLifetime
             if (call.Method == "Echo")
                 return Task.FromResult<byte[]?>(call.Arguments[0].ToArray());
 
-            throw this.Relay ? new HubRemoteException("GameRule", "Not your turn") : new InvalidOperationException("boom");
+            throw this.Relay ? new HubRemoteException("GameRule", "Not your turn") : new HubException("boom");
         }
 
         public async IAsyncEnumerable<byte[]> Stream(HubHandlerCall call, [EnumeratorCancellation] CancellationToken cancellationToken)

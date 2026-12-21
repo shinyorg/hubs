@@ -42,7 +42,8 @@ public static class MeshExtensions
         {
             mesh.HubConfiguration!(hub);
             // neighbours are counted and chosen by the node, which needs room to hear out one more before it decides
-            hub.MaxClients(null);
+            // nodes prove who they are at Hello / Join, and the mesh limits its own work
+            hub.MaxClients(null).MaxConcurrentCalls(null).AllowAnyone();
             hub.Serializer(MeshHubSerializer.Instance);
         });
         server.ServiceActions.Add(services =>

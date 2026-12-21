@@ -105,6 +105,7 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase
         this.socket = socket;
         this.logger = logger;
         this.fileLimits = fileLimits ?? WebSocketFileLimits.Default;
+        HubDiagnostics.Track(this);
         this.Completion = Task.WhenAll(Task.Run(this.SendLoop), Task.Run(this.ReceiveLoop), this.shutDown.Task);
     }
 
@@ -413,6 +414,10 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase
     }
 
 
+    // the other side is told this - the details can hold paths, and stay in the log
+    const string NotStored = "The file could not be stored";
+
+
     // under the incoming lock
     string? CreateFile(string name, long size)
     {
@@ -425,7 +430,7 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase
         catch (Exception ex)
         {
             this.logger?.LogWarning(ex, "Could not create a temp file for {Name}", name);
-            return $"The file could not be stored: {ex.Message}";
+            return NotStored;
         }
     }
 
@@ -454,7 +459,8 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase
             }
             catch (Exception ex)
             {
-                refusal = $"The file could not be stored: {ex.Message}";
+                this.logger?.LogWarning(ex, "Could not store {Name}", name);
+                refusal = NotStored;
             }
         }
 
@@ -495,7 +501,8 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase
         catch (Exception ex)
         {
             done.Abandon();
-            this.RaiseFileReceived(name, null, new HubException($"The file could not be stored: {ex.Message}"));
+            this.logger?.LogWarning(ex, "Could not store {Name}", name);
+            this.RaiseFileReceived(name, null, new HubException(NotStored));
         }
     }
 

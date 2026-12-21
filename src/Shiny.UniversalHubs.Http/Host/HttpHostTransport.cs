@@ -290,6 +290,9 @@ public sealed class HttpHostTransport : IHubTransport, IDynamicHubTransport, IHt
 
     async Task Serve(HttpContext ctx, string? hubName, IReadOnlyDictionary<string, string>? properties, CancellationToken cancellationToken)
     {
+        if (!this.server.CheckOrigin(ctx))
+            return;
+
         var hub = this.server.FindHub(hubName, ctx, this, x => x.GetSettings<HttpHubSettings>()?.AllowTunnel == true);
         if (hub == null)
         {
@@ -326,7 +329,7 @@ public sealed class HttpHostTransport : IHubTransport, IDynamicHubTransport, IHt
             this.sessions.Add(session);
 
         this.logger?.LogDebug("HTTP session {Id} from {Remote} for {Hub}", session.ConnectionId, remote, hub.Name);
-        connection.Start(session);
+        session.Start();
 
         // the WebSocket lives as long as this request does
         using var ending = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted, cancellationToken);
@@ -421,6 +424,7 @@ public sealed class HttpHostTransport : IHubTransport, IDynamicHubTransport, IHt
         public UniversalServerOptions ServerOptions => http.ServerOptions;
         public ILogger? Logger => http.Logger;
         public IHubBinding Requested => hub;
+        public object PendingScope => hub;
 
         // only the hub in the URL - the tunnel gate was applied to it
         public IHubBinding? FindRunning(string? key)

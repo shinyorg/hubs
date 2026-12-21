@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 
@@ -308,8 +309,11 @@ internal sealed partial class MeshNode
         }
         catch (Exception ex)
         {
-            this.logger?.LogDebug(ex, "Answering {Topic} from {Node} failed", request.Topic, request.Origin);
-            wire = new MeshReplyWire(true, ex.GetType().FullName, ex.Message, null);
+            // only a HubException was written for the other node - the rest can hold paths and the like, and stays in the log
+            var known = ex is HubException;
+            var id = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(4));
+            this.logger?.LogWarning(ex, "Answering {Topic} from {Node} failed (error {ErrorId})", request.Topic, request.Origin, id);
+            wire = new MeshReplyWire(true, known ? HubRemoteException.TypeOf(ex) : HubRemoteException.CallFailed, known ? ex.Message : $"The request failed (error {id})", null);
         }
 
         var payload = JsonSerializer.SerializeToUtf8Bytes(wire, MeshJsonContext.Default.MeshReplyWire);

@@ -14,7 +14,7 @@ public class ChatHub(ChatService chat) : UniversalHub<IChatHub>
     public Task<ChatLine> Send(string text, string clientMessageId)
     {
         if (String.IsNullOrWhiteSpace(text))
-            throw new ArgumentException("Say something");
+            throw new HubException("Say something");
 
         return chat.OnVisitorMessage(this.Connection, text.Trim(), clientMessageId);
     }

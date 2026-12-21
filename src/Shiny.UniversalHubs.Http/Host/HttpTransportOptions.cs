@@ -40,6 +40,38 @@ public class HttpTransportOptions
     public bool ExternalServer { get; set; }
 
     /// <summary>
+    /// Lets web pages from these origins (<c>https://app.example.com</c>, <c>http://localhost:5173</c>) connect. Without
+    /// it a browser may only connect from a page this same server served; native apps send no origin and are unaffected.
+    /// </summary>
+    public HttpTransportOptions AllowedOrigins(params IEnumerable<string> origins)
+    {
+        ArgumentNullException.ThrowIfNull(origins);
+        foreach (var origin in origins)
+        {
+            if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri) || uri.PathAndQuery.Trim('/').Length > 0)
+                throw new ArgumentException($"'{origin}' isn't an origin - a scheme, host and port, such as https://app.example.com", nameof(origins));
+
+            this.Origins.Add(HttpOrigins.Normalize(uri));
+        }
+        return this;
+    }
+
+
+    /// <summary>
+    /// Lets any web page connect - for an app that checks the origin itself, or a hub that is meant to be public. Any site
+    /// its user visits can then reach hubs on the user's network.
+    /// </summary>
+    public HttpTransportOptions AllowAnyOrigin()
+    {
+        this.AnyOrigin = true;
+        return this;
+    }
+
+
+    internal HashSet<string> Origins { get; } = new(StringComparer.OrdinalIgnoreCase);
+    internal bool AnyOrigin { get; private set; }
+
+    /// <summary>
     /// The mDNS service types a dynamic hub may be advertised under. Empty allows only <see cref="ServiceType"/>. The
     /// platform fixes the list when the app is built - iOS lists every type in NSBonjourServices.
     /// </summary>
