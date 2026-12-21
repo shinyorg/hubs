@@ -60,6 +60,8 @@ public static partial class UniversalServerExtensions
 
         if (server.AcceptorRegistration != null)
             server.AcceptorRegistration(services);
+        if (server.AuthenticatorRegistration != null)
+            server.AuthenticatorRegistration(services);
 
         foreach (var setup in server.TransportSetups.Values)
             setup(services, server);
@@ -101,6 +103,7 @@ public sealed class UniversalServerBuilder
     internal List<UniversalHubBuilder> Hubs { get; } = new();
     internal DynamicHubOptions? DynamicHubs { get; private set; }
     internal Action<IServiceCollection>? AcceptorRegistration { get; private set; }
+    internal Action<IServiceCollection>? AuthenticatorRegistration { get; private set; }
 
     /// <summary>
     /// Each transport the hubs use, by its type, and how it registers itself
@@ -211,6 +214,54 @@ public sealed class UniversalServerBuilder
         ArgumentNullException.ThrowIfNull(create);
         this.SetAcceptor(services => services.AddSingleton(create));
         return this;
+    }
+
+
+    /// <summary>
+    /// Turns a client's access token (<c>o.AccessToken(...)</c>) into a user, on every transport: the hub sees it as
+    /// <c>Context.User</c>. Return null to refuse the client. A <c>ClaimsPrincipal</c> will do; return a
+    /// <see cref="HubSignIn"/> to say when it expires, unless its <c>exp</c> claim does.
+    /// <code>
+    /// server.Authenticate(async (token, ct) =&gt; await tokens.Validate(token, ct))
+    /// </code>
+    /// Clients without a token still get in, with no user, unless the hub says <c>RequireUser()</c>.
+    /// </summary>
+    public UniversalServerBuilder Authenticate(Func<string, CancellationToken, Task<HubSignIn?>> authenticate)
+    {
+        ArgumentNullException.ThrowIfNull(authenticate);
+        return this.Authenticate(_ => new DelegateHubAuthenticator(authenticate));
+    }
+
+
+    /// <summary>
+    /// Turns access tokens into users (see <see cref="Authenticate(Func{string, CancellationToken, Task{HubSignIn}})"/>), as a
+    /// class the container creates once - so it can take services
+    /// </summary>
+    public UniversalServerBuilder Authenticate<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TAuthenticator>()
+        where TAuthenticator : class, IHubAuthenticator
+    {
+        this.SetAuthenticator(services => services.AddSingleton<IHubAuthenticator, TAuthenticator>());
+        return this;
+    }
+
+
+    /// <summary>
+    /// Turns access tokens into users, created once by <paramref name="create"/> - no reflection in the container
+    /// </summary>
+    public UniversalServerBuilder Authenticate(Func<IServiceProvider, IHubAuthenticator> create)
+    {
+        ArgumentNullException.ThrowIfNull(create);
+        this.SetAuthenticator(services => services.AddSingleton(create));
+        return this;
+    }
+
+
+    void SetAuthenticator(Action<IServiceCollection> register)
+    {
+        if (this.AuthenticatorRegistration != null)
+            throw new InvalidOperationException("A universal server has one authenticator - tell different kinds of token apart in it");
+
+        this.AuthenticatorRegistration = register;
     }
 
 
@@ -495,6 +546,17 @@ public sealed class UniversalHubBuilder
     public UniversalHubBuilder DetailedErrors(bool enabled = true)
     {
         this.Options.DetailedErrors = enabled;
+        return this;
+    }
+
+
+    /// <summary>
+    /// Refuses clients nobody is signed in on: no access token the server's <c>Authenticate</c> took, and no login on the
+    /// HTTP request. In the hub, <c>Context.User</c> is then never null.
+    /// </summary>
+    public UniversalHubBuilder RequireUser()
+    {
+        this.Options.RequireUser = true;
         return this;
     }
 

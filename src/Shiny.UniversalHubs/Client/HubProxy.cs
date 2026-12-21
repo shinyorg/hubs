@@ -106,6 +106,7 @@ public abstract class HubProxy : IHubConnection, IDisposable
                 conn.Offered = options?.Serializers ?? this.services.Serializers;
                 if (conn.Offered.Count == 1)
                     conn.UseFormat(conn.Offered[0]);
+                conn.Tokens = options?.Tokens;
                 conn.External = createTransport(new ExternalEvents(this, conn));
 
                 // the transport says whether it can resume - it knows whether it can reopen its link
@@ -589,6 +590,7 @@ public abstract class HubProxy : IHubConnection, IDisposable
     )
     {
         ClientCalls = true,
+        Tokens = options?.Tokens,
         // one says it all, and a Bluetooth handshake is better short
         Serializers = offered.Count > 1 ? offered.Select(x => x.Name).ToList() : null
     };
@@ -797,6 +799,9 @@ public abstract class HubProxy : IHubConnection, IDisposable
 
         async Task<byte[]?> Answer(string name, ReadOnlyMemory<byte> arguments, CancellationToken cancellationToken)
         {
+            if (name == HubAccessToken.RefreshCall)
+                return conn.Tokens == null ? null : await conn.Tokens.Refresh(cancellationToken).ConfigureAwait(false);
+
             var reader = new HubArgumentReader(conn.Serializer ?? conn.Offered[0], arguments, conn.Lanes);
             Exception? error = null;
             try
@@ -893,6 +898,7 @@ public abstract class HubProxy : IHubConnection, IDisposable
         }
 
         public HandshakeAck? Ack { get; set; }
+        public HubAccessToken? Tokens { get; set; }
         public string? HostName { get; set; }
         public string? ClientName { get; set; }
         public IHubConnectionTransport? External { get; set; }

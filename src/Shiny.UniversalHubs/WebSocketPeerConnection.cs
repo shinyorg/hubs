@@ -138,9 +138,11 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase
         ILogger? logger,
         WebSocketFileLimits? fileLimits = null,
         int maxMessageSize = DefaultMaxMessageSize,
-        long maxQueuedBytes = PeerSendQueue.DefaultMaxQueuedBytes
+        long maxQueuedBytes = PeerSendQueue.DefaultMaxQueuedBytes,
+        bool isEncrypted = false
     )
     {
+        this.IsEncrypted = isEncrypted;
         this.maxMessageSize = maxMessageSize;
         this.outgoing = new PeerSendQueue(maxQueuedBytes);
         this.isPartway = lane => this.parts[(int)lane] != null;
@@ -154,6 +156,7 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase
 
 
     public override string RemoteName { get; }
+    public override bool IsEncrypted { get; }
     public override int MaxMessageSize => this.maxMessageSize;
 
     /// <summary>

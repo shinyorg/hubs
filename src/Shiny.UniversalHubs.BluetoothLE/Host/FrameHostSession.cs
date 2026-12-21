@@ -434,8 +434,7 @@ internal sealed class FrameHostSession
         else
         {
             rejection = await this.endpoint.Resume(
-                info.Token,
-                proof,
+                new HubResumeRequest(info.Token) { Proof = proof, AccessToken = info.AccessToken },
                 // only a connection made over these frames resumes over them
                 "",
                 channel => channel is FrameHostLink.LinkChannel own && ReferenceEquals(own.Session, this),
@@ -457,7 +456,8 @@ internal sealed class FrameHostSession
                         return Task.CompletedTask;
 
                     return this.SendLocked(link, FrameKind.HandshakeAck, message.MessageId, null, ProtocolSerializer.Serialize(this.CreateAck(link, null)), this.lifetime.Token);
-                }
+                },
+                this.lifetime.Token
             ).ConfigureAwait(false);
 
             if (rejection == null)

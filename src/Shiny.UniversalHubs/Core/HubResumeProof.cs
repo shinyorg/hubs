@@ -24,7 +24,7 @@ public sealed class HubResumeChallenge
     public ReadOnlyMemory<byte> Nonce { get; }
 
     /// <summary>
-    /// The client's answer, to pass to <see cref="IHubEndpoint.Resume(HubResumeProof, string, IHubPeerChannel, Func{string, Task}, CancellationToken)"/>
+    /// The client's answer, to pass to <see cref="IHubEndpoint.Resume(HubResumeRequest, string, IHubPeerChannel, Func{string, Task}, CancellationToken)"/>
     /// </summary>
     public HubResumeProof Answer(ReadOnlyMemory<byte> signature) => new(this, signature);
 }
@@ -45,17 +45,16 @@ public sealed class HubResumeProof
         this.signature = signature;
     }
 
-    internal string Token => this.challenge.Token;
-
 
     /// <param name="publicKey">The key from the client's handshake (SubjectPublicKeyInfo)</param>
-    internal bool IsBy(byte[] publicKey)
+    /// <param name="token">The resume token it must be for</param>
+    internal bool IsBy(byte[] publicKey, string token)
     {
         try
         {
             using var key = ECDsa.Create();
             key.ImportSubjectPublicKeyInfo(publicKey, out _);
-            return key.KeySize == 256 && key.VerifyData(ToSign(this.challenge.Nonce.Span, this.challenge.Token), this.signature.Span, HashAlgorithmName.SHA256);
+            return key.KeySize == 256 && this.challenge.Token == token && key.VerifyData(ToSign(this.challenge.Nonce.Span, this.challenge.Token), this.signature.Span, HashAlgorithmName.SHA256);
         }
         catch (Exception ex) when (ex is CryptographicException or ArgumentException)
         {
@@ -66,6 +65,27 @@ public sealed class HubResumeProof
 
     // the purpose, so a signature made for this is good for nothing else
     internal static byte[] ToSign(ReadOnlySpan<byte> nonce, string token) => [.. Purpose, .. nonce, .. Encoding.UTF8.GetBytes(token)];
+}
+
+
+/// <summary>
+/// A client that wants its held connection back
+/// </summary>
+/// <param name="Token">The resume token the host gave it</param>
+public sealed record HubResumeRequest(string Token)
+{
+    /// <summary>
+    /// Its answer to <see cref="IHubEndpoint.ChallengeResume"/>, when that asked for one
+    /// </summary>
+    public HubResumeProof? Proof { get; init; }
+
+    /// <summary>
+    /// The user's access token, checked again - see <see cref="HubAccessToken"/>
+    /// </summary>
+    public string? AccessToken { get; init; }
+
+    // both tokens stay out of logs
+    public override string ToString() => nameof(HubResumeRequest);
 }
 
 

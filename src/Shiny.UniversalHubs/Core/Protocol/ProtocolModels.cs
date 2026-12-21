@@ -41,6 +41,27 @@ public sealed record HandshakeInfo(
     public string? ResumeKey { get; init; }
 
     /// <summary>
+    /// The user's access token (<c>o.AccessToken(...)</c>), for the host's <see cref="IHubAuthenticator"/>. A transport asks
+    /// <see cref="Tokens"/> for it once its link is open. Gone by the time ValidateClient runs: see <see cref="User"/>.
+    /// </summary>
+    public string? AccessToken { get; init; }
+
+    /// <summary>
+    /// On the client, where the transport gets <see cref="AccessToken"/> - null when the app set none
+    /// </summary>
+    [JsonIgnore]
+    public HubAccessToken? Tokens { get; init; }
+
+    /// <summary>
+    /// On the host, who signed in - by token, or the HTTP request's own login. Null for nobody.
+    /// </summary>
+    [JsonIgnore]
+    public System.Security.Claims.ClaimsPrincipal? User { get; init; }
+
+    // the token stays out of logs
+    public override string ToString() => $"{nameof(HandshakeInfo)} {this.Name}";
+
+    /// <summary>
     /// Values the host app attached to the connection when it accepted it (eg. HttpHostTransport.AcceptAsync after the
     /// app authenticated the request) - trusted, unlike <see cref="Properties"/>, which the client sent. Never on the
     /// wire; null when the transport has none. Becomes <see cref="HubConnectedClient.HostProperties"/>.
@@ -110,7 +131,15 @@ public sealed record HandshakeAck(
 /// </summary>
 /// <param name="ProtocolVersion">The client's <see cref="FrameCodec.ProtocolVersion"/></param>
 /// <param name="Token">The <see cref="HandshakeAck.ResumeToken"/> the host gave this connection</param>
-public sealed record ResumeInfo(int ProtocolVersion, string Token);
+public sealed record ResumeInfo(int ProtocolVersion, string Token)
+{
+    /// <summary>
+    /// The user's access token, checked again (<see cref="HandshakeInfo.AccessToken"/>)
+    /// </summary>
+    public string? AccessToken { get; init; }
+
+    public override string ToString() => nameof(ResumeInfo);
+}
 
 /// <summary>
 /// A handler failure relayed to the caller

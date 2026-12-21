@@ -42,6 +42,11 @@ public sealed class DynamicHubDefinition(string name)
     public int? MaxClients { get; init; } = 8;
 
     /// <summary>
+    /// Refuses clients nobody is signed in on, as <c>hub.RequireUser()</c> does
+    /// </summary>
+    public bool RequireUser { get; init; }
+
+    /// <summary>
     /// What a transport is told about this hub, by the settings' type - transports add theirs with extension methods
     /// (<c>UseHttp</c>, <c>UseBluetoothLE</c>)
     /// </summary>
@@ -340,7 +345,7 @@ internal sealed class DynamicHubRegistry(
             var entry = host.AddDynamic(
                 definition.Name,
                 definition.Name,
-                new HubOptions { MaxClients = definition.MaxClients, AllowAnyone = options.AllowAnyone },
+                new HubOptions { MaxClients = definition.MaxClients, AllowAnyone = options.AllowAnyone, RequireUser = definition.RequireUser },
                 new HandlerAdapter(handler),
                 transports,
                 settings

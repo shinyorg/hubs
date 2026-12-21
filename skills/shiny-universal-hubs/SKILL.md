@@ -56,6 +56,14 @@ triggers:
   - Clients.User
   - Clients.Users
   - GetUserId
+  - hub authentication
+  - hub access token
+  - AccessToken
+  - AllowUnencryptedToken
+  - IHubAuthenticator
+  - HubSignIn
+  - RequireUser
+  - Context.User
   - UserId
   - DisconnectUser
   - AcceptAsync
@@ -373,6 +381,12 @@ IAsyncEnumerable<string> Transcribe(IAsyncEnumerable<byte[]> audio, Cancellation
 
 ### Users
 
+- Signing in, every transport: client `o.AccessToken(ct => auth.GetToken(ct))` (null = nobody); host
+  `server.Authenticate(async (token, ct) => principalOrNull)` (or an `IHubAuthenticator`; return `new HubSignIn(user, expires)`
+  to set the expiry, else the `exp` claim); `hub.RequireUser()`. Hub: `Context.User` (`ClaimsPrincipal?`). The identity needs an
+  authentication type. Tokens never go over unencrypted links (plain http on a LAN, GATT) without `o.AllowUnencryptedToken()`:
+  recommend https rather than that. Expired without a new token -> `HubDisconnectReason.SignInExpired`. Do NOT put tokens in
+  `HubConnectOptions.Properties`.
 - `server.Configure(o => o.GetUserId = c => ...)` runs once per connection (before `OnConnectedAsync`); default = the
   authenticated `ClaimsPrincipal` name (HTTP request user, both HTTP transports), null on BLE/Multipeer/Nearby - derive it
   there from `c.Client.Properties` (handshake properties). Throwing refuses the client.

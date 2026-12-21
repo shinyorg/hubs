@@ -188,6 +188,34 @@ public class UniversalHubClientOptions
     /// </summary>
     public bool AutomaticReconnect { get; set; } = true;
 
+    Func<CancellationToken, Task<string?>>? accessToken;
+    bool allowUnencryptedToken;
+
+    internal HubAccessToken? Tokens => this.accessToken == null ? null : new HubAccessToken(this.accessToken, this.allowUnencryptedToken);
+
+    /// <summary>
+    /// Signs in to the host with a token, on every transport. Asked for at each connect, when the client comes back after a
+    /// dropped link, and when the host says the last one is about to expire - so return a current one, and null when nobody
+    /// is signed in. It only goes over an encrypted link (https, Multipeer, Nearby, a secure Bluetooth link, paired devices,
+    /// or this same device); connecting over any other throws.
+    /// </summary>
+    public UniversalHubClientOptions AccessToken(Func<CancellationToken, Task<string?>> get)
+    {
+        ArgumentNullException.ThrowIfNull(get);
+        this.accessToken = get;
+        return this;
+    }
+
+    /// <summary>
+    /// Sends the access token over links that aren't encrypted too, where anyone near enough can read it and use it. For
+    /// development, or a token that is worth nothing to them.
+    /// </summary>
+    public UniversalHubClientOptions AllowUnencryptedToken()
+    {
+        this.allowUnencryptedToken = true;
+        return this;
+    }
+
     /// <summary>
     /// Measures the round trip to the host on this interval while connected (<see cref="IHubConnection.Latency"/>,
     /// <see cref="IHubConnection.LatencyChanged"/>) - null, the default, measures only when the app calls

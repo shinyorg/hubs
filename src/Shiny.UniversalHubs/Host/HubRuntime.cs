@@ -14,7 +14,7 @@ namespace Shiny.UniversalHubs;
 /// for resume and tracks groups. Every transport reaches it as an <see cref="IHubEndpoint"/> - BLE through
 /// <see cref="FrameHostSession"/>.
 /// </summary>
-internal sealed class HubRuntime : IGroupManager, IHubEndpoint
+internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
 {
     // by connection id: clients with a live link - the ones a transport can reach right now
     readonly ConcurrentDictionary<string, HostPeer> peers = new(StringComparer.OrdinalIgnoreCase);
@@ -711,6 +711,8 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
     {
         var hubOptions = this.registration.Options;
         string? rejection;
+        HubSignIn? signIn = null;
+        System.Security.Claims.ClaimsPrincipal? user = null;
 
         // a client without a list has one, and one without a name is from before they had any - JSON was all there was
         var available = this.serializers.For(peer.Channel?.Transport?.GetType());
@@ -721,7 +723,17 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
         else if (peer.Client == null && hubOptions.MaxClients is { } max && this.ReadyPeers.Count() >= max)
             rejection = "Host is full";
         else
-            rejection = this.Validate(info);
+        {
+            rejection = null;
+            if (peer.Client == null)
+            {
+                (signIn, rejection) = await this.Authenticate(info.AccessToken, CancellationToken.None).ConfigureAwait(false);
+                user = UserOf(signIn, peer.Channel);
+                if (rejection == null && user == null && hubOptions.RequireUser)
+                    rejection = SignInFirst;
+            }
+            rejection ??= this.Validate(info with { User = user, AccessToken = null });
+        }
 
         if (rejection == null && peer.Client == null)
         {
@@ -740,9 +752,12 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
             if (info.HostProperties is { Count: > 0 } hostProperties)
                 client.HostProperties = new Dictionary<string, string>(hostProperties);
             configure?.Invoke(client);
+            client.User = user;
             rejection = this.AssignUser(peer, client);
             if (rejection == null)
                 rejection = this.Register(peer, client, hubOptions.MaxClients);
+            if (rejection == null && signIn != null)
+                this.UseSignIn(peer, signIn);
             if (rejection == null)
                 rejection = await this.Connected(peer, client).ConfigureAwait(false);
             if (rejection == null)
@@ -792,7 +807,7 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
         try
         {
             var connection = HubConnection.From(client);
-            client.UserId = this.GetUserId is { } custom ? custom(connection) : DefaultUserId(connection);
+            client.UserId = this.GetUserId is { } custom ? custom(connection) : UserIdOf(client.User);
             return null;
         }
         catch (Exception ex)
@@ -800,10 +815,6 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
             return this.Relayable(ex, "GetUserId").Message;
         }
     }
-
-
-    static string? DefaultUserId(HubConnection connection)
-        => connection.Get<System.Security.Claims.ClaimsPrincipal>()?.Identity is { IsAuthenticated: true, Name: { Length: > 0 } name } ? name : null;
 
 
     /// <summary>
@@ -877,7 +888,8 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
 
             var info = new HandshakeInfo(FrameCodec.ProtocolVersion, name, client.AppVersion, new Dictionary<string, string>(client.Properties))
             {
-                HostProperties = client.HostProperties
+                HostProperties = client.HostProperties,
+                User = client.User
             };
             if (this.Validate(info) is { } rejection)
                 return rejection;
@@ -1301,10 +1313,10 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
 
     public Task<string?> Resume(string resumeToken, string connectionIdPrefix, IHubPeerChannel channel, Func<string, Task> accepted, CancellationToken cancellationToken)
         // like Connect, the transport checks whether it is running - IsRunning is BLE's
-        => this.Resume(resumeToken, null, connectionIdPrefix, null, channel, accepted);
+        => this.Resume(new HubResumeRequest(resumeToken), connectionIdPrefix, null, channel, accepted, cancellationToken);
 
-    public Task<string?> Resume(HubResumeProof proof, string connectionIdPrefix, IHubPeerChannel channel, Func<string, Task> accepted, CancellationToken cancellationToken)
-        => this.Resume(proof.Token, proof, connectionIdPrefix, null, channel, accepted);
+    public Task<string?> Resume(HubResumeRequest request, string connectionIdPrefix, IHubPeerChannel channel, Func<string, Task> accepted, CancellationToken cancellationToken)
+        => this.Resume(request, connectionIdPrefix, null, channel, accepted, cancellationToken);
 
 
     public HubResumeChallenge? ChallengeResume(string resumeToken)
@@ -1315,9 +1327,9 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
     /// Resumes a connection made through the calling transport: its id starts with <paramref name="connectionIdPrefix"/>
     /// and, when given, <paramref name="ownChannel"/> recognizes its last channel
     /// </summary>
-    public async Task<string?> Resume(string resumeToken, HubResumeProof? proof, string connectionIdPrefix, Func<IHubPeerChannel, bool>? ownChannel, IHubPeerChannel channel, Func<string, Task> accepted)
+    public async Task<string?> Resume(HubResumeRequest request, string connectionIdPrefix, Func<IHubPeerChannel, bool>? ownChannel, IHubPeerChannel channel, Func<string, Task> accepted, CancellationToken cancellationToken)
     {
-        var peer = this.FindResumable(resumeToken, x =>
+        var peer = this.FindResumable(request.Token, x =>
             x.Channel != null
             && x.Id.StartsWith(connectionIdPrefix, StringComparison.Ordinal)
             && (ownChannel == null || ownChannel(x.Channel)));
@@ -1325,11 +1337,15 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
             return NotResumable;
 
         // before anything about the connection changes: its own client may still be on it
-        if (peer.ResumeKey is { } key && proof?.IsBy(key) != true)
+        if (peer.ResumeKey is { } key && request.Proof?.IsBy(key, request.Token) != true)
         {
             this.logger?.LogWarning("Refused to resume {Connection}: the client has its token but not its key", peer.Id);
             return NotResumable;
         }
+
+        var (signIn, refused) = await this.CheckSignIn(peer, request.AccessToken, cancellationToken).ConfigureAwait(false);
+        if (refused != null)
+            return refused;
 
         var resumed = await this.Reattach(
             peer,
@@ -1341,6 +1357,8 @@ internal sealed class HubRuntime : IGroupManager, IHubEndpoint
             () => accepted(peer.Id)
         ).ConfigureAwait(false);
 
+        if (resumed && signIn != null)
+            this.UseSignIn(peer, signIn);
         return resumed ? null : NotResumable;
     }
 
@@ -1459,6 +1477,11 @@ internal sealed class HostPeer(string id, HubOptions options)
     /// What the client proves itself with to resume - null when the token is enough
     /// </summary>
     public byte[]? ResumeKey { get; set; }
+
+    /// <summary>
+    /// The sign-in its token gave it - null when it has no token
+    /// </summary>
+    public HubSignIn? SignIn { get; set; }
 
     /// <summary>
     /// The format picked for this connection at its handshake - a resume keeps it

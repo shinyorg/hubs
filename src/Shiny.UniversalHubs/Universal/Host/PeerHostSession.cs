@@ -534,6 +534,7 @@ internal sealed class PeerHostSession(
             ClientCalls = handshake.ClientCalls,
             Compression = handshake.Compression,
             ResumeKey = handshake.ResumeKey,
+            AccessToken = handshake.AccessToken,
             Serializers = handshake.Serializers,
             // what the acceptor said, then what the transport itself was handed (eg. AcceptAsync's properties) over it
             HostProperties = HubAcceptResult.Merge(accepted.HostProperties, hostProperties ?? transport.HostProperties)
@@ -599,9 +600,12 @@ internal sealed class PeerHostSession(
                         this.Reply(message.Id, null, resume.Token, hub);
                         return Task.CompletedTask;
                     };
-                    rejection = await (proof == null
-                        ? hub.Endpoint.Resume(resume.Token, transport.ConnectionPrefix, this, resumed, this.lifetime.Token)
-                        : hub.Endpoint.Resume(proof, transport.ConnectionPrefix, this, resumed, this.lifetime.Token)
+                    rejection = await hub.Endpoint.Resume(
+                        new HubResumeRequest(resume.Token) { Proof = proof, AccessToken = resume.AccessToken },
+                        transport.ConnectionPrefix,
+                        this,
+                        resumed,
+                        this.lifetime.Token
                     ).ConfigureAwait(false);
                 }
             }

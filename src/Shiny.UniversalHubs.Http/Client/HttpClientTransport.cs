@@ -201,7 +201,7 @@ public sealed class HttpClientTransport : IHubClientTransport
             invoker?.Dispose();
             throw new HubException($"Could not connect to {uri}: {ex.Message}", ex);
         }
-        return new WebSocketPeerConnection(uri.Authority, new ClientFrames(socket, invoker, maxMessageSize, this.logger), this.logger, maxMessageSize: maxMessageSize);
+        return new WebSocketPeerConnection(uri.Authority, new ClientFrames(socket, invoker, maxMessageSize, this.logger), this.logger, maxMessageSize: maxMessageSize, isEncrypted: HttpHubDialer.IsPrivate(uri));
     }
 
 

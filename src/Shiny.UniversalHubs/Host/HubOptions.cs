@@ -68,6 +68,11 @@ public class HubOptions
     public bool DetailedErrors { get; set; }
 
     /// <summary>
+    /// Refuses clients nobody is signed in on (<see cref="HubConnectedClient.User"/>)
+    /// </summary>
+    public bool RequireUser { get; set; }
+
+    /// <summary>
     /// The hub is meant to be open to anyone who can reach it - silences the warning about a hub nothing guards
     /// </summary>
     public bool AllowAnyone { get; set; }
@@ -108,10 +113,8 @@ public class UniversalServerOptions
     /// <summary>
     /// Which user a connection belongs to - what <c>Clients.User(id)</c>, <c>Clients.Users(...)</c> and
     /// <c>IHubContext.DisconnectUser</c> address. Runs once per connection, when the client connects (before
-    /// OnConnectedAsync), on every transport; null means no user. The default is the authenticated name of the
-    /// connection's ClaimsPrincipal - the HTTP request's User - and null on transports without one. Over BLE, Multipeer or
-    /// Nearby, derive it from what the client sent (eg. a token in its handshake properties:
-    /// <c>c =&gt; Verify(c.Client.Properties["token"])</c>).
+    /// OnConnectedAsync), on every transport; null means no user. The default is the id of whoever signed in
+    /// (<see cref="HubConnectedClient.User"/>): the name identifier or <c>sub</c> claim, else the name.
     /// </summary>
     public Func<HubConnection, string?>? GetUserId { get; set; }
 

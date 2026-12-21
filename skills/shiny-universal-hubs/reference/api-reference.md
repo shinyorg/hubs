@@ -38,6 +38,7 @@ public sealed class HubCallerContext
 {
     public string ConnectionId { get; }
     public HubConnectedClient Client { get; }
+    public ClaimsPrincipal? User { get; }                               // signed in by token, else the HTTP login
     public string? UserId { get; }                                      // = Client.UserId
     public IDictionary<string, object> Items { get; }
     public CancellationToken ConnectionAborted { get; }
@@ -108,7 +109,7 @@ public interface IHubContext<THub> where THub : class
 }
 
 public sealed record HubDisconnect(HubDisconnectReason Reason, string? Message = null) { public string Description { get; } }
-public enum HubDisconnectReason { ClientDisconnect, ClientTimeout, ServerDisconnect, ServerShutdown, ConnectionFailed, TooSlow }
+public enum HubDisconnectReason { ClientDisconnect, ClientTimeout, ServerDisconnect, ServerShutdown, ConnectionFailed, TooSlow, SignInExpired }
 ```
 
 ## Host registration
@@ -137,6 +138,7 @@ public sealed class UniversalHubBuilder
     public UniversalHubBuilder Serializer(IHubSerializer serializer);                    // this hub's, instead of the app's
     public UniversalHubBuilder Serializer<TTransport>(IHubSerializer serializer);        // over one transport
     public UniversalHubBuilder MaxConcurrentCalls(int? max, int waiting = 64);           // default 16 per client; then TooManyCalls
+    public UniversalHubBuilder RequireUser();                                            // refuses clients nobody is signed in on
     public UniversalHubBuilder Compress<TTransport>(int minSize = 1024) where TTransport : class, IHubTransport;   // default off; one transport, both ways
     public UniversalHubBuilder MaxMessagesPerSecond(int limit);                          // default none; per client
     public UniversalHubBuilder MaxConcurrentStreams(int? max);                           // default 16 per client
@@ -153,7 +155,7 @@ public class UniversalServerOptions
     public string HostId { get; set; }                                   // new Guid per launch unless set; this app's clients leave it out of DiscoverAll
     public TimeSpan ResumeWindow { get; set; } = 30s;                    // zero turns holding off
     public int ResumeBufferSize { get; set; } = 128;
-    public Func<HubConnection, string?>? GetUserId { get; set; }        // default: authenticated ClaimsPrincipal name (HTTP), else null; throw to refuse
+    public Func<HubConnection, string?>? GetUserId { get; set; }        // default: User's name identifier / sub claim, else name; throw to refuse
     public TimeSpan ClientCallTimeout { get; set; } = 30s;              // client calls -> TimeoutException; <= 0 waits while connected
     public TimeSpan AcceptTimeout { get; set; } = 30s;                  // the acceptor's limit, then refused; <= 0 waits
     public TimeSpan HandshakeTimeout { get; set; } = 10s;               // a peer that never hand-shakes is dropped; <= 0 waits
@@ -228,6 +230,24 @@ public interface IUniversalHubHost
 host.Start<TTransport>(); host.Stop<TTransport>(reason);
 host.StartHub<THub, TTransport>(); host.StopHub<THub, TTransport>(reason);
 host.IsRunning<TTransport>(); host.GetTransport<TTransport>();
+```
+
+## Signing in
+
+```csharp
+// UniversalServerBuilder - one per server
+UniversalServerBuilder Authenticate(Func<string, CancellationToken, Task<HubSignIn?>> authenticate);   // a ClaimsPrincipal converts
+UniversalServerBuilder Authenticate<TAuthenticator>() where TAuthenticator : class, IHubAuthenticator;
+UniversalServerBuilder Authenticate(Func<IServiceProvider, IHubAuthenticator> create);
+
+public interface IHubAuthenticator { ValueTask<HubSignIn?> Authenticate(string token, CancellationToken cancellationToken); }
+public sealed record HubSignIn(ClaimsPrincipal User, DateTimeOffset? Expires = null);                  // implicit from ClaimsPrincipal: Expires = exp claim
+
+// UniversalHubClientOptions
+UniversalHubClientOptions AccessToken(Func<CancellationToken, Task<string?>> get);
+UniversalHubClientOptions AllowUnencryptedToken();
+
+// a client transport of your own: HandshakeInfo.Tokens?.Get(linkIsEncrypted, ct) -> send it as HandshakeInfo.AccessToken (and on a resume)
 ```
 
 ## Transport seams

@@ -35,6 +35,12 @@ public sealed class HubConnectedClient
     public string? UserId { get; internal set; }
 
     /// <summary>
+    /// Who is signed in on this connection: the user its access token gave (<c>server.Authenticate(...)</c>), else the login
+    /// of the HTTP request it came in on. Null for nobody. A renewed token updates it, always for the same user.
+    /// </summary>
+    public System.Security.Claims.ClaimsPrincipal? User { get; internal set; }
+
+    /// <summary>
     /// What the client sent in its handshake (<c>HubConnectOptions.Properties</c>) - the client's word, so verify anything
     /// you rely on (eg. a token, in ValidateClient). For values you can trust, see <see cref="HostProperties"/>.
     /// </summary>

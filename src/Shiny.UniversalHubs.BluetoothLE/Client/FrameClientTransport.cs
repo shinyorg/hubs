@@ -137,6 +137,7 @@ internal sealed class FrameClientTransport : IHubConnectionTransport
     readonly HubClientProtocol protocol;
     readonly CancellationTokenSource lifetime = new();
     HandshakeAck? ack;
+    HubAccessToken? tokens;
     bool resumable;
     int closed;
     volatile bool resuming;
@@ -196,12 +197,18 @@ internal sealed class FrameClientTransport : IHubConnectionTransport
     public Task Lose(HubDisconnect drop) => this.End(drop, false);
 
 
+    // GATT isn't encrypted, or nobody can tell
+    async Task<string?> GetToken(CancellationToken cancellationToken)
+        => this.tokens == null ? null : await this.tokens.Get(false, cancellationToken).ConfigureAwait(false);
+
+
     public async Task<HandshakeAck> Handshake(HandshakeInfo info, CancellationToken cancellationToken)
     {
         this.protocol.Mtu = await this.link.Open(this, cancellationToken).ConfigureAwait(false);
         this.resumable = info.Resumable && this.link.CanReopen;
+        this.tokens = info.Tokens;
 
-        var ack = await this.protocol.Handshake(info with { Resumable = this.resumable }, cancellationToken).ConfigureAwait(false);
+        var ack = await this.protocol.Handshake(info with { Resumable = this.resumable, AccessToken = await this.GetToken(cancellationToken).ConfigureAwait(false) }, cancellationToken).ConfigureAwait(false);
         this.ack = ack;
         if (ack.Accepted)
             this.logger?.LogInformation("Handshake over frames (MTU {Mtu}, file PSM {Psm})", this.protocol.Mtu, ack.FileTransferPsm);
@@ -372,7 +379,7 @@ internal sealed class FrameClientTransport : IHubConnectionTransport
                 try
                 {
                     this.protocol.Mtu = await this.link.Open(this, attempt.Token).ConfigureAwait(false);
-                    var reply = await this.protocol.Resume(new ResumeInfo(FrameCodec.ProtocolVersion, ack.ResumeToken!), attempt.Token).ConfigureAwait(false);
+                    var reply = await this.protocol.Resume(new ResumeInfo(FrameCodec.ProtocolVersion, ack.ResumeToken!) { AccessToken = await this.GetToken(attempt.Token).ConfigureAwait(false) }, attempt.Token).ConfigureAwait(false);
                     if (!reply.Accepted)
                     {
                         refusal = reply.Reason ?? "The host could not resume the connection";

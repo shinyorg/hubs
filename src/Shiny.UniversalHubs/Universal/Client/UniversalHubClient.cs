@@ -306,7 +306,7 @@ internal sealed class UniversalHubClient<TContract> : IUniversalHubClient<TContr
         if (this.inner.Status != HubClientStatus.Disconnected)
             throw new InvalidOperationException($"Client is already {this.inner.Status}");
 
-        var handshake = options.ToHandshake() with { AutomaticReconnect = this.options.AutomaticReconnect };
+        var handshake = options.ToHandshake() with { AutomaticReconnect = this.options.AutomaticReconnect, Tokens = this.options.Tokens };
         var serializers = this.options.ResolveSerializers(this.client.Services.Serializers);
         var order = options
             .Order(this.Transports)

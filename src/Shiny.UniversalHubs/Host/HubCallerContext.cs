@@ -29,6 +29,11 @@ public sealed class HubCallerContext
     public string? UserId => this.Client.UserId;
 
     /// <summary>
+    /// Who is signed in (<see cref="HubConnectedClient.User"/>) - null for nobody. <c>hub.RequireUser()</c> refuses such clients.
+    /// </summary>
+    public System.Security.Claims.ClaimsPrincipal? User => this.Client.User;
+
+    /// <summary>
     /// Per connection state, kept for as long as the client is connected
     /// </summary>
     public IDictionary<string, object> Items => this.Client.Items;

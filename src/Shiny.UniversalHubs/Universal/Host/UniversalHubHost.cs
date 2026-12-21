@@ -429,8 +429,8 @@ internal sealed class UniversalHubHost : IUniversalHubHost
         if (this.Acceptance.Enabled)
             return;
 
-        foreach (var hub in hubs.Where(x => x.Runtime.IsRunning && x.Runtime.Registration.Options is { ValidateClient: null, AllowAnyone: false } && this.warnedOpen.TryAdd(x, 0)))
-            this.logger?.LogWarning("Anyone who can reach {Hub} can use it: it has no acceptor (server.Accept) and no ValidateClient. Add one, or say it is meant to be open with hub.AllowAnyone()", hub.Name);
+        foreach (var hub in hubs.Where(x => x.Runtime.IsRunning && x.Runtime.Registration.Options is { ValidateClient: null, AllowAnyone: false, RequireUser: false } && this.warnedOpen.TryAdd(x, 0)))
+            this.logger?.LogWarning("Anyone who can reach {Hub} can use it: it has no acceptor (server.Accept), no ValidateClient and no RequireUser. Add one, or say it is meant to be open with hub.AllowAnyone()", hub.Name);
     }
 
 
@@ -543,6 +543,8 @@ internal sealed class UniversalHubHost : IUniversalHubHost
             ResumeWindow = this.options.ResumeWindow,
             ResumeBufferSize = this.options.ResumeBufferSize,
             GetUserId = this.options.GetUserId,
+            Authenticator = this.services.GetService<IHubAuthenticator>(),
+            AuthenticateTimeout = this.options.AcceptTimeout,
             ClientCallTimeout = this.options.ClientCallTimeout
         };
         runtime.ClientDisconnected += (_, e) =>

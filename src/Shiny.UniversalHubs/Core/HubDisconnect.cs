@@ -34,7 +34,12 @@ public enum HubDisconnectReason
     /// The host sent more than the client's link could carry, and let it go rather than keep an ever longer queue
     /// (<see cref="UniversalServerOptions.MaxQueuedBytes"/>)
     /// </summary>
-    TooSlow = 5
+    TooSlow = 5,
+
+    /// <summary>
+    /// The user's access token expired and the client had no new one. Sign in again, then connect.
+    /// </summary>
+    SignInExpired = 6
 }
 
 
@@ -60,6 +65,7 @@ public sealed record HubDisconnect(HubDisconnectReason Reason, string? Message =
         HubDisconnectReason.ServerShutdown => "Host stopped",
         HubDisconnectReason.ConnectionFailed => "Connection failed",
         HubDisconnectReason.TooSlow => "Too slow to keep up",
+        HubDisconnectReason.SignInExpired => "Sign-in expired",
         _ => reason.ToString()
     };
 }

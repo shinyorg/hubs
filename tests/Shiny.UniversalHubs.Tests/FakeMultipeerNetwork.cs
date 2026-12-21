@@ -148,6 +148,9 @@ internal sealed record FakeAdvertisement(string ServiceType, string DisplayName,
 
 internal sealed class FakeMultipeerConnection : PeerConnectionBase
 {
+    // the platform encrypts every session
+    public override bool IsEncrypted => true;
+
     readonly Channel<Action> inbox = Channel.CreateUnbounded<Action>(new UnboundedChannelOptions { SingleReader = true });
     readonly string remoteName;
 

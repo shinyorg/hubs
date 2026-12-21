@@ -23,6 +23,12 @@ internal sealed class HttpHubDialer(
     Func<Uri, int, CancellationToken, Task<IPeerConnection>> open
 )
 {
+    /// <summary>
+    /// TLS, or never leaves this device
+    /// </summary>
+    public static bool IsPrivate(Uri uri) => uri.Scheme is "https" or "wss" || uri.IsLoopback;
+
+
     public IObservable<HubHostSighting> Discover(HubClientContext client) => Observable.Create<HubHostSighting>(async (observer, ct) =>
     {
         // a browser (Blazor WebAssembly) has no UDP, so no mDNS: it connects by address only (HttpHubHost.FromUrl), and the

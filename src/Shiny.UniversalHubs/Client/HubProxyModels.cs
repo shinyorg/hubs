@@ -38,6 +38,11 @@ public sealed record HubHandshakeOptions(
     /// The serializers to offer the host, best first - null for the client's own
     /// </summary>
     internal IReadOnlyList<IHubSerializer>? Serializers { get; init; }
+
+    /// <summary>
+    /// Who is signed in
+    /// </summary>
+    internal HubAccessToken? Tokens { get; init; }
 }
 
 

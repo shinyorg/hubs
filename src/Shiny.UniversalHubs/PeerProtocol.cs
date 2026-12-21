@@ -286,7 +286,15 @@ public sealed record PeerHandshakeReply(bool Accepted, string? Reason, string? H
 /// A client whose session dropped, back on a new one (<see cref="PeerMessageKind.Resume"/>). Accepted, it carries on as the
 /// same connection - same id, groups and Items - and the pushes it missed follow the reply.
 /// </summary>
-public sealed record PeerResume(string Token);
+public sealed record PeerResume(string Token)
+{
+    /// <summary>
+    /// The user's access token, checked again
+    /// </summary>
+    public string? AccessToken { get; init; }
+
+    public override string ToString() => nameof(PeerResume);
+}
 
 /// <summary>
 /// A hub failure relayed to the caller - becomes HubRemoteException on the client

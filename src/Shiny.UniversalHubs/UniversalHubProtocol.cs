@@ -104,6 +104,14 @@ public sealed record HubHandshake(
     /// The key the client proves itself with to resume (<see cref="Shiny.UniversalHubs.Protocol.HandshakeInfo.ResumeKey"/>)
     /// </summary>
     public string? ResumeKey { get; init; }
+
+    /// <summary>
+    /// The user's access token (<see cref="Shiny.UniversalHubs.Protocol.HandshakeInfo.AccessToken"/>)
+    /// </summary>
+    public string? AccessToken { get; init; }
+
+    // the token stays out of logs
+    public override string ToString() => $"{nameof(HubHandshake)} {this.Name}";
 }
 
 

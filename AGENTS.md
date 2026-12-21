@@ -179,6 +179,10 @@ exists on its own: its hubs, generator, files and media channels are the core he
   keep the no-acceptor path synchronous where it was. Report only what a platform really knows (BLE `Bonded` is
   Android-only, `Encrypted` only for a secure Android L2CAP link; the rest is null). A new transport asks the acceptor
   too. `Host/BleSecurity.cs` is the one BLE platform `#if` outside the registration blocks (Android bond state).
+- **Signing in** (`Host/HubRuntime.SignIn.cs`, `Core/HubAccessToken.cs`): after the acceptor, before ValidateClient. A client
+  transport gets the token from `HandshakeInfo.Tokens.Get(isEncrypted)`, which refuses an open link; a link says so with
+  `IPeerConnection.IsEncrypted`. Renewal is the client call `$token`, so it needs nothing of a transport. Records holding a token
+  override `ToString`: never log one.
 - **Only a `HubException`'s message reaches a client.** Everything else goes through `Relayable`: logged under an id, and the
   client gets the id. Any new place that answers a peer with an exception uses it.
 - **Disconnect is cooperative** (iOS peripherals can't drop a central). Host-side disconnects send a `Disconnect` frame

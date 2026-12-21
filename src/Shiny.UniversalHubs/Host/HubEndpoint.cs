@@ -240,10 +240,10 @@ public interface IHubEndpoint
     HubResumeChallenge? ChallengeResume(string resumeToken) => null;
 
     /// <summary>
-    /// Resumes with the client's answer to <see cref="ChallengeResume"/>
+    /// Resumes with everything the client gave: its answer to <see cref="ChallengeResume"/>, and its user's token
     /// </summary>
-    Task<string?> Resume(HubResumeProof proof, string connectionIdPrefix, IHubPeerChannel channel, Func<string, Task> accepted, CancellationToken cancellationToken)
-        => Task.FromResult<string?>("This host can't resume connections");
+    Task<string?> Resume(HubResumeRequest request, string connectionIdPrefix, IHubPeerChannel channel, Func<string, Task> accepted, CancellationToken cancellationToken)
+        => this.Resume(request.Token, connectionIdPrefix, channel, accepted, cancellationToken);
 
     /// <summary>
     /// The client renamed itself: runs ValidateClient with the new name, then OnRenamedAsync. Returns null when renamed,

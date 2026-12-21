@@ -295,6 +295,9 @@ internal sealed class AppleMultipeerLink(ILogger<AppleMultipeerLink>? logger = n
 /// </summary>
 internal sealed class AppleMultipeerConnection : PeerConnectionBase
 {
+    // the platform encrypts every session
+    public override bool IsEncrypted => true;
+
     readonly MCSession session;
     readonly MCPeerID remote;
     readonly ILogger? logger;

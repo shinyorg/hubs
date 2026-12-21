@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using System.Diagnostics.Metrics;
 using System.Net;
 using System.Text.Json.Serialization;
@@ -90,6 +91,7 @@ static class HubChecks
             .AddSingleton<NoteStore>()
             .AddUniversalServer(server => server
                 .Accept(_ => new LetEveryoneIn())
+                .Authenticate((token, _) => Task.FromResult<HubSignIn?>(token == "ann" ? new ClaimsPrincipal(new ClaimsIdentity([new("sub", token)], "Test")) : null))
                 .Http(o => o.Advertise = false)
                 .HttpServer(http =>
                 {
@@ -98,6 +100,7 @@ static class HubChecks
                 })
                 .AddHub<NoteHub>("notes", h => h
                     .MaxConcurrentCalls(1, waiting: 1)
+                    .RequireUser()
                     .UseHttp()
                     .Serializer<HttpHostTransport>(new MessagePackHubSerializer())))
             .BuildServiceProvider();
@@ -131,8 +134,14 @@ static class HubChecks
             var key = HubResumeKey.Create()!;
             var challenge = new HubResumeChallenge("token");
             var proof = challenge.Answer(key.Sign(challenge.Nonce.Span, "token"));
-            Require(proof.IsBy(Convert.FromBase64String(key.PublicKey)), "the key's own signature was refused");
-            Require(!proof.IsBy(Convert.FromBase64String(HubResumeKey.Create()!.PublicKey)), "another key's signature was taken");
+            Require(proof.IsBy(Convert.FromBase64String(key.PublicKey), "token"), "the key's own signature was refused");
+            Require(!proof.IsBy(Convert.FromBase64String(HubResumeKey.Create()!.PublicKey), "token"), "another key's signature was taken");
+            return Task.CompletedTask;
+        });
+        failed += await Check("Sign-in", () =>
+        {
+            var users = host.GetRequiredService<IHubContext<NoteHub>>().ConnectedClients.Select(x => x.UserId).ToList();
+            Require(users is ["ann", "ann"], $"users were {String.Join(",", users)}");
             return Task.CompletedTask;
         });
         failed += await Check("Hub errors", async () =>
@@ -160,6 +169,7 @@ static class HubChecks
         .AddLogging()
         .AddUniversalHubClient<INoteHub>("notes", o =>
         {
+            o.AccessToken(_ => Task.FromResult<string?>("ann"));
             o.UseHttp();
             configure(o);
         })

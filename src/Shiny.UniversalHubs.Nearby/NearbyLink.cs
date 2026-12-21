@@ -950,6 +950,9 @@ internal sealed class NearbyRemote(string endpointId)
 /// </summary>
 internal sealed class NearbyChannel(NearbyLink link, NearbyRemote remote, bool mine, uint id) : PeerConnectionBase
 {
+    // the platform encrypts every session
+    public override bool IsEncrypted => true;
+
     public NearbyRemote Remote => remote;
 
     /// <summary>

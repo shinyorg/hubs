@@ -26,6 +26,11 @@ public sealed record HubConnection(string Id, IHubTransport? Transport, HubConne
     public string? UserId => this.Client.UserId;
 
     /// <summary>
+    /// Who is signed in (<see cref="HubConnectedClient.User"/>) - null for nobody. <c>hub.RequireUser()</c> refuses such clients.
+    /// </summary>
+    public System.Security.Claims.ClaimsPrincipal? User => this.Client.User;
+
+    /// <summary>
     /// What the host app attached to this connection when it accepted it (<see cref="HubConnectedClient.HostProperties"/>,
     /// eg. through <c>HttpHostTransport.AcceptAsync</c>) - trusted, unlike the client's handshake Properties
     /// </summary>

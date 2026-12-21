@@ -159,6 +159,20 @@ bool ok = await this.Clients.Caller.Confirm("Resign?");              // host - o
 
 ### Users
 
+Users sign in with the access token your app already has, on every transport:
+
+```csharp
+// client - asked for at each connect, on a resume, and before the last one expires
+services.AddUniversalHubClient<IChatHub>("chat", o => o.AccessToken(ct => auth.GetToken(ct)).UseHttp("_chat._tcp"));
+
+// host - a ClaimsPrincipal, or null to refuse; hub.RequireUser() refuses clients without one
+server.Authenticate(async (token, ct) => await tokens.Validate(token, ct));
+```
+
+The hub reads `Context.User`, and `Context.UserId` is its name identifier or `sub` claim. A token only goes over an encrypted
+link (https, Multipeer, Nearby, a secure Bluetooth link, or this same device) unless the client says
+`AllowUnencryptedToken()`. One that expires without a new one ends the connection with `SignInExpired`.
+
 `UniversalServerOptions.GetUserId` names the user a connection belongs to, once, when it connects:
 
 ```csharp
@@ -174,7 +188,7 @@ await hubContext.DisconnectUser("allan", "Signed out");
   transports - and no user on BLE, Multipeer and Nearby. Over those, derive it from the client's handshake properties
   (`new HubConnectOptions("Allan", Properties: ...)`).
 - `HubConnectedClient.UserId`, `Context.UserId` and `HubConnection.UserId` have it. User ids are case-sensitive. A
-  `GetUserId` that throws refuses the client with its message.
+  `GetUserId` that throws refuses the client.
 
 ### Sharing a contract without a shared assembly
 
@@ -581,7 +595,7 @@ dropped from.
 ## Disconnect reasons
 
 Every disconnect carries a `HubDisconnect`: a `HubDisconnectReason` (`ClientDisconnect`, `ClientTimeout`,
-`ServerDisconnect`, `ServerShutdown`, `ConnectionFailed`, `TooSlow`) and an optional message, the same on every transport and on both
+`ServerDisconnect`, `ServerShutdown`, `ConnectionFailed`, `TooSlow`, `SignInExpired`) and an optional message, the same on every transport and on both
 sides. The host sees it in `OnDisconnectedAsync` and `IHubContext.ClientDisconnected`; the client in `Disconnected`,
 `StatusChanged` and `HubDisconnectedException.Disconnect`.
 

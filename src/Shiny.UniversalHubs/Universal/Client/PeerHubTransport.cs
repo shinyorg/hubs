@@ -46,6 +46,7 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
     // what the host said to compress from - null when it doesn't
     int? compressFrom;
     HubResumeKey? resumeKey;
+    HubAccessToken? tokens;
     volatile IReadOnlyDictionary<string, int> numbers = new Dictionary<string, int>();
     volatile bool leaving;
     volatile bool closed;
@@ -103,6 +104,8 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
         if (info.Resumable && this.reopen != null)
             this.resumeKey = HubResumeKey.Create();
 
+        this.tokens = info.Tokens;
+        var accessToken = info.Tokens == null ? null : await info.Tokens.Get(this.connection.IsEncrypted, cancellationToken).ConfigureAwait(false);
         var reply = (await this.Request(
             PeerMessageKind.Handshake,
             this.characteristicUuid,
@@ -113,6 +116,7 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
                     ClientCalls = info.ClientCalls,
                     Compression = HubCompression.Deflate,
                     ResumeKey = this.resumeKey?.PublicKey,
+                    AccessToken = accessToken,
                     Serializers = info.Serializers
                 },
                 PeerJsonContext.Default.HubHandshake
@@ -706,11 +710,12 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
             try
             {
                 session = await this.reopen!(attempt.Token).ConfigureAwait(false);
+                var accessToken = this.tokens == null ? null : await this.tokens.Get(session.IsEncrypted, attempt.Token).ConfigureAwait(false);
                 var waiting = new TaskCompletionSource<PeerMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
                 this.replies[id] = waiting;
                 this.Attach(session);
                 lock (this.sendLock)
-                    session.Send(PeerProtocol.Encode(PeerMessageKind.Resume, id, this.characteristicUuid, new PeerResume(this.resumeToken!), PeerJsonContext.Default.PeerResume));
+                    session.Send(PeerProtocol.Encode(PeerMessageKind.Resume, id, this.characteristicUuid, new PeerResume(this.resumeToken!) { AccessToken = accessToken }, PeerJsonContext.Default.PeerResume));
 
                 var reply = (await waiting.Task.WaitAsync(attempt.Token).ConfigureAwait(false)).Read(PeerJsonContext.Default.PeerHandshakeReply);
                 if (!reply.Accepted)
