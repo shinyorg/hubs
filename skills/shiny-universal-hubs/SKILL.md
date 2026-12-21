@@ -534,6 +534,8 @@ Rules:
   host's log - also from `OnConnectedAsync`, `OnRenamedAsync`, `GetUserId`. `hub.DetailedErrors()` for development only.
 - A hub with no acceptor and no `ValidateClient` logs a warning at start; `hub.AllowAnyone()` when that is intended.
 - `UniversalServerOptions.HandshakeTimeout` (10 s) and `MaxPendingHandshakes` (32) bound connections that never hand-shake.
+- Malformed messages are the library's to refuse. Argument values are the hub's: a client can send anything the type allows,
+  `null` included, so check them as in a web API.
 - Web pages from another origin get 403: `server.Http(o => o.AllowedOrigins("https://app.example.com"))` (a Blazor dev server
   needs it), `AllowAnyOrigin()`. Native apps aren't affected. Applies to `AcceptAsync` / `OpenAsync` too.
 - OpenTelemetry: `AddMeter(HubDiagnostics.Name)`, `AddSource(HubDiagnostics.Name)`.

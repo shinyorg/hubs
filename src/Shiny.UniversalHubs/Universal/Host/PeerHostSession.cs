@@ -186,6 +186,21 @@ internal sealed class PeerHostSession(
     /// <param name="isInside">It came through the secure link</param>
     void Received(ReadOnlyMemory<byte> data, bool isInside)
     {
+        // whoever calls this is the radio or the socket: nothing the client sent may throw into it
+        try
+        {
+            this.Take(data, isInside);
+        }
+        catch (Exception ex)
+        {
+            this.Logger?.LogWarning(ex, "Dropping {Peer}: a message couldn't be taken", connection.RemoteName);
+            this.Close();
+        }
+    }
+
+
+    void Take(ReadOnlyMemory<byte> data, bool isInside)
+    {
         HubDiagnostics.Moved(data.Length, true, this.Binding?.Name, transport.HubTransport);
         PeerMessage message;
         try

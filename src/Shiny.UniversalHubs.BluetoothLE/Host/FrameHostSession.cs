@@ -61,6 +61,12 @@ internal sealed class FrameHostSession
     /// </summary>
     public Func<FrameHostLink, IReadOnlyDictionary<string, string>?, CancellationToken, Task<HubAcceptResult>>? Accept { get; set; }
 
+    /// <summary>
+    /// How long a link has to send its handshake, and how many may be without one - none by default
+    /// </summary>
+    public TimeSpan HandshakeTimeout { get; init; }
+    public int MaxPendingHandshakes { get; init; } = Int32.MaxValue;
+
     bool Running => this.IsRunning?.Invoke() ?? this.endpoint.IsRunning;
 
     public ushort FileTransferPsm { get; set; }
@@ -92,7 +98,13 @@ internal sealed class FrameHostSession
     /// </summary>
     public bool OnFrame(string linkId, int mtu, object? native, ReadOnlySpan<byte> frame)
     {
-        var link = this.links.GetOrAdd(linkId, id => new FrameHostLink(this, id, this.CreateReassembler()));
+        if (!this.links.TryGetValue(linkId, out var link))
+        {
+            var added = new FrameHostLink(this, linkId, this.CreateReassembler());
+            link = this.links.GetOrAdd(linkId, added);
+            if (ReferenceEquals(link, added))
+                this.ExpectHandshake(link);
+        }
         link.Mtu = mtu;
         if (native != null)
             link.Native = native;
@@ -147,10 +159,67 @@ internal sealed class FrameHostSession
                     slot = this.endpoint.QueueCall(id, message.Kind == FrameKind.StreamInvoke ? HubMethodKind.Stream : HubMethodKind.Invoke, message.Name ?? String.Empty);
             }
 
+            // what it is waiting for has come, and deciding on it isn't the link's own time
+            if (message.Kind is FrameKind.Handshake or FrameKind.Resume or FrameKind.ResumeProof)
+                link.HandshakeStarted();
+
             _ = Task.Run(() => this.Dispatch(link, message, slot));
         }
 
         return true;
+    }
+
+
+    /// <summary>
+    /// A link that never hand-shakes is dropped, and so is the oldest of too many that haven't yet
+    /// </summary>
+    void ExpectHandshake(FrameHostLink link)
+    {
+        if (this.HandshakeTimeout > TimeSpan.Zero)
+            _ = this.EnforceHandshake(link);
+
+        if (this.links.Count > this.MaxPendingHandshakes)
+        {
+            var pending = this.links.Values.Where(x => x.IsPending).ToList();
+            foreach (var oldest in pending.OrderBy(x => x.Opened).Take(pending.Count - this.MaxPendingHandshakes))
+                _ = this.DropPending(oldest, $"More than {this.MaxPendingHandshakes} links haven't finished their handshake");
+        }
+    }
+
+
+    async Task EnforceHandshake(FrameHostLink link)
+    {
+        await Task.Delay(this.HandshakeTimeout).ConfigureAwait(false);
+        if (link.IsPending)
+            await this.DropPending(link, $"No handshake within {this.HandshakeTimeout}").ConfigureAwait(false);
+    }
+
+
+    async Task DropPending(FrameHostLink link, string reason)
+    {
+        // a handshake that comes in right now finds its link gone, as with one that dropped
+        if (!this.links.TryRemove(new KeyValuePair<string, FrameHostLink>(link.LinkId, link)))
+            return;
+
+        this.logger?.LogInformation("Dropping {Peer}: {Reason}", link.LinkId, reason);
+        lock (link.Reassembler)
+            link.Reassembler.Clear();
+        await this.SayGoodbye(link, new HubDisconnect(HubDisconnectReason.ClientTimeout, reason)).ConfigureAwait(false);
+    }
+
+
+    // a central can't be dropped by the host, only told
+    async Task SayGoodbye(FrameHostLink link, HubDisconnect disconnect)
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await this.Send(link, FrameKind.Disconnect, link.NextHostMessageId(), null, ProtocolSerializer.Serialize(DisconnectInfo.From(disconnect)), cts.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            this.logger?.LogInformation(ex, "Could not deliver disconnect to {Peer}", link.LinkId);
+        }
     }
 
 
@@ -180,15 +249,7 @@ internal sealed class FrameHostSession
         var pending = this.links.Values.Where(x => x.ConnectionId == null && x.Pipe == null).ToList();
         await Task.WhenAll(pending.Select(async link =>
         {
-            try
-            {
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                await this.Send(link, FrameKind.Disconnect, link.NextHostMessageId(), null, ProtocolSerializer.Serialize(DisconnectInfo.From(disconnect)), cts.Token).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                this.logger?.LogInformation(ex, "Could not deliver disconnect to {Peer}", link.LinkId);
-            }
+            await this.SayGoodbye(link, disconnect).ConfigureAwait(false);
             this.links.TryRemove(new KeyValuePair<string, FrameHostLink>(link.LinkId, link));
         })).ConfigureAwait(false);
 
@@ -284,6 +345,11 @@ internal sealed class FrameHostSession
         catch (Exception ex)
         {
             this.logger?.LogError(ex, "Unhandled error dispatching {Kind} {Id} from {Peer}", message.Kind, message.MessageId, link.LinkId);
+        }
+        finally
+        {
+            if (message.Kind is FrameKind.Handshake or FrameKind.Resume or FrameKind.ResumeProof)
+                link.HandshakeEnded();
         }
     }
 
@@ -648,6 +714,16 @@ internal sealed class FrameHostLink
 
 
     public string LinkId { get; }
+
+    /// <summary>
+    /// Writes to the hub, but isn't in it and isn't being let in - a paired device's session watches its own time
+    /// </summary>
+    public bool IsPending => this.ConnectionId == null && this.Pipe == null && Volatile.Read(ref this.handshakes) == 0;
+    public long Opened { get; } = System.Diagnostics.Stopwatch.GetTimestamp();
+
+    int handshakes;
+    public void HandshakeStarted() => Interlocked.Increment(ref this.handshakes);
+    public void HandshakeEnded() => Interlocked.Decrement(ref this.handshakes);
 
     /// <summary>
     /// The hub connection on this link, once its handshake (or resume) was accepted

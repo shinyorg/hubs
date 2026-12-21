@@ -207,7 +207,17 @@ public abstract class HubProxy : IHubConnection, IDisposable
 
 
     // the transport tells its host it is leaving when it closes
-    public Task Disconnect() => this.Teardown(new HubDisconnect(HubDisconnectReason.ClientDisconnect), true);
+    public async Task Disconnect()
+    {
+        await this.Teardown(new HubDisconnect(HubDisconnectReason.ClientDisconnect), true).ConfigureAwait(false);
+
+        // the host or the link may have been faster: once this returns the client can connect again
+        if (Volatile.Read(ref this.ending) is { } other)
+            await other.TornDown.Task.ConfigureAwait(false);
+    }
+
+    // the connection being torn down, or the last one that was
+    Connection? ending;
 
 
     public async Task Rename(string? name, CancellationToken cancellationToken = default)
@@ -760,6 +770,7 @@ public abstract class HubProxy : IHubConnection, IDisposable
 
             // Accept checks the connection under the gate - once it is gone, a handshake reply can't connect
             this.connection = null;
+            this.ending = conn;
             conn.CloseReason = disconnect;
             wasConnected = this.Status is HubClientStatus.Connected or HubClientStatus.Reconnecting;
             this.SetStatus(HubClientStatus.Disconnecting, disconnect);

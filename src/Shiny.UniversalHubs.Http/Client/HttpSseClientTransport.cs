@@ -63,7 +63,7 @@ internal sealed class SseClientFrames : IWebSocketFrames
 
     readonly HttpClient http;
     readonly HttpResponseMessage response;
-    readonly StreamReader reader;
+    readonly TextReader reader;
     readonly Uri lineUri;
     readonly int maxMessageSize;
     readonly ILogger? logger;
@@ -76,7 +76,7 @@ internal sealed class SseClientFrames : IWebSocketFrames
     volatile Exception? failure;
 
 
-    SseClientFrames(HttpClient http, HttpResponseMessage response, StreamReader reader, Uri lineUri, int maxMessageSize, ILogger? logger)
+    SseClientFrames(HttpClient http, HttpResponseMessage response, TextReader reader, Uri lineUri, int maxMessageSize, ILogger? logger)
     {
         this.http = http;
         this.response = response;
@@ -111,7 +111,7 @@ internal sealed class SseClientFrames : IWebSocketFrames
                 throw new HubException($"Could not connect to {uri}: it answered with {response.Content.Headers.ContentType?.MediaType ?? "no content type"}, not an event stream");
 
             var body = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-            var reader = new StreamReader(body, Encoding.UTF8);
+            var reader = new LineReader(new StreamReader(body, Encoding.UTF8), maxMessageSize);
             var first = await ReadEvent(reader, maxMessageSize, cancellationToken).ConfigureAwait(false);
             if (first is not { Name: HttpSseHostTransport.LineEvent } || String.IsNullOrWhiteSpace(first.Data))
                 throw new HubException($"Could not connect to {uri}: the event stream didn't start with its line");
@@ -271,6 +271,71 @@ internal sealed class SseClientFrames : IWebSocketFrames
 
     internal sealed record SseEvent(string? Name, string Data);
 
+    // base64 of the largest frame, with room for the field names
+    static int MaxData(int maxMessageSize) => (maxMessageSize + 2) / 3 * 4 + 64;
+
+
+    /// <summary>
+    /// Lines from a host, none longer than one that carries the largest frame. A StreamReader's own ReadLine takes in whatever
+    /// comes until the line ends, and a host could send one that never does.
+    /// </summary>
+    internal sealed class LineReader(TextReader inner, int maxMessageSize) : TextReader
+    {
+        readonly int max = MaxData(maxMessageSize);
+        readonly char[] buffer = new char[4096];
+        readonly StringBuilder line = new();
+        int at;
+        int length;
+        bool afterReturn;
+
+
+        /// <summary>
+        /// The next line - null at the end of the stream, where a line that was cut off is lost
+        /// </summary>
+        public override async ValueTask<string?> ReadLineAsync(CancellationToken cancellationToken)
+        {
+            while (true)
+            {
+                if (this.at == this.length)
+                {
+                    this.at = 0;
+                    this.length = await inner.ReadAsync(this.buffer, cancellationToken).ConfigureAwait(false);
+                    if (this.length == 0)
+                        return null;
+                }
+
+                // a line ends with \r, \n or both, which may come apart
+                if (this.afterReturn && this.buffer[this.at] == '\n')
+                    this.at++;
+                this.afterReturn = false;
+
+                var rest = this.buffer.AsSpan(this.at, this.length - this.at);
+                var end = rest.IndexOfAny('\r', '\n');
+                var part = end < 0 ? rest : rest[..end];
+                if (this.line.Length + part.Length > this.max)
+                    throw new HubProtocolException($"The host sent a line over {this.max} characters");
+
+                this.line.Append(part);
+                this.at += part.Length;
+                if (end >= 0)
+                {
+                    this.afterReturn = this.buffer[this.at++] == '\r';
+                    var whole = this.line.ToString();
+                    this.line.Clear();
+                    return whole;
+                }
+            }
+        }
+
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+                inner.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
 
     /// <summary>
     /// The next event - null at the end of the stream. Comments and fields other than event and data are skipped; data
@@ -278,8 +343,7 @@ internal sealed class SseClientFrames : IWebSocketFrames
     /// </summary>
     internal static async Task<SseEvent?> ReadEvent(TextReader reader, int maxMessageSize, CancellationToken cancellationToken)
     {
-        // base64 of the largest frame, with room for the field names
-        var maxData = (maxMessageSize + 2) / 3 * 4 + 64;
+        var maxData = MaxData(maxMessageSize);
         string? name = null;
         StringBuilder? data = null;
         while (true)

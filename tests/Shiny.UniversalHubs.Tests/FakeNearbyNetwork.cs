@@ -18,6 +18,12 @@ internal sealed class FakeNearbyNetwork
     long nextPayload;
 
 
+    /// <summary>
+    /// Whatever is sent, and who sent it
+    /// </summary>
+    public Action<string, byte[]>? Heard { get; set; }
+
+
     public FakeNearbyRadio CreateDevice()
     {
         lock (this.gate)
@@ -154,6 +160,7 @@ internal sealed class FakeNearbyNetwork
             this.PayloadSizes.Add(data.Length);
         }
         var copy = data.ToArray();
+        this.Heard?.Invoke(from.EndpointId, copy);
         to.Post(l => l.BytesReceived(from.EndpointId, copy));
     }
 
@@ -246,7 +253,7 @@ internal sealed class FakeNearbyRadio : INearbyRadio
         _ = Task.Run(async () =>
         {
             await foreach (var action in this.inbox.Reader.ReadAllAsync())
-                action(listener);
+                Escaped.Watch(() => action(listener));
         });
     }
 

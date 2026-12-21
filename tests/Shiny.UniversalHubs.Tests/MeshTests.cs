@@ -149,20 +149,20 @@ public class FieldNode(MeshInbox inbox) : MeshNode<IField>
 /// The mesh over the real Multipeer host and client transports, on an in-memory radio where each test decides who is in
 /// range of whom
 /// </summary>
-public class MeshTests : IAsyncLifetime
+public abstract class MeshTestBase : IAsyncLifetime
 {
-    const string MeshName = "fieldnet";
+    private protected const string MeshName = "fieldnet";
 
-    readonly FakeMeshAir air = new();
-    readonly List<Node> nodes = new();
-    readonly string root = Path.Combine(Path.GetTempPath(), "universalhubs-mesh-tests", Guid.NewGuid().ToString("N"));
+    private protected readonly FakeMeshAir air = new();
+    private protected readonly List<Node> nodes = new();
+    private protected readonly string root = Path.Combine(Path.GetTempPath(), "universalhubs-mesh-tests", Guid.NewGuid().ToString("N"));
 
-    static MeshTests() => Json.AddContext(MeshTestJson.Default);
-    static CancellationToken Token => TestContext.Current.CancellationToken;
+    static MeshTestBase() => Json.AddContext(MeshTestJson.Default);
+    private protected static CancellationToken Token => TestContext.Current.CancellationToken;
     internal static byte[] Bytes(int size) => Enumerable.Range(0, size).Select(x => (byte)(x * 31 + x / 251)).ToArray();
 
 
-    sealed class Node(string name, ServiceProvider services)
+    private protected sealed class Node(string name, ServiceProvider services)
     {
         public string Name => name;
         public ServiceProvider Services => services;
@@ -188,14 +188,14 @@ public class MeshTests : IAsyncLifetime
     }
 
 
-    async Task Remove(Node node)
+    private protected async Task Remove(Node node)
     {
         await node.Mesh.Stop();
         await node.Services.DisposeAsync();
     }
 
 
-    Node Create(string name, Action<MeshBuilder>? also = null, Action<MeshOptions>? options = null, MeshIdentity? identity = null, string? hostId = null)
+    private protected Node Create(string name, Action<MeshBuilder>? also = null, Action<MeshOptions>? options = null, MeshIdentity? identity = null, string? hostId = null)
     {
         var services = new ServiceCollection()
             .AddLogging()
@@ -226,14 +226,14 @@ public class MeshTests : IAsyncLifetime
     }
 
 
-    async Task StartAll(params Node[] start)
+    private protected async Task StartAll(params Node[] start)
     {
         foreach (var node in start)
             await node.Mesh.Start(Token);
     }
 
 
-    void Line(params Node[] line)
+    private protected void Line(params Node[] line)
     {
         for (var i = 1; i < line.Length; i++)
             this.air.InRange(line[i - 1].Name, line[i].Name);
@@ -243,7 +243,7 @@ public class MeshTests : IAsyncLifetime
     /// <summary>
     /// A, B and C, where A and C only reach each other through B
     /// </summary>
-    async Task<(Node A, Node B, Node C)> Three(Action<MeshOptions>? options = null)
+    private protected async Task<(Node A, Node B, Node C)> Three(Action<MeshOptions>? options = null)
     {
         var a = this.Create("A", options: options);
         var b = this.Create("B", options: options);
@@ -256,10 +256,10 @@ public class MeshTests : IAsyncLifetime
     }
 
 
-    static Task Linked(Node a, Node b) => WaitFor(() => a.IsLinkedTo(b) && b.IsLinkedTo(a));
+    private protected static Task Linked(Node a, Node b) => WaitFor(() => a.IsLinkedTo(b) && b.IsLinkedTo(a));
 
 
-    static async Task WaitFor(Func<bool> condition, int timeoutMs = 10000)
+    private protected static async Task WaitFor(Func<bool> condition, int timeoutMs = 10000)
     {
         var waited = System.Diagnostics.Stopwatch.StartNew();
         while (!condition())
@@ -269,8 +269,11 @@ public class MeshTests : IAsyncLifetime
             await Task.Delay(20);
         }
     }
+}
 
 
+public class MeshTests : MeshTestBase
+{
     // ------------------------------------------------------------------ links
 
     [Fact]

@@ -20,6 +20,11 @@ internal sealed class FakeMeshAir
     /// </summary>
     public Action<string, string, byte[]>? Overheard { get; set; }
 
+    /// <summary>
+    /// What arrives instead of a message
+    /// </summary>
+    public Func<string, string, byte[], byte[]>? Garbled { get; set; }
+
     readonly object gate = new();
     readonly List<Ad> ads = new();
     readonly List<Browser> browsers = new();
@@ -170,7 +175,7 @@ internal sealed class FakeMeshAir
     byte[] Hear(string from, string to, byte[] message)
     {
         this.Overheard?.Invoke(from, to, message);
-        return message;
+        return this.Garbled?.Invoke(from, to, message) ?? message;
     }
 
 

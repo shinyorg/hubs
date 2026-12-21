@@ -67,6 +67,20 @@ internal sealed class HubClientProtocol(
         if (message == null)
             return;
 
+        // whoever calls this is the radio: nothing the host sent may throw into it
+        try
+        {
+            this.Take(message);
+        }
+        catch (Exception ex)
+        {
+            logger?.LogWarning(ex, "Unreadable {Kind} from the host", message.Kind);
+        }
+    }
+
+
+    void Take(HubMessage message)
+    {
         switch (message.Kind)
         {
             case FrameKind.Push:

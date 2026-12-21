@@ -459,22 +459,29 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
 
     public void Received(ReadOnlyMemory<byte> data)
     {
-        PeerMessage message;
+        // whoever calls this is the radio or the socket, so nothing the host sent may throw into it. What was in a message
+        // that can't be read is anyone's guess - an answer someone waits for, perhaps: a new link starts clean.
         try
         {
-            message = PeerProtocol.Decode(data, Volatile.Read(ref this.names), this.connection.MaxMessageSize);
-            // here rather than where the reply is awaited: the next message may use a number already
-            if (message.Kind == PeerMessageKind.HandshakeReply)
-            {
-                var reply = message.Read(PeerJsonContext.Default.PeerHandshakeReply);
-                this.UseNames(reply.Names ?? []);
-                this.compressFrom = reply.CompressFrom;
-            }
+            this.Take(data);
         }
         catch (Exception ex)
         {
-            this.logger?.LogWarning(ex, "Unreadable message from the host");
-            return;
+            this.logger?.LogWarning(ex, "Unreadable message from the host - dropping the link");
+            this.connection.Dispose();
+        }
+    }
+
+
+    void Take(ReadOnlyMemory<byte> data)
+    {
+        var message = PeerProtocol.Decode(data, Volatile.Read(ref this.names), this.connection.MaxMessageSize);
+        // here rather than where the reply is awaited: the next message may use a number already
+        if (message.Kind == PeerMessageKind.HandshakeReply)
+        {
+            var reply = message.Read(PeerJsonContext.Default.PeerHandshakeReply);
+            this.UseNames(reply.Names ?? []);
+            this.compressFrom = reply.CompressFrom;
         }
 
         if (PeerProtocol.TryReadLane(message, out var lane))
@@ -516,8 +523,7 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
                 break;
 
             case PeerMessageKind.Disconnect:
-                var hangUp = message.Read(PeerJsonContext.Default.HubHangUp);
-                this.hostDisconnect = new HubDisconnect((HubDisconnectReason)hangUp.Reason, hangUp.Message);
+                this.hostDisconnect = ReadHangUp(message);
                 this.connection.Dispose();
                 break;
 
@@ -543,6 +549,21 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
                 if (this.replies.TryRemove(message.Id, out var reply))
                     reply.TrySetResult(message);
                 break;
+        }
+    }
+
+
+    // goodbye is goodbye, also when its reason can't be read
+    static HubDisconnect ReadHangUp(PeerMessage message)
+    {
+        try
+        {
+            var hangUp = message.Read(PeerJsonContext.Default.HubHangUp);
+            return new HubDisconnect((HubDisconnectReason)hangUp.Reason, hangUp.Message);
+        }
+        catch (Exception ex) when (ex is System.Text.Json.JsonException or HubProtocolException)
+        {
+            return new HubDisconnect(HubDisconnectReason.ServerDisconnect);
         }
     }
 

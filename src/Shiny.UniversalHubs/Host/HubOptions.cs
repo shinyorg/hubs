@@ -173,8 +173,8 @@ public class UniversalServerOptions
     public TimeSpan HandshakeTimeout { get; set; } = TimeSpan.FromSeconds(10);
 
     /// <summary>
-    /// How many peers may be connected without having finished their handshake - for each hub over HTTP, for each transport
-    /// otherwise. One more drops the oldest of them, so idle connections can't keep real clients out.
+    /// How many peers may be connected without having finished their handshake - for each hub over HTTP and in
+    /// Bluetooth's GATT frames, for each transport otherwise. One more drops the oldest of them, so idle connections can't keep real clients out.
     /// </summary>
     public int MaxPendingHandshakes { get; set; } = 32;
 

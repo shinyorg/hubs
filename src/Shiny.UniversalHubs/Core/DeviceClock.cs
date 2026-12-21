@@ -24,8 +24,17 @@ internal static class DeviceClock
 
 
     /// <summary>
-    /// Null when the answer has none
+    /// Null when the answer has none, or one no clock shows
     /// </summary>
     public static TimeSpan? Read(ReadOnlySpan<byte> answer)
-        => answer.Length < sizeof(long) ? null : TimeSpan.FromMicroseconds(BinaryPrimitives.ReadInt64LittleEndian(answer));
+    {
+        if (answer.Length < sizeof(long))
+            return null;
+
+        var microseconds = BinaryPrimitives.ReadInt64LittleEndian(answer);
+        return microseconds is >= 0 and < Longest ? TimeSpan.FromMicroseconds(microseconds) : null;
+    }
+
+    // a thousand years: far from where adding to it could go wrong
+    const long Longest = 1000L * 365 * 24 * 3600 * 1_000_000;
 }

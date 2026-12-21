@@ -106,28 +106,24 @@ public static class NearbyProtocol
     /// </summary>
     internal static NearbyEndpointInfo? DecodeEndpointInfo(ReadOnlySpan<byte> data)
     {
-        try
-        {
-            if (data.Length < 3 || data[0] != PeerProtocol.Version)
-                return null;
-
-            var i = 1;
-            var hostIdLength = data[i++];
-            var hostId = hostIdLength == 0 ? null : Encoding.UTF8.GetString(data.Slice(i, hostIdLength));
-            i += hostIdLength;
-            var count = data[i++];
-            var hubs = new uint[count];
-            for (var h = 0; h < count; h++)
-            {
-                hubs[h] = BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(i, 4));
-                i += 4;
-            }
-            return new NearbyEndpointInfo(hostId, Encoding.UTF8.GetString(data[i..]), hubs);
-        }
-        catch (ArgumentOutOfRangeException)
-        {
+        if (data.Length < 3 || data[0] != PeerProtocol.Version)
             return null;
+
+        // [version][host id length][host id][hub count][4 bytes each][name]
+        var hostIdLength = data[1];
+        var countAt = 2 + hostIdLength;
+        if (countAt >= data.Length || countAt + 1 + data[countAt] * 4 > data.Length)
+            return null;
+
+        var hostId = hostIdLength == 0 ? null : Encoding.UTF8.GetString(data.Slice(2, hostIdLength));
+        var hubs = new uint[data[countAt]];
+        var at = countAt + 1;
+        for (var i = 0; i < hubs.Length; i++)
+        {
+            hubs[i] = BinaryPrimitives.ReadUInt32LittleEndian(data[at..]);
+            at += 4;
         }
+        return new NearbyEndpointInfo(hostId, Encoding.UTF8.GetString(data[at..]), hubs);
     }
 
 

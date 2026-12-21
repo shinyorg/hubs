@@ -303,6 +303,8 @@ await host.StartHub<GameHub, NearbyHostTransport>();
   `OnConnectedAsync`, `OnRenamedAsync` and `GetUserId` too. `DetailedErrors()` sends everything.
 - **A peer that connects and never hand-shakes** is dropped after `UniversalServerOptions.HandshakeTimeout` (10 seconds), and
   at most `MaxPendingHandshakes` (32) may be waiting: one more drops the oldest.
+- **Malformed messages** are refused or end the connection. Argument values are yours to check: a client can send anything the
+  type allows, `null` included.
 - **Metrics and traces** are published by a `Meter` and an `ActivitySource` named `Shiny.UniversalHubs`
   (`HubDiagnostics.Name`): connections, calls and their duration, refused calls, pushes, bytes, queued bytes and the
   client's round trip. Tags name the hub, method and transport, never a connection or user.

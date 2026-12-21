@@ -168,7 +168,7 @@ internal sealed class FakeMultipeerConnection : PeerConnectionBase
         _ = Task.Run(async () =>
         {
             await foreach (var action in this.inbox.Reader.ReadAllAsync())
-                action();
+                Escaped.Watch(action);
         });
     }
 

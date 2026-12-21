@@ -79,6 +79,11 @@ public class FakeHostingManager : IBleHostingManager
     }
 
     /// <summary>
+    /// Whatever is written to a link opened from now on - to the host or not
+    /// </summary>
+    public Action<bool, byte[]>? Heard { get; set; }
+
+    /// <summary>
     /// A central opens an L2CAP channel to a listening PSM: the host's end goes to the listener, the central's end is
     /// returned
     /// </summary>
@@ -89,7 +94,7 @@ public class FakeHostingManager : IBleHostingManager
         if (listener.Secure != secure)
             throw new InvalidOperationException($"PSM {psm} listens {(listener.Secure ? "secure" : "insecure")}");
 
-        var link = new FakeL2CapLink(psm, centralId, "host");
+        var link = new FakeL2CapLink(psm, centralId, "host") { Heard = this.Heard };
         listener.OnOpen(link.Host);
         return link;
     }
@@ -142,6 +147,11 @@ public class FakeCharacteristic(string uuid) : IGattCharacteristic, IGattCharact
     public string Uuid { get; } = uuid;
     public CharacteristicProperties Properties => CharacteristicProperties.Write | CharacteristicProperties.Notify;
     public IReadOnlyList<HostedPeripheral> SubscribedCentrals => this.subscribed;
+
+    /// <summary>
+    /// What centrals wrote
+    /// </summary>
+    public Action<byte[]>? Written { get; set; }
 
     /// <summary>
     /// Where notifications go - central id + frame
@@ -209,6 +219,7 @@ public class FakeCharacteristic(string uuid) : IGattCharacteristic, IGattCharact
     public async Task Write(HostedPeripheral central, byte[] data)
     {
         var state = GattState.Success;
+        this.Written?.Invoke(data);
         await this.onWrite!(new WriteRequest(this, central, data, 0, true, s => state = s));
         if (state != GattState.Success)
             throw new InvalidOperationException($"GATT write failed: {state}");
@@ -244,6 +255,7 @@ public sealed class FakeL2CapLink
     public L2CapChannel Host { get; }
     public L2CapChannel Central { get; }
     public int MaxDelivery { get; set; } = 251;
+    public Action<bool, byte[]>? Heard { get; init; }
     public int HostWrites { get; private set; }
     public int CentralWrites { get; private set; }
     public bool IsClosed => Volatile.Read(ref this.closed) == 1;
@@ -256,6 +268,7 @@ public sealed class FakeL2CapLink
                 return System.Reactive.Linq.Observable.Throw<System.Reactive.Unit>(new IOException("L2CAP channel closed"));
 
             count();
+            this.Heard?.Invoke(ReferenceEquals(to, this.toHost), data);
             for (var offset = 0; offset < data.Length; offset += this.MaxDelivery)
                 to.OnNext(data.AsSpan(offset, Math.Min(this.MaxDelivery, data.Length - offset)).ToArray());
         }

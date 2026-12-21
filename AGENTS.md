@@ -86,6 +86,9 @@ exists on its own: its hubs, generator, files and media channels are the core he
   dynamic hubs, the client factory, the mesh (`MeshTests` over `FakeMeshAir`: many Multipeer devices in one process,
   with the test deciding who is in range of whom), and `ScenarioTests` (every shared scenario against each transport's fake - Bluetooth too, through the
   BLE tests' `FakeHostingManager` and `FakeBlePeripheral`, linked in).
+  `HostileInputTests` and `HostileMeshTests` are the attacks: every decoder against damaged input, and recorded conversations
+  replayed corrupted against a live host and a live client. `HOSTILE_ROUNDS=800 HOSTILE_SEED=5` on the test exe runs more; do
+  that after touching a decoder or a receive path. The fake radios keep what escapes a callback in `Escaped`.
 - `tests/Shiny.UniversalHubs.Browser` (Blazor WebAssembly) and `.Browser.Host`: the browser check, HTTP only. The app
   connects by URL with `HttpClientTransport` and is published trimmed (trim warnings and CA1416 are errors); the host
   builds its own HttpServer, serves the app and mounts the hub with `HttpHostTransport.AcceptAsync`
@@ -211,6 +214,10 @@ exists on its own: its hubs, generator, files and media channels are the core he
   resume. Any change to the messages or what goes into the code changes the `shiny-hub-*-1` labels, and needs a review.
 - **Only a `HubException`'s message reaches a client.** Everything else goes through `Relayable`: logged under an id, and the
   client gets the id. Any new place that answers a peer with an exception uses it.
+- **What another device sends is never trusted.** A decoder refuses with `HubProtocolException` (or `JsonException`), nothing else.
+  No length, count or line is believed before its data is there, and everything held for a peer has a limit. Nothing may be thrown
+  out of a receive callback (`IPeerConnectionHandler.Received`, `OnFrame`): under it is native code, so it would end the app.
+  A new message kind, transport or record joins `HostileInputTests`.
 - **Disconnect is cooperative** (iOS peripherals can't drop a central). Host-side disconnects send a `Disconnect` frame
   over BLE and a `Disconnect` message over the peer link (HTTP, Multipeer, Nearby).
 - **Ordering:** whole messages per peer under a lock; client pushes raised one at a time in order; a client is

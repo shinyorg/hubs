@@ -32,6 +32,7 @@
         <ProjectReference Include="..\..\src\Shiny.UniversalHubs.SourceGenerators\Shiny.UniversalHubs.SourceGenerators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
         <Compile Include="..\Shiny.UniversalHubs.BluetoothLE.Tests\FakeBle.cs" Link="Fakes\FakeBle.cs" />
         <Compile Include="..\Shiny.UniversalHubs.BluetoothLE.Tests\FakeHosting.cs" Link="Fakes\FakeHosting.cs" />
+        <Compile Include="..\Shiny.UniversalHubs.Tests\Escaped.cs" Link="Fakes\Escaped.cs" />
         <Compile Include="..\Shiny.UniversalHubs.Tests\FakeMultipeerNetwork.cs" Link="Fakes\FakeMultipeerNetwork.cs" />
         <Compile Include="..\Shiny.UniversalHubs.Tests\FakeMeshAir.cs" Link="Fakes\FakeMeshAir.cs" />
         <Compile Include="..\Shiny.UniversalHubs.Tests\FakeNearbyNetwork.cs" Link="Fakes\FakeNearbyNetwork.cs" />

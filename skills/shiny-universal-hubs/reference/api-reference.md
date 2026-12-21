@@ -160,7 +160,7 @@ public class UniversalServerOptions
     public TimeSpan ClientCallTimeout { get; set; } = 30s;              // client calls -> TimeoutException; <= 0 waits while connected
     public TimeSpan AcceptTimeout { get; set; } = 30s;                  // the acceptor's limit, then refused; <= 0 waits
     public TimeSpan HandshakeTimeout { get; set; } = 10s;               // a peer that never hand-shakes is dropped; <= 0 waits
-    public int MaxPendingHandshakes { get; set; } = 32;                 // per hub over HTTP, per transport otherwise
+    public int MaxPendingHandshakes { get; set; } = 32;                 // per hub over HTTP and GATT, per transport otherwise
     public Func<UniversalHubFileRequest, bool>? AuthorizeFile { get; set; }
     public HubFileTransferOptions? FileTransfers { get; }
     public UniversalServerOptions EnableFileTransfers(string rootDirectory, Action<HubFileTransferOptions>? configure = null);

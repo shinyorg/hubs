@@ -44,21 +44,20 @@ public sealed class MessageReassembler(
             if (header.TotalLength < chunk.Length)
                 throw new HubProtocolException($"Message {header.MessageId} first frame is larger than its declared length", header.MessageId);
 
-            var body = new byte[header.TotalLength];
-            chunk.CopyTo(body);
-
             if (header.IsLast)
             {
-                if (chunk.Length != body.Length)
+                if (chunk.Length != header.TotalLength)
                     throw new HubProtocolException($"Message {header.MessageId} ended before its declared length", header.MessageId);
 
-                return FrameCodec.ParseBody(header.Kind, header.MessageId, body, this.TakesCompressed ? maxPayloadSize : 0);
+                return FrameCodec.ParseBody(header.Kind, header.MessageId, chunk.ToArray(), this.TakesCompressed ? maxPayloadSize : 0);
             }
 
             if (this.partials.Count >= maxPartialMessages)
                 throw new HubProtocolException("Too many partial messages in flight", header.MessageId);
 
-            this.partials[header.MessageId] = new Partial(header.Kind, body, chunk.Length, 1, this.time.GetUtcNow());
+            var started = new Partial(header.Kind, (int)header.TotalLength, this.time.GetUtcNow());
+            started.Append(chunk);
+            this.partials[header.MessageId] = started;
             return null;
         }
 
@@ -71,22 +70,20 @@ public sealed class MessageReassembler(
             throw new HubProtocolException($"Out of order frame for message {header.MessageId} (expected {partial.NextSequence}, got {header.Sequence})", header.MessageId);
         }
 
-        if (partial.Received + chunk.Length > partial.Body.Length)
+        if (partial.Received + chunk.Length > partial.Total)
         {
             this.partials.Remove(header.MessageId);
             throw new HubProtocolException($"Message {header.MessageId} overflowed its declared length", header.MessageId);
         }
 
-        chunk.CopyTo(partial.Body.AsSpan(partial.Received));
-        partial.Received += chunk.Length;
-        partial.NextSequence++;
+        partial.Append(chunk);
         partial.LastActivity = this.time.GetUtcNow();
 
         if (!header.IsLast)
             return null;
 
         this.partials.Remove(header.MessageId);
-        if (partial.Received != partial.Body.Length)
+        if (partial.Received != partial.Total)
             throw new HubProtocolException($"Message {header.MessageId} ended before its declared length", header.MessageId);
 
         return FrameCodec.ParseBody(header.Kind, header.MessageId, partial.Body, this.TakesCompressed ? maxPayloadSize : 0);
@@ -110,12 +107,35 @@ public sealed class MessageReassembler(
     }
 
 
-    sealed class Partial(FrameKind kind, byte[] body, int received, ushort nextSequence, DateTimeOffset lastActivity)
+    sealed class Partial(FrameKind kind, int total, DateTimeOffset lastActivity)
     {
+        // it grows with what arrives: a length is only what the other side says, and costs it nothing to say
+        const int FirstSize = 4096;
+
         public FrameKind Kind { get; } = kind;
-        public byte[] Body { get; } = body;
-        public int Received { get; set; } = received;
-        public ushort NextSequence { get; set; } = nextSequence;
+        public int Total { get; } = total;
+
+        /// <summary>
+        /// Exactly the message once everything has been received
+        /// </summary>
+        public byte[] Body { get; private set; } = [];
+        public int Received { get; private set; }
+        public ushort NextSequence { get; private set; }
         public DateTimeOffset LastActivity { get; set; } = lastActivity;
+
+
+        public void Append(ReadOnlySpan<byte> chunk)
+        {
+            var needed = this.Received + chunk.Length;
+            if (needed > this.Body.Length)
+            {
+                var larger = new byte[Math.Min(this.Total, Math.Max(needed, Math.Max(FirstSize, this.Body.Length * 2)))];
+                this.Body.AsSpan(0, this.Received).CopyTo(larger);
+                this.Body = larger;
+            }
+            chunk.CopyTo(this.Body.AsSpan(this.Received));
+            this.Received = needed;
+            this.NextSequence++;
+        }
     }
 }

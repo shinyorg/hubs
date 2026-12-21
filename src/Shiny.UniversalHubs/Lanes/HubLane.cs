@@ -264,8 +264,10 @@ internal sealed class HubLane(HubLanes lanes, uint id, HubLaneKind kind, bool re
             return false;
         }
 
-        this.Fail(cause as HubException ?? new HubDisconnectedException($"The link failed: {cause.Message}"));
-        throw this.Failure!;
+        var failed = cause as HubException ?? new HubDisconnectedException($"The link failed: {cause.Message}");
+        this.Fail(failed);
+        // it may have been over already, and without a failure: the other side had stopped reading
+        throw this.Failure ?? failed;
     }
 
 

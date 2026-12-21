@@ -181,6 +181,8 @@ public sealed class BleHostTransport : IDynamicHubTransport, IPeerHostTransport,
             MediaChannelSecure = this.mediaSecure,
             MediaMaxPacketSize = this.mediaMaxPacketSize,
             IsRunning = () => this.running.ContainsKey(h),
+            HandshakeTimeout = this.serverOptions.HandshakeTimeout,
+            MaxPendingHandshakes = this.serverOptions.MaxPendingHandshakes,
             Transport = this
         };
         session.Notify = (link, frame, ct) => this.Notify(h, link, frame, ct);
