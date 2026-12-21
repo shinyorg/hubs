@@ -1,13 +1,13 @@
 name: CI
 
-# Every push to main, and every pull request into it: build and test the packages the way a release builds them,
+# Every push to main or v4, and every pull request into them: build and test the packages the way a release builds them,
 # without publishing. Releases come from tags - see release.yml. Toolchain pins match release.yml - bump them together.
 on:
   workflow_dispatch:
   push:
-    branches: [ main ]
+    branches: [ main, v4 ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, v4 ]
 
 permissions:
   contents: read
@@ -59,6 +59,10 @@ jobs:
 
     - name: Test Shiny.UniversalHubs
       run: dotnet test --project tests/Shiny.UniversalHubs.Tests --no-build -c Release
+
+    # after the other tests: it rebuilds the libraries (without packing them)
+    - name: Test under Native AOT
+      run: tests/aot-test.sh
 
     - name: Publish Artifacts
       uses: actions/upload-artifact@v7

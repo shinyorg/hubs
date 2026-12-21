@@ -73,6 +73,10 @@ jobs:
     - name: Test Shiny.UniversalHubs
       run: dotnet test --project tests/Shiny.UniversalHubs.Tests --no-build -c Release
 
+    # after the other tests: it rebuilds the libraries (without packing them)
+    - name: Test under Native AOT
+      run: tests/aot-test.sh
+
     - name: Publish Artifacts
       uses: actions/upload-artifact@v7
       with:

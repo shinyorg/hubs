@@ -6,4 +6,19 @@
         <Product>Shiny.BluetoothLE.Hubs</Product>
         <PackageTags>ble bluetooth bluetoothle hub signalr gatt l2cap ios android maui</PackageTags>
     </PropertyGroup>
+
+    <!--
+        100% AOT, no reflection: the libraries' attributes are read by the source generator, never at runtime.
+        The AOT, trim and single-file analyzers (IsAotCompatible) fail the build, and BannedSymbols.txt bans the reflection
+        APIs. The generator itself is compile-time code and exempt.
+    -->
+    <PropertyGroup Condition="'$(MSBuildProjectName)' != 'Shiny.UniversalHubs.SourceGenerators'">
+        <WarningsAsErrors>$(WarningsAsErrors);RS0030;RS0031;RS0035</WarningsAsErrors>
+        <WarningsAsErrors>$(WarningsAsErrors);IL2026;IL2055;IL2057;IL2060;IL2062;IL2065;IL2067;IL2068;IL2069;IL2070;IL2071;IL2072;IL2073;IL2074;IL2075;IL2077;IL2080;IL2087;IL2090;IL2091;IL2104;IL2111;IL2116</WarningsAsErrors>
+        <WarningsAsErrors>$(WarningsAsErrors);IL3000;IL3001;IL3002;IL3003;IL3050;IL3051;IL3053;IL3054;IL3055;IL3056</WarningsAsErrors>
+    </PropertyGroup>
+    <ItemGroup Condition="'$(MSBuildProjectName)' != 'Shiny.UniversalHubs.SourceGenerators'">
+        <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" PrivateAssets="all" />
+        <AdditionalFiles Include="$(MSBuildThisFileDirectory)BannedSymbols.txt" />
+    </ItemGroup>
 </Project>

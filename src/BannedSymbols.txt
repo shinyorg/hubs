@@ -1,0 +1,19 @@
+N:System.Reflection.Emit;No reflection in the libraries - the source generator writes the code instead
+N:System.Linq.Expressions;No reflection in the libraries - compiled expressions don't work under Native AOT
+T:System.Activator;No reflection in the libraries - take a factory, or have the source generator write the constructor call
+T:System.Reflection.MethodInfo;No reflection in the libraries - the source generator writes the call instead
+T:System.Reflection.MethodBase;No reflection in the libraries - the source generator writes the call instead
+T:System.Reflection.ConstructorInfo;No reflection in the libraries - take a factory, or have the source generator write the constructor call
+T:System.Reflection.PropertyInfo;No reflection in the libraries - the source generator reads members at compile time
+T:System.Reflection.FieldInfo;No reflection in the libraries - the source generator reads members at compile time
+T:System.Reflection.EventInfo;No reflection in the libraries - the source generator reads members at compile time
+T:System.Reflection.ParameterInfo;No reflection in the libraries - the source generator reads members at compile time
+T:System.Reflection.DispatchProxy;No reflection in the libraries - the source generator writes the proxies
+T:System.Reflection.CustomAttributeExtensions;Attributes are for the source generator - never read them at runtime
+T:System.Reflection.RuntimeReflectionExtensions;No reflection in the libraries
+M:System.Type.GetType(System.String);No reflection in the libraries - types are found at compile time
+M:System.Type.GetType(System.String,System.Boolean);No reflection in the libraries - types are found at compile time
+M:System.Type.MakeGenericType(System.Type[]);No reflection in the libraries - doesn't work under Native AOT
+M:System.Attribute.GetCustomAttribute(System.Reflection.MemberInfo,System.Type);Attributes are for the source generator - never read them at runtime
+M:System.Attribute.GetCustomAttributes(System.Reflection.MemberInfo);Attributes are for the source generator - never read them at runtime
+M:System.Delegate.DynamicInvoke(System.Object[]);No reflection in the libraries - invoke the typed delegate

@@ -12,6 +12,7 @@
         <PackageReference Include="Shiny.BluetoothLE" />
         <PackageReference Include="Shiny.BluetoothLE.Hosting" />
         <InternalsVisibleTo Include="Shiny.UniversalHubs.Tests" />
+        <InternalsVisibleTo Include="Shiny.UniversalHubs.AotTests" />
         <InternalsVisibleTo Include="Shiny.UniversalHubs.BluetoothLE.Tests" />
     </ItemGroup>
 </Project>

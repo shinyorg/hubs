@@ -12,5 +12,6 @@
         <!-- the link hub's proxy and dispatcher: a project reference doesn't carry the generator the way the package does -->
         <ProjectReference Include="..\Shiny.UniversalHubs.SourceGenerators\Shiny.UniversalHubs.SourceGenerators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" PrivateAssets="all" />
         <InternalsVisibleTo Include="Shiny.UniversalHubs.Tests" />
+        <InternalsVisibleTo Include="Shiny.UniversalHubs.AotTests" />
     </ItemGroup>
 </Project>

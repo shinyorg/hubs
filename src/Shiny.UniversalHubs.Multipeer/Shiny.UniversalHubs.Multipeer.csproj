@@ -13,6 +13,7 @@
     <ItemGroup>
         <ProjectReference Include="..\Shiny.UniversalHubs\Shiny.UniversalHubs.csproj" />
         <InternalsVisibleTo Include="Shiny.UniversalHubs.Tests" />
+        <InternalsVisibleTo Include="Shiny.UniversalHubs.AotTests" />
     </ItemGroup>
 
     <ItemGroup Condition="!$(TargetFramework.Contains('-'))">

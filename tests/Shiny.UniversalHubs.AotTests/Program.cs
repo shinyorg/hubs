@@ -1,0 +1,10 @@
+using Shiny.UniversalHubs.AotTests;
+
+// published by tests/aot-test.sh; exits 0 when every check passed
+var failed = 0;
+foreach (var transport in ScenarioChecks.Transports)
+    failed += await ScenarioChecks.Run(transport);
+failed += await MeshChecks.Run();
+
+Console.WriteLine(failed == 0 ? "PASS" : $"FAIL: {failed} check(s)");
+return failed == 0 ? 0 : 1;

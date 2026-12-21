@@ -71,6 +71,9 @@ exists on its own: its hubs, generator, files and media channels are the core he
   builds its own HttpServer, serves the app and mounts the hub with `HttpHostTransport.AcceptAsync`
   (`HttpTransportOptions.ExternalServer`), then runs the page in a headless Chromium browser. `tests/browser-test.sh`
   runs it all. Not in `Build.slnf` (it needs a browser); run it after changing the HTTP client or the core client.
+- `tests/Shiny.UniversalHubs.AotTests`: a plain exe published with Native AOT and run by `tests/aot-test.sh` - every
+  scenario over every transport (HTTP and SSE on a real loopback socket, the rest on the fakes) and a mesh. Not in
+  `Build.slnf`; CI and releases run the script.
 - `tests/Shiny.UniversalHubs.Scenarios`: the transport-agnostic scenarios - `ScenarioHub` and the client checks in
   `ScenarioCatalog` - run in CI against the fakes and on devices by the device tests.
 - `tests/Shiny.UniversalHubs.DeviceTests` (iOS, Android), `.MacOS` (AppKit), `.Runner`, `.Shared`: the device-test app
@@ -100,7 +103,9 @@ exists on its own: its hubs, generator, files and media channels are the core he
   transports use the core's internals through `InternalsVisibleTo`; anything a third-party transport needs must be public.
 - **A hub's name is its key on every transport** (HTTP path, mDNS / Multipeer / Nearby lists, peer handshake). BLE keys
   by characteristic. Dynamic hubs are keyed by name too.
-- **AOT/trim safe, no reflection.** Dispatch, proxies and pushes come from the generator; arguments are serialized one
+- **100% AOT, no reflection.** Attributes are instructions to the source generator, never read at runtime. In `src`, AOT
+  and trim warnings and the reflection APIs in `src/BannedSymbols.txt` fail the build; never suppress them. Every new
+  feature gets a check in `tests/Shiny.UniversalHubs.AotTests`. Dispatch, proxies and pushes come from the generator; arguments are serialized one
   by one with their static type through `IHubSerializer`. New public generics that DI constructs need
   `[DynamicallyAccessedMembers]`.
 - **Targets.** The core is `net11.0`. `.BluetoothLE` and `.Http` multi-target `PlatformTargetFrameworks` (`net11.0`,
@@ -204,6 +209,8 @@ dotnet test --project tests/Shiny.UniversalHubs.Tests
 xunit v3 4.x runs on Microsoft.Testing.Platform: `global.json` opts `dotnet test` into it, so a project is named with
 `--project` (a bare path is refused), and options go straight after it (`-c Release --no-build`).
 
+The AOT check (`tests/aot-test.sh`) publishes and runs the AOT test app: any AOT or trim warning fails it. CI runs it.
+
 The browser check (`tests/browser-test.sh`) needs Chrome, Edge or Chromium; it isn't part of CI.
 
 Run timing-sensitive tests a few times before calling them done (`--no-build` loop). Use `WaitFor` polling, never
@@ -229,7 +236,8 @@ doesn't".
 
 ## Build & release
 
-- **Branches and versions**: `main` is the only working branch (`v1` is left as it is). Versions come from git tags,
+- **Branches and versions**: `main` is the released line and `v4` is where 4.0 is built (`v1` is left as it is). 3.3.0 is
+  skipped: don't tag a release from `main` until v4 is merged - the mesh API on it gets replaced. Versions come from git tags,
   not the repo: there is no `version.json` / Nerdbank.GitVersioning. Untagged builds are `0.0.0-dev`
   (`Directory.Build.props`); every package shares every version. **A version never carries the git commit hash**: no
   `-g<hash>` package suffix and no `+<hash>` metadata (`IncludeSourceRevisionInInformationalVersion=false`). Keep it
