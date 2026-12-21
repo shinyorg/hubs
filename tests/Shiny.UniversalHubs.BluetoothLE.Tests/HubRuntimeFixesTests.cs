@@ -111,7 +111,7 @@ public class HubRuntimeFixesTests : IAsyncLifetime
             [FrameKind.StreamItem, FrameKind.StreamItem, FrameKind.StreamItem, FrameKind.StreamEnd, FrameKind.Disconnect],
             this.sent.Where(x => x is FrameKind.StreamItem or FrameKind.StreamEnd or FrameKind.Error or FrameKind.Disconnect)
         );
-        Assert.Empty(this.runtime.Clients);
+        await WaitFor(() => this.runtime.Clients.Count == 0);   // removed just after the disconnect went out
     }
 
 

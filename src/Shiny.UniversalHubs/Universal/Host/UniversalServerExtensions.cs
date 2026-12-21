@@ -143,7 +143,7 @@ public sealed class UniversalServerBuilder
     /// '.', '_' or '-'.
     /// </param>
     /// <param name="configure">This hub's rules and transports</param>
-    public UniversalServerBuilder AddHub<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] THub>(
+    public UniversalServerBuilder AddHub<THub>(
         string name,
         Action<UniversalHubBuilder> configure
     ) where THub : class
@@ -155,9 +155,10 @@ public sealed class UniversalServerBuilder
         if (this.Hubs.Any(x => x.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
             throw new InvalidOperationException($"A hub named {name} is already added - each hub needs its own name");
 
-        var hub = new UniversalHubBuilder(this, name, typeof(THub), v => v.Visit<THub>(name), services =>
+        var hub = new UniversalHubBuilder(this, name, typeof(THub), services =>
         {
-            services.AddTransient<THub>();
+            // the generated constructor call - the container never constructs a hub by reflection
+            services.AddTransient<THub>(static sp => HubDispatchers.Create<THub>(sp));
             services.AddSingleton<IHubContext<THub>>(sp =>
             {
                 var host = sp.GetRequiredService<UniversalHubHost>();
@@ -304,17 +305,15 @@ public sealed class UniversalServerBuilder
 /// </summary>
 public sealed class UniversalHubBuilder
 {
-    readonly Action<IHubTypeVisitor> accept;
     readonly Action<IServiceCollection> register;
     readonly Dictionary<Type, object> settings = new();
 
 
-    internal UniversalHubBuilder(UniversalServerBuilder server, string name, Type hubType, Action<IHubTypeVisitor> accept, Action<IServiceCollection> register)
+    internal UniversalHubBuilder(UniversalServerBuilder server, string name, Type hubType, Action<IServiceCollection> register)
     {
         this.Server = server;
         this.Name = name;
         this.HubType = hubType;
-        this.accept = accept;
         this.register = register;
     }
 
@@ -402,23 +401,11 @@ public sealed class UniversalHubBuilder
 
     internal T? GetSettings<T>() where T : class => this.settings.TryGetValue(typeof(T), out var value) ? (T)value : null;
 
-    internal void Accept(IHubTypeVisitor visitor) => this.accept(visitor);
-
-
     internal void Register(IServiceCollection services)
     {
         this.register(services);
         services.AddSingleton(new HubRegistration(this.HubType, this.Name, this.Options, this.Transports.ToHashSet(), new Dictionary<Type, object>(this.settings), this.HubSerializer));
     }
-}
-
-
-/// <summary>
-/// Lets a transport register what it needs per compiled hub type, without reflection
-/// </summary>
-internal interface IHubTypeVisitor
-{
-    void Visit<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] THub>(string key) where THub : class;
 }
 
 

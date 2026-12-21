@@ -404,8 +404,36 @@ static class ModelBuilder
             IsEffectivelyPublic(hub),
             contractModel,
             bindings.ToArray(),
+            BuildConstructors(hub),
             diagnostics.ToArray()
         );
+    }
+
+
+    /// <summary>
+    /// The public constructors, the way the container picks between them: the most parameters first
+    /// </summary>
+    public static EquatableArray<ConstructorModel> BuildConstructors(INamedTypeSymbol type) => type.InstanceConstructors
+        .Where(x => x.DeclaredAccessibility == Accessibility.Public && x.Parameters.All(p => p.RefKind == RefKind.None))
+        .OrderByDescending(x => x.Parameters.Length)
+        .Select(x => new ConstructorModel(x.Parameters.Select(BuildConstructorParameter).ToArray()))
+        .ToArray();
+
+
+    static ConstructorParameterModel BuildConstructorParameter(IParameterSymbol parameter)
+    {
+        var type = parameter.Type.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        var keyed = parameter.GetAttributes().FirstOrDefault(x => x.AttributeClass?.ToDisplayString() == "Microsoft.Extensions.DependencyInjection.FromKeyedServicesAttribute");
+        var key = keyed is { ConstructorArguments.Length: > 0 } ? keyed.ConstructorArguments[0].ToCSharpString() : null;
+
+        string? fallback = null;
+        if (parameter.HasExplicitDefaultValue)
+        {
+            fallback = parameter.ExplicitDefaultValue == null
+                ? $"default({type})"
+                : $"({type})({SymbolDisplay.FormatPrimitive(parameter.ExplicitDefaultValue, true, false)})";
+        }
+        return new ConstructorParameterModel(type, key, fallback);
     }
 
 

@@ -28,10 +28,15 @@ public interface IHubDispatcher
 
 
 [EditorBrowsable(EditorBrowsableState.Never)]
-public abstract class HubDispatcher<THub, TContract> : IHubDispatcher where THub : class where TContract : class
+public abstract class HubDispatcher<THub, TContract> : IHubDispatcher, IHubFactory<THub> where THub : class where TContract : class
 {
     public Type HubType => typeof(THub);
     public Type ContractType => typeof(TContract);
+
+    /// <summary>
+    /// A new hub, its constructor filled from <paramref name="services"/> - a generated constructor call, no reflection
+    /// </summary>
+    public virtual THub Create(IServiceProvider services) => throw new InvalidOperationException($"{typeof(THub).Name} has no public constructor");
 
     public abstract HubMethodKind GetMethodKind(string method);
     public abstract Task<byte[]?> Invoke(THub hub, string method, HubArgumentReader args, IHubSerializer serializer, CancellationToken cancellationToken);
@@ -53,12 +58,28 @@ public abstract class HubDispatcher<THub, TContract> : IHubDispatcher where THub
 }
 
 
+/// <summary>
+/// Creates a hub without reflection - implemented by its generated dispatcher
+/// </summary>
+internal interface IHubFactory<out THub> where THub : class
+{
+    THub Create(IServiceProvider services);
+}
+
+
 [EditorBrowsable(EditorBrowsableState.Never)]
 public static class HubDispatchers
 {
     static readonly ConcurrentDictionary<Type, IHubDispatcher> dispatchers = new();
 
     public static void Register(IHubDispatcher dispatcher) => dispatchers[dispatcher.HubType] = dispatcher;
+
+    /// <summary>
+    /// A new <typeparamref name="THub"/> by its generated constructor call
+    /// </summary>
+    internal static THub Create<THub>(IServiceProvider services) where THub : class
+        => ((IHubFactory<THub>)Get(typeof(THub))).Create(services);
+
 
     internal static IHubDispatcher Get(Type hubType)
     {

@@ -58,6 +58,29 @@ public class GeneratorTests
 
 
     [Fact]
+    public void TheHubsConstructorCallIsGenerated()
+    {
+        var (diagnostics, sources) = Run(Usings + """
+            namespace Demo;
+            [UniversalHubContract] public interface IChat { Task Send(string text); }
+            public interface IStore;
+            public class ChatHub(IStore store, IStore? maybe = null, int size = 5, DayOfWeek day = DayOfWeek.Friday) : UniversalHub<IChat>
+            {
+                public ChatHub() : this(null!) { }
+                public Task Send(string text) => Task.FromResult((store, maybe, size, day));
+            }
+            """);
+
+        Assert.Empty(diagnostics);
+        var dispatcher = Assert.Single(sources, x => x.Contains("Demo_ChatHub_HubDispatcher"));
+        Assert.Contains("GetRequiredService<global::Demo.IStore>(services)", dispatcher);
+        Assert.Contains("(int)(5)", dispatcher);
+        Assert.Contains("known.IsService(typeof(global::Demo.IStore))", dispatcher);
+        Assert.Contains("return new global::Demo.ChatHub();", dispatcher);
+    }
+
+
+    [Fact]
     public void MissingHubMethod()
     {
         var (diagnostics, _) = Run(Usings + """

@@ -60,6 +60,14 @@ sealed record ContractModel(
 
 sealed record HubMethodBinding(string Name, bool PassCancellationToken) : IEquatable<HubMethodBinding>;
 
+/// <summary>
+/// One constructor parameter, filled from the container. <paramref name="Default"/> is the expression to use when the
+/// service isn't registered - null for a required one. <paramref name="Key"/> is a keyed service's key expression.
+/// </summary>
+sealed record ConstructorParameterModel(string Type, string? Key, string? Default) : IEquatable<ConstructorParameterModel>;
+
+sealed record ConstructorModel(EquatableArray<ConstructorParameterModel> Parameters) : IEquatable<ConstructorModel>;
+
 sealed record HubModel(
     string FullName,          // global::Ns.GameHub
     string? Namespace,
@@ -68,6 +76,7 @@ sealed record HubModel(
     bool IsPublic,
     ContractModel Contract,
     EquatableArray<HubMethodBinding> Bindings,
+    EquatableArray<ConstructorModel> Constructors,   // public ones, the most parameters first
     EquatableArray<DiagnosticInfo> Diagnostics
 ) : IEquatable<HubModel>;
 
