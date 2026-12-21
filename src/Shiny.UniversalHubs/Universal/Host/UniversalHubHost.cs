@@ -424,13 +424,22 @@ internal sealed class UniversalHubHost : IUniversalHubHost
 
 
     // a hub anyone nearby can use is fine for a party game and a surprise for everything else
+    /// <summary>
+    /// How this host pairs - null when it doesn't
+    /// </summary>
+    internal HubPairingSide? Pairing => this.pairing ??= this.services.GetService<HubPairingSettings>() is { } settings
+        ? new HubPairingSide(settings, this.services.GetRequiredService<HubPairings>())
+        : null;
+    HubPairingSide? pairing;
+
+
     void WarnAboutOpenHubs(IEnumerable<HubEntry> hubs)
     {
         if (this.Acceptance.Enabled)
             return;
 
-        foreach (var hub in hubs.Where(x => x.Runtime.IsRunning && x.Runtime.Registration.Options is { ValidateClient: null, AllowAnyone: false, RequireUser: false } && this.warnedOpen.TryAdd(x, 0)))
-            this.logger?.LogWarning("Anyone who can reach {Hub} can use it: it has no acceptor (server.Accept), no ValidateClient and no RequireUser. Add one, or say it is meant to be open with hub.AllowAnyone()", hub.Name);
+        foreach (var hub in hubs.Where(x => x.Runtime.IsRunning && x.Runtime.Registration.Options is { ValidateClient: null, AllowAnyone: false, RequireUser: false, RequirePairing: false } && this.warnedOpen.TryAdd(x, 0)))
+            this.logger?.LogWarning("Anyone who can reach {Hub} can use it: it has no acceptor (server.Accept), no ValidateClient, no RequireUser and no RequirePairing. Add one, or say it is meant to be open with hub.AllowAnyone()", hub.Name);
     }
 
 

@@ -8,6 +8,7 @@ namespace Shiny.UniversalHubs;
 internal sealed partial class HubRuntime
 {
     internal const string SignInFirst = "Sign in to use this hub";
+    internal const string PairFirst = "This hub only takes paired devices";
     internal const string NotSignedIn = "The host didn't accept your sign-in";
     static readonly TimeSpan MaxRefreshLead = TimeSpan.FromMinutes(1);
     static readonly TimeSpan MaxWait = TimeSpan.FromDays(1);
@@ -59,10 +60,14 @@ internal sealed partial class HubRuntime
 
 
     /// <summary>
-    /// Who the client is: its token, else the login its transport has (an HTTP request's)
+    /// Who the client is: its token, else the login its transport has (an HTTP request's), else its paired device
     /// </summary>
     static ClaimsPrincipal? UserOf(HubSignIn? signIn, IHubPeerChannel? channel)
-        => signIn?.User ?? (channel?.GetFeature(typeof(ClaimsPrincipal)) is ClaimsPrincipal { Identity.IsAuthenticated: true } user ? user : null);
+        => signIn?.User
+            ?? (channel?.GetFeature(typeof(ClaimsPrincipal)) is ClaimsPrincipal { Identity.IsAuthenticated: true } user ? user : null)
+            ?? (DeviceOf(channel) is { } device ? new ClaimsPrincipal(new ClaimsIdentity([new(ClaimTypes.NameIdentifier, device.Id), new(ClaimTypes.Name, device.Name)], "Pairing")) : null);
+
+    internal static PairedDevice? DeviceOf(IHubPeerChannel? channel) => channel?.GetFeature(typeof(PairedDevice)) as PairedDevice;
 
 
     /// <summary>

@@ -47,6 +47,9 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
     int? compressFrom;
     HubResumeKey? resumeKey;
     HubAccessToken? tokens;
+    HubPairingSide? pairing;
+    string pairingName = String.Empty;
+    readonly Action? asking;
     volatile IReadOnlyDictionary<string, int> numbers = new Dictionary<string, int>();
     volatile bool leaving;
     volatile bool closed;
@@ -55,6 +58,7 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
 
     /// <param name="reopen">Opens a new session to the same host, for a resume - null when this transport can't</param>
     /// <param name="signalStrength">Reads the link's signal strength in dBm - null when the link has no radio to read</param>
+    /// <param name="asking">Told when a person is about to be asked for a pairing code, which no connect timeout should cut short</param>
     public PeerHubTransport(
         string transport,
         IPeerConnection connection,
@@ -62,7 +66,8 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
         string characteristicUuid,
         ILogger? logger,
         Func<CancellationToken, Task<IPeerConnection>>? reopen = null,
-        Func<CancellationToken, Task<int?>>? signalStrength = null
+        Func<CancellationToken, Task<int?>>? signalStrength = null,
+        Action? asking = null
     )
     {
         this.signalStrength = signalStrength;
@@ -71,7 +76,8 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
         this.characteristicUuid = characteristicUuid;
         this.logger = logger;
         this.reopen = reopen;
-        this.Attach(connection);
+        this.asking = asking;
+        this.connection = connection;
     }
 
 
@@ -88,6 +94,23 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
     }
 
 
+    public bool CanPair => true;
+
+
+    /// <summary>
+    /// The link to talk over: <paramref name="session"/>, or the secure one inside it for a client that pairs
+    /// </summary>
+    async Task<IPeerConnection> Secure(IPeerConnection session, bool mayAsk, CancellationToken cancellationToken)
+    {
+        if (this.pairing == null)
+            return session;
+        if (OperatingSystem.IsBrowser())
+            throw new PlatformNotSupportedException("A browser can't pair");
+
+        return await SecureLink.Connect(session, this.pairing, this.pairingName, mayAsk, this.asking, this.logger, cancellationToken).ConfigureAwait(false);
+    }
+
+
     /// <summary>
     /// The transport's name, for logs
     /// </summary>
@@ -101,6 +124,10 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
 
     public async Task<HandshakeAck> Handshake(HandshakeInfo info, CancellationToken cancellationToken)
     {
+        this.pairing = info.Pairing;
+        this.pairingName = info.Name ?? Environment.MachineName;
+        this.Attach(await this.Secure(this.connection, true, cancellationToken).ConfigureAwait(false));
+
         if (info.Resumable && this.reopen != null)
             this.resumeKey = HubResumeKey.Create();
 
@@ -710,6 +737,8 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
             try
             {
                 session = await this.reopen!(attempt.Token).ConfigureAwait(false);
+                // nobody is asked: a host that forgot this device isn't one to come back to
+                session = await this.Secure(session, false, attempt.Token).ConfigureAwait(false);
                 var accessToken = this.tokens == null ? null : await this.tokens.Get(session.IsEncrypted, attempt.Token).ConfigureAwait(false);
                 var waiting = new TaskCompletionSource<PeerMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
                 this.replies[id] = waiting;
@@ -734,6 +763,10 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
                     this.events.Reconnected();
                     return;
                 }
+            }
+            catch (HubPairingException ex)
+            {
+                refusal = ex.Message;
             }
             catch (Exception ex) when (!this.leaving)
             {

@@ -216,6 +216,22 @@ public class UniversalHubClientOptions
         return this;
     }
 
+    internal HubPairingSettings? PairingSettings { get; private set; }
+
+    /// <summary>
+    /// Only connects to hosts this device has paired with. The first time, both people compare a short code; after that the
+    /// devices recognize each other. Everything between them is encrypted, on every transport, and there is no falling back:
+    /// a host that can't pair is refused. Needs an <see cref="IHubKeyStore"/> in the container. Not in a browser.
+    /// <code>
+    /// o.Pairing(p =&gt; p.Confirm((device, code, ct) =&gt; ui.Ask($"Does {device} show {code}?", ct)))
+    /// </code>
+    /// </summary>
+    public UniversalHubClientOptions Pairing(Action<HubPairingBuilder> configure)
+    {
+        this.PairingSettings = HubPairingBuilder.Build(configure);
+        return this;
+    }
+
     /// <summary>
     /// Measures the round trip to the host on this interval while connected (<see cref="IHubConnection.Latency"/>,
     /// <see cref="IHubConnection.LatencyChanged"/>) - null, the default, measures only when the app calls

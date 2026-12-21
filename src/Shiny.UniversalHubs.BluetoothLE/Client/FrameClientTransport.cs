@@ -8,16 +8,26 @@ using Shiny.UniversalHubs;
 namespace Shiny.UniversalHubs;
 
 /// <summary>
+/// What a <see cref="FrameLink"/> reports to
+/// </summary>
+internal interface IFrameReceiver
+{
+    void OnFrame(ReadOnlySpan<byte> frame);
+    void OnLinkLost(HubDisconnect drop);
+}
+
+
+/// <summary>
 /// The link under a <see cref="FrameClientTransport"/> - a GATT characteristic over BLE, or an in-memory radio in tests
 /// </summary>
 internal abstract class FrameLink
 {
     /// <summary>
-    /// Opens the link and starts feeding the host's frames to <see cref="FrameClientTransport.OnFrame"/> and a lost link to
-    /// <see cref="FrameClientTransport.OnLinkLost"/>. Called to connect, and again for each resume after the link dropped.
+    /// Opens the link and starts feeding the host's frames to <see cref="IFrameReceiver.OnFrame"/> and a lost link to
+    /// <see cref="IFrameReceiver.OnLinkLost"/>. Called to connect, and again for each resume after the link dropped.
     /// Returns the ATT MTU.
     /// </summary>
-    public abstract Task<int> Open(FrameClientTransport transport, CancellationToken cancellationToken);
+    public abstract Task<int> Open(IFrameReceiver transport, CancellationToken cancellationToken);
 
     /// <summary>
     /// Whether <see cref="Open"/> can be called again after the link dropped
@@ -125,7 +135,7 @@ internal sealed class SharedFileChannel
 /// A hub connection over the frame protocol (<see cref="FrameCodec"/>) - handshake, calls, pushes, resume after a dropped
 /// link, and L2CAP files and media - on whatever <see cref="FrameLink"/> carries the frames
 /// </summary>
-internal sealed class FrameClientTransport : IHubConnectionTransport
+internal sealed class FrameClientTransport : IHubConnectionTransport, IFrameReceiver
 {
     static readonly TimeSpan AttemptTimeout = TimeSpan.FromSeconds(10);
     static readonly TimeSpan MaxResumeDelay = TimeSpan.FromSeconds(2);
@@ -508,7 +518,7 @@ internal sealed class BleFrameLink(
     public override bool CanOpenL2Cap => peripheral.IsL2CapAvailable();
 
 
-    public override async Task<int> Open(FrameClientTransport transport, CancellationToken cancellationToken)
+    public override async Task<int> Open(IFrameReceiver transport, CancellationToken cancellationToken)
     {
         this.DropSubscriptions();
         await peripheral.ConnectAsync(new ConnectionConfig(false), cancellationToken).ConfigureAwait(false);
@@ -688,7 +698,7 @@ internal sealed class DelegateFrameLink(
     public override bool CanReopen => relink != null;
     public override bool CanOpenL2Cap => openL2Cap != null;
 
-    public override Task<int> Open(FrameClientTransport transport, CancellationToken cancellationToken)
+    public override Task<int> Open(IFrameReceiver transport, CancellationToken cancellationToken)
     {
         if (!this.opened)
         {

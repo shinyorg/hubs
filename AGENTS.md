@@ -138,6 +138,7 @@ exists on its own: its hubs, generator, files and media channels are the core he
 - **Five versioned wires.** A breaking change bumps the version and the handshake refuses mismatches; additive optional
   fields don't bump. Hub methods and events travel by name, so renaming one breaks deployed clients.
   - BLE: `FrameCodec.ProtocolVersion` and the `FrameKind` values. Never renumber a `FrameKind`.
+  - Pairing, over both: `SecureLink`'s messages and labels.
   - Lanes, over both: `HubLaneMessageKind` values (never renumber), their payloads, and `HubLaneHandle`, the JSON in the
     argument's place.
   - Peer links (HTTP, Multipeer, Nearby, the Bluetooth L2CAP link): `PeerProtocol.Version` - the message layout,
@@ -183,6 +184,12 @@ exists on its own: its hubs, generator, files and media channels are the core he
   transport gets the token from `HandshakeInfo.Tokens.Get(isEncrypted)`, which refuses an open link; a link says so with
   `IPeerConnection.IsEncrypted`. Renewal is the client call `$token`, so it needs nothing of a transport. Records holding a token
   override `ToString`: never log one.
+- **Pairing** (`Pairing/`): `NoiseHandshake` is Noise XX over .NET's P-256, AES-GCM and SHA-256; `SecureLink` runs it, compares
+  the code and is then the pipe under a second `WebSocketPeerConnection`, all in `PeerMessageKind.Secure` messages on any
+  `IPeerConnection` (`FramePipe` is one over GATT, in `FrameKind.Peer` frames). The host's `PeerHostSession` switches its
+  `connection` to the inside one; nothing outside is taken after that. The core refuses `RequirePairing` and a resume from another
+  device by `HubRuntime.DeviceOf(channel)`. Never hand-write a primitive, never fall back to an open link, never ask a person on a
+  resume. Any change to the messages or what goes into the code changes the `shiny-hub-*-1` labels, and needs a review.
 - **Only a `HubException`'s message reaches a client.** Everything else goes through `Relayable`: logged under an id, and the
   client gets the id. Any new place that answers a peer with an exception uses it.
 - **Disconnect is cooperative** (iOS peripherals can't drop a central). Host-side disconnects send a `Disconnect` frame

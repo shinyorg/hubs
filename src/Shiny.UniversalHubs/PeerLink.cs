@@ -46,6 +46,11 @@ internal interface IPeerConnection : IDisposable
     bool IsEncrypted => false;
 
     /// <summary>
+    /// The paired device at the other end - null on a link that isn't paired
+    /// </summary>
+    PairedDevice? Device => null;
+
+    /// <summary>
     /// The largest message taken in, and so the largest a compressed one may be once unpacked
     /// </summary>
     int MaxMessageSize => WebSocketPeerConnection.DefaultMaxMessageSize;
@@ -117,6 +122,7 @@ internal abstract class PeerConnectionBase : IPeerConnection
     public abstract void Dispose();
     public virtual ValueTask WaitForRoom(CancellationToken cancellationToken) => ValueTask.CompletedTask;
     public virtual bool IsEncrypted => false;
+    public virtual PairedDevice? Device => null;
     public virtual int MaxMessageSize => WebSocketPeerConnection.DefaultMaxMessageSize;
     public virtual HubLaneSettings Lanes => HubLaneSettings.Default;
 

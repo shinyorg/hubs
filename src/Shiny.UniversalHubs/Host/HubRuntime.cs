@@ -722,6 +722,8 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
             rejection = $"Serializer mismatch - this hub uses {String.Join(", ", available.Select(x => x.Name))}, the client {String.Join(", ", offered)}";
         else if (peer.Client == null && hubOptions.MaxClients is { } max && this.ReadyPeers.Count() >= max)
             rejection = "Host is full";
+        else if (peer.Client == null && hubOptions.RequirePairing && DeviceOf(peer.Channel) == null)
+            rejection = PairFirst;
         else
         {
             rejection = null;
@@ -743,6 +745,7 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
             client.AcceptsClientCalls = info.ClientCalls;
             peer.Serializer = serializer;
             peer.ResumeKey = ReadResumeKey(info.ResumeKey);
+            peer.DeviceId = DeviceOf(peer.Channel)?.Id;
             peer.Compresses = info.Compression == HubCompression.Deflate;
             peer.AwaitsFormat = offered.Count > 1;
             peer.Lanes = new HubLanes(true, new HubLaneLimits(hubOptions.MaxFileSize, hubOptions.MaxMediaPacketSize, hubOptions.MaxOpenMedia), this.logger)
@@ -1343,6 +1346,13 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
             return NotResumable;
         }
 
+        // a paired device's connection stays its own, and stays secure
+        if (peer.DeviceId != DeviceOf(channel)?.Id)
+        {
+            this.logger?.LogWarning("Refused to resume {Connection}: not from the device it belongs to", peer.Id);
+            return NotResumable;
+        }
+
         var (signIn, refused) = await this.CheckSignIn(peer, request.AccessToken, cancellationToken).ConfigureAwait(false);
         if (refused != null)
             return refused;
@@ -1482,6 +1492,11 @@ internal sealed class HostPeer(string id, HubOptions options)
     /// The sign-in its token gave it - null when it has no token
     /// </summary>
     public HubSignIn? SignIn { get; set; }
+
+    /// <summary>
+    /// The paired device it is on - null when it isn't paired
+    /// </summary>
+    public string? DeviceId { get; set; }
 
     /// <summary>
     /// The format picked for this connection at its handshake - a resume keeps it

@@ -71,6 +71,22 @@ public sealed class MeshIdentity : IDisposable
 
 
     /// <summary>
+    /// The key pair in <paramref name="keys"/> (the platform's secure storage, say), created and saved there the first time
+    /// </summary>
+    public static async Task<MeshIdentity> LoadOrCreate(IHubKeyStore keys, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(keys);
+        const string Name = "shiny-mesh-identity";
+        if (await keys.Load(Name, cancellationToken).ConfigureAwait(false) is { } stored)
+            return Import(stored);
+
+        var identity = Create();
+        await keys.Save(Name, identity.Export(), cancellationToken).ConfigureAwait(false);
+        return identity;
+    }
+
+
+    /// <summary>
     /// The node id a public key has
     /// </summary>
     public static string NodeIdFor(ReadOnlySpan<byte> publicKey)

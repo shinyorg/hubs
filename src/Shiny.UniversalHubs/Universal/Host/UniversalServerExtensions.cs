@@ -62,6 +62,8 @@ public static partial class UniversalServerExtensions
             server.AcceptorRegistration(services);
         if (server.AuthenticatorRegistration != null)
             server.AuthenticatorRegistration(services);
+        if (server.PairingSettings != null)
+            services.AddSingleton(server.PairingSettings);
 
         foreach (var setup in server.TransportSetups.Values)
             setup(services, server);
@@ -104,6 +106,7 @@ public sealed class UniversalServerBuilder
     internal DynamicHubOptions? DynamicHubs { get; private set; }
     internal Action<IServiceCollection>? AcceptorRegistration { get; private set; }
     internal Action<IServiceCollection>? AuthenticatorRegistration { get; private set; }
+    internal HubPairingSettings? PairingSettings { get; private set; }
 
     /// <summary>
     /// Each transport the hubs use, by its type, and how it registers itself
@@ -256,6 +259,25 @@ public sealed class UniversalServerBuilder
     }
 
 
+    /// <summary>
+    /// Lets clients that pair (<c>o.Pairing(...)</c>) in, over an encrypted link on every transport. The first time, both
+    /// people compare a short code; after that the devices recognize each other. The hub sees who it is as
+    /// <c>Context.User</c>. Clients that don't pair still get into hubs without <c>RequirePairing()</c>. Needs an
+    /// <see cref="IHubKeyStore"/> in the container.
+    /// <code>
+    /// server.Pairing(p =&gt; p.Confirm((device, code, ct) =&gt; ui.Ask($"Does {device} show {code}?", ct)))
+    /// </code>
+    /// </summary>
+    public UniversalServerBuilder Pairing(Action<HubPairingBuilder> configure)
+    {
+        if (this.PairingSettings != null)
+            throw new InvalidOperationException("Pairing is set up already - a device pairs once, for every hub");
+
+        this.PairingSettings = HubPairingBuilder.Build(configure);
+        return this;
+    }
+
+
     void SetAuthenticator(Action<IServiceCollection> register)
     {
         if (this.AuthenticatorRegistration != null)
@@ -348,6 +370,10 @@ public sealed class UniversalServerBuilder
         var bare = this.Hubs.FirstOrDefault(x => x.Transports.Count == 0);
         if (bare != null)
             throw new InvalidOperationException($"{bare.Name} isn't served over any transport - call UseBluetoothLE, UseHttp, UseMultipeer, UseNearby or UseTransport on it");
+
+        var unpaired = this.PairingSettings == null ? this.Hubs.FirstOrDefault(x => x.Options.RequirePairing) : null;
+        if (unpaired != null)
+            throw new InvalidOperationException($"{unpaired.Name} only takes paired devices, and this server can't pair - set up server.Pairing(...)");
 
         if (this.DynamicHubs == null)
         {
@@ -557,6 +583,17 @@ public sealed class UniversalHubBuilder
     public UniversalHubBuilder RequireUser()
     {
         this.Options.RequireUser = true;
+        return this;
+    }
+
+
+    /// <summary>
+    /// Refuses clients whose device isn't paired with this one (<see cref="UniversalServerBuilder.Pairing"/>), so everything
+    /// to and from the hub is encrypted on every transport
+    /// </summary>
+    public UniversalHubBuilder RequirePairing()
+    {
+        this.Options.RequirePairing = true;
         return this;
     }
 

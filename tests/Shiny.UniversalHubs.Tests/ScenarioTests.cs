@@ -83,6 +83,27 @@ public class ScenarioTests
     }
 
 
+    // the same on a link between paired devices: calls, streams, files, media and resumes, all of it inside the encryption
+    [Theory]
+    [MemberData(nameof(Transports))]
+    public async Task AllInOrderBetweenPairedDevices(string transport)
+    {
+        await using var fixture = await ScenarioTransportFixture.Create(transport, paired: true);
+        var scenarios = ScenarioTransportFixture.HandedTheHost(transport)
+            ? ScenarioCatalog.All.Where(x => x.Area != "Discovery")
+            : ScenarioCatalog.All;
+
+        var results = await ScenarioRunner.Run(fixture.CreateContext, scenarios, cancellationToken: TestContext.Current.CancellationToken);
+
+        var failed = results.Where(x => x.Outcome != ScenarioOutcome.Passed).Select(x => $"{x.Name}: {x.Message}\n{x.StackTrace}").ToList();
+        Assert.True(failed.Count == 0, $"{transport}:\n{String.Join('\n', failed)}");
+
+        // asked once, on both sides, for the whole run
+        Assert.Equal(2, fixture.Codes.Count);
+        Assert.Single(fixture.Codes.Distinct());
+    }
+
+
     public static TheoryData<string> Transports() => new(ScenarioTransportFixture.Transports);
 
 
@@ -123,6 +144,7 @@ sealed class ScenarioTransportFixture : IAsyncDisposable
     public static bool HandedTheHost(string transport) => transport is Http or HttpSse or BluetoothLE or BluetoothGatt;
 
     const string HostId = "scenario-host";
+    bool paired;
 
     readonly string filesDirectory = Path.Combine(Path.GetTempPath(), "universalhubs-scenarios", Guid.NewGuid().ToString("N"));
     readonly string workDirectory = Path.Combine(Path.GetTempPath(), "universalhubs-scenarios-client", Guid.NewGuid().ToString("N"));
@@ -135,10 +157,10 @@ sealed class ScenarioTransportFixture : IAsyncDisposable
     FakeBlePeripheral? bleDevice;
 
 
-    public static async Task<ScenarioTransportFixture> Create(string transport, IHubSerializer? hostSerializer = null, IHubSerializer? clientSerializer = null)
+    public static async Task<ScenarioTransportFixture> Create(string transport, IHubSerializer? hostSerializer = null, IHubSerializer? clientSerializer = null, bool paired = false)
     {
         ScenarioConstants.RegisterJson();
-        var fixture = new ScenarioTransportFixture();
+        var fixture = new ScenarioTransportFixture { paired = paired };
         await fixture.Start(transport, hostSerializer, clientSerializer);
         return fixture;
     }
@@ -219,6 +241,7 @@ sealed class ScenarioTransportFixture : IAsyncDisposable
         else
             builder.Services.AddSingleton(NoBluetoothHosting.Create());
         builder.Services.AddScenarioHost();
+        builder.Services.AddSingleton<IHubKeyStore>(new MemoryKeys());
         if (hostSerializer != null)
             builder.Services.AddSingleton(hostSerializer);
 
@@ -231,8 +254,8 @@ sealed class ScenarioTransportFixture : IAsyncDisposable
                         o.Advertise = false;
                         o.ManageHttpServer = false;
                     })
-                    .AddHub<ScenarioHub>(ScenarioConstants.HubName, h => h.UseHttp(ScenarioConstants.MdnsServiceType))
-                    .AddHub<ScenarioSideHub>(ScenarioConstants.SideHubName, h => h.UseHttp(ScenarioConstants.MdnsServiceType)));
+                    .AddHub<ScenarioHub>(ScenarioConstants.HubName, h => this.Hub(h).UseHttp(ScenarioConstants.MdnsServiceType))
+                    .AddHub<ScenarioSideHub>(ScenarioConstants.SideHubName, h => this.Hub(h).UseHttp(ScenarioConstants.MdnsServiceType)));
                 break;
 
             case HttpSse:
@@ -242,24 +265,24 @@ sealed class ScenarioTransportFixture : IAsyncDisposable
                         o.Advertise = false;
                         o.ManageHttpServer = false;
                     })
-                    .AddHub<ScenarioHub>(ScenarioConstants.HubName, h => h.Compress<HttpSseHostTransport>(64).UseHttpSse(ScenarioConstants.MdnsServiceType))
-                    .AddHub<ScenarioSideHub>(ScenarioConstants.SideHubName, h => h.Compress<HttpSseHostTransport>(64).UseHttpSse(ScenarioConstants.MdnsServiceType)));
+                    .AddHub<ScenarioHub>(ScenarioConstants.HubName, h => this.Hub(h).Compress<HttpSseHostTransport>(64).UseHttpSse(ScenarioConstants.MdnsServiceType))
+                    .AddHub<ScenarioSideHub>(ScenarioConstants.SideHubName, h => this.Hub(h).Compress<HttpSseHostTransport>(64).UseHttpSse(ScenarioConstants.MdnsServiceType)));
                 break;
 
             case Multipeer:
                 builder.Services.AddSingleton<IMultipeerLink>(multipeer);
                 builder.Services.AddUniversalServer(server => this.Server(server)
                     .Multipeer(ScenarioConstants.MultipeerServiceType)
-                    .AddHub<ScenarioHub>(ScenarioConstants.HubName, h => h.UseMultipeer().Compress<MultipeerHostTransport>(64))
-                    .AddHub<ScenarioSideHub>(ScenarioConstants.SideHubName, h => h.UseMultipeer().Compress<MultipeerHostTransport>(64)));
+                    .AddHub<ScenarioHub>(ScenarioConstants.HubName, h => this.Hub(h).UseMultipeer().Compress<MultipeerHostTransport>(64))
+                    .AddHub<ScenarioSideHub>(ScenarioConstants.SideHubName, h => this.Hub(h).UseMultipeer().Compress<MultipeerHostTransport>(64)));
                 break;
 
             case Nearby:
                 builder.Services.AddSingleton<INearbyRadio>(nearby.CreateDevice());
                 builder.Services.AddUniversalServer(server => this.Server(server)
                     .Nearby(ScenarioConstants.NearbyServiceId)
-                    .AddHub<ScenarioHub>(ScenarioConstants.HubName, h => h.UseNearby())
-                    .AddHub<ScenarioSideHub>(ScenarioConstants.SideHubName, h => h.UseNearby()));
+                    .AddHub<ScenarioHub>(ScenarioConstants.HubName, h => this.Hub(h).UseNearby())
+                    .AddHub<ScenarioSideHub>(ScenarioConstants.SideHubName, h => this.Hub(h).UseNearby()));
                 break;
 
             case BluetoothLE or BluetoothGatt:
@@ -269,8 +292,8 @@ sealed class ScenarioTransportFixture : IAsyncDisposable
                         o.ClientSweepInterval = TimeSpan.FromMinutes(5);
                         o.L2CapLink = transport == BluetoothLE;
                     })
-                    .AddHub<ScenarioHub>(ScenarioConstants.HubName, h => h.UseBluetoothLE(ScenarioConstants.ServiceUuid, ScenarioConstants.CharacteristicUuid).Compress<BleHostTransport>(64))
-                    .AddHub<ScenarioSideHub>(ScenarioConstants.SideHubName, h => h.UseBluetoothLE(ScenarioConstants.ServiceUuid, ScenarioConstants.SideCharacteristicUuid)));
+                    .AddHub<ScenarioHub>(ScenarioConstants.HubName, h => this.Hub(h).UseBluetoothLE(ScenarioConstants.ServiceUuid, ScenarioConstants.CharacteristicUuid).Compress<BleHostTransport>(64))
+                    .AddHub<ScenarioSideHub>(ScenarioConstants.SideHubName, h => this.Hub(h).UseBluetoothLE(ScenarioConstants.ServiceUuid, ScenarioConstants.SideCharacteristicUuid)));
                 break;
 
             default:
@@ -281,18 +304,18 @@ sealed class ScenarioTransportFixture : IAsyncDisposable
         this.app.Services.StartScenarioHost();
         await this.app.Services.GetRequiredService<IUniversalHubHost>().Start();
 
-        var client = new ServiceCollection().AddLogging();
+        var client = new ServiceCollection().AddLogging().AddSingleton<IHubKeyStore>(new MemoryKeys());
         if (clientSerializer != null)
             client.AddSingleton(clientSerializer);
         switch (transport)
         {
             case Http:
                 this.clientTransport = typeof(HttpClientTransport);
-                client.AddUniversalHubClient<IScenarioHub>(ScenarioConstants.HubName, o => o.UseHttp(
+                client.AddUniversalHubClient<IScenarioHub>(ScenarioConstants.HubName, o => this.Client(o).UseHttp(
                     ScenarioConstants.MdnsServiceType,
                     h => h.MessageHandlerFactory = () => this.app.Server.CreateInMemoryHandler()
                 ));
-                client.AddUniversalHubClient<IScenarioSideHub>(ScenarioConstants.SideHubName, o => o.UseHttp(
+                client.AddUniversalHubClient<IScenarioSideHub>(ScenarioConstants.SideHubName, o => this.Client(o).UseHttp(
                     ScenarioConstants.MdnsServiceType,
                     h => h.MessageHandlerFactory = () => this.app.Server.CreateInMemoryHandler()
                 ));
@@ -302,11 +325,11 @@ sealed class ScenarioTransportFixture : IAsyncDisposable
 
             case HttpSse:
                 this.clientTransport = typeof(HttpSseClientTransport);
-                client.AddUniversalHubClient<IScenarioHub>(ScenarioConstants.HubName, o => o.UseHttpSse(
+                client.AddUniversalHubClient<IScenarioHub>(ScenarioConstants.HubName, o => this.Client(o).UseHttpSse(
                     ScenarioConstants.MdnsServiceType,
                     h => h.MessageHandlerFactory = () => this.app.Server.CreateInMemoryHandler()
                 ));
-                client.AddUniversalHubClient<IScenarioSideHub>(ScenarioConstants.SideHubName, o => o.UseHttpSse(
+                client.AddUniversalHubClient<IScenarioSideHub>(ScenarioConstants.SideHubName, o => this.Client(o).UseHttpSse(
                     ScenarioConstants.MdnsServiceType,
                     h => h.MessageHandlerFactory = () => this.app.Server.CreateInMemoryHandler()
                 ));
@@ -317,23 +340,23 @@ sealed class ScenarioTransportFixture : IAsyncDisposable
             case Multipeer:
                 this.clientTransport = typeof(MultipeerClientTransport);
                 client.AddSingleton<IMultipeerLink>(multipeer);
-                client.AddUniversalHubClient<IScenarioHub>(ScenarioConstants.HubName, o => o.UseMultipeer(ScenarioConstants.MultipeerServiceType, mc => mc.DisplayName = "Tester"));
-                client.AddUniversalHubClient<IScenarioSideHub>(ScenarioConstants.SideHubName, o => o.UseMultipeer(ScenarioConstants.MultipeerServiceType, mc => mc.DisplayName = "Tester"));
+                client.AddUniversalHubClient<IScenarioHub>(ScenarioConstants.HubName, o => this.Client(o).UseMultipeer(ScenarioConstants.MultipeerServiceType, mc => mc.DisplayName = "Tester"));
+                client.AddUniversalHubClient<IScenarioSideHub>(ScenarioConstants.SideHubName, o => this.Client(o).UseMultipeer(ScenarioConstants.MultipeerServiceType, mc => mc.DisplayName = "Tester"));
                 break;
 
             case Nearby:
                 this.clientTransport = typeof(NearbyClientTransport);
                 client.AddSingleton<INearbyRadio>(nearby.CreateDevice());
-                client.AddUniversalHubClient<IScenarioHub>(ScenarioConstants.HubName, o => o.UseNearby(ScenarioConstants.NearbyServiceId, nb => nb.EndpointName = "Tester"));
-                client.AddUniversalHubClient<IScenarioSideHub>(ScenarioConstants.SideHubName, o => o.UseNearby(ScenarioConstants.NearbyServiceId, nb => nb.EndpointName = "Tester"));
+                client.AddUniversalHubClient<IScenarioHub>(ScenarioConstants.HubName, o => this.Client(o).UseNearby(ScenarioConstants.NearbyServiceId, nb => nb.EndpointName = "Tester"));
+                client.AddUniversalHubClient<IScenarioSideHub>(ScenarioConstants.SideHubName, o => this.Client(o).UseNearby(ScenarioConstants.NearbyServiceId, nb => nb.EndpointName = "Tester"));
                 break;
 
             case BluetoothLE or BluetoothGatt:
                 this.clientTransport = typeof(BleClientTransport);
                 this.bleManager = new FakeBleManager();
                 client.AddSingleton<Shiny.BluetoothLE.IBleManager>(this.bleManager);
-                client.AddUniversalHubClient<IScenarioHub>(ScenarioConstants.HubName, o => o.UseBluetoothLE(ScenarioConstants.ServiceUuid, ScenarioConstants.CharacteristicUuid));
-                client.AddUniversalHubClient<IScenarioSideHub>(ScenarioConstants.SideHubName, o => o.UseBluetoothLE(ScenarioConstants.ServiceUuid, ScenarioConstants.SideCharacteristicUuid));
+                client.AddUniversalHubClient<IScenarioHub>(ScenarioConstants.HubName, o => this.Client(o).UseBluetoothLE(ScenarioConstants.ServiceUuid, ScenarioConstants.CharacteristicUuid));
+                client.AddUniversalHubClient<IScenarioSideHub>(ScenarioConstants.SideHubName, o => this.Client(o).UseBluetoothLE(ScenarioConstants.ServiceUuid, ScenarioConstants.SideCharacteristicUuid));
 
                 // both hub clients see the same device - as on a phone, they share its connection and L2CAP link
                 var device = new FakeBlePeripheral(hosting, "scenario-host-ble", "ScenarioHost");
@@ -346,7 +369,25 @@ sealed class ScenarioTransportFixture : IAsyncDisposable
     }
 
 
-    UniversalServerBuilder Server(UniversalServerBuilder server) => server
+    UniversalHubBuilder Hub(UniversalHubBuilder hub) => this.paired ? hub.RequirePairing() : hub;
+
+    // both people say yes: what is tested here is everything after that
+    UniversalHubClientOptions Client(UniversalHubClientOptions options)
+        => this.paired ? options.Pairing(p => p.Confirm((_, code, _) => this.Compare(code))) : options;
+
+    Task<bool> Compare(string code)
+    {
+        this.Codes.Add(code);
+        return Task.FromResult(true);
+    }
+
+    /// <summary>
+    /// The codes shown, on both sides
+    /// </summary>
+    public System.Collections.Concurrent.ConcurrentBag<string> Codes { get; } = new();
+
+
+    UniversalServerBuilder Server(UniversalServerBuilder server) => (this.paired ? server.Pairing(p => p.Confirm((_, code, _) => this.Compare(code))) : server)
         .Configure(o =>
         {
             o.LocalName = "ScenarioHost";

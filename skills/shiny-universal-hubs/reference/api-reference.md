@@ -138,6 +138,7 @@ public sealed class UniversalHubBuilder
     public UniversalHubBuilder Serializer(IHubSerializer serializer);                    // this hub's, instead of the app's
     public UniversalHubBuilder Serializer<TTransport>(IHubSerializer serializer);        // over one transport
     public UniversalHubBuilder MaxConcurrentCalls(int? max, int waiting = 64);           // default 16 per client; then TooManyCalls
+    public UniversalHubBuilder RequirePairing();                                         // refuses devices that aren't paired; needs server.Pairing
     public UniversalHubBuilder RequireUser();                                            // refuses clients nobody is signed in on
     public UniversalHubBuilder Compress<TTransport>(int minSize = 1024) where TTransport : class, IHubTransport;   // default off; one transport, both ways
     public UniversalHubBuilder MaxMessagesPerSecond(int limit);                          // default none; per client
@@ -248,6 +249,35 @@ UniversalHubClientOptions AccessToken(Func<CancellationToken, Task<string?>> get
 UniversalHubClientOptions AllowUnencryptedToken();
 
 // a client transport of your own: HandshakeInfo.Tokens?.Get(linkIsEncrypted, ct) -> send it as HandshakeInfo.AccessToken (and on a resume)
+```
+
+## Pairing
+
+```csharp
+UniversalServerBuilder Pairing(Action<HubPairingBuilder> configure);        // UniversalServerBuilder, once per server
+UniversalHubClientOptions Pairing(Action<HubPairingBuilder> configure);     // UniversalHubClientOptions
+
+public sealed class HubPairingBuilder
+{
+    HubPairingBuilder Confirm(Func<string, string, CancellationToken, Task<bool>> confirm);   // required: device name, code
+    HubPairingBuilder DeviceName(string name);                                                // default: the client's / host's name
+    HubPairingBuilder Timeout(TimeSpan timeout);                                              // default 2 minutes
+}
+
+public sealed record PairedDevice(string Id, string Name, DateTimeOffset PairedAt);           // connection.Get<PairedDevice>() on the host
+public interface IHubPairings                                                                 // in the container
+{
+    Task<string> GetId(CancellationToken ct = default);                                       // this device's
+    Task<IReadOnlyList<PairedDevice>> GetAll(CancellationToken ct = default);
+    Task<bool> Forget(string id, CancellationToken ct = default);                             // disconnects it too
+}
+
+public interface IHubKeyStore                                                                 // yours, or HubKeyFiles(directory)
+{
+    ValueTask<byte[]?> Load(string name, CancellationToken cancellationToken);
+    ValueTask Save(string name, byte[] value, CancellationToken cancellationToken);
+}
+public class HubPairingException : HubException;
 ```
 
 ## Transport seams
@@ -782,6 +812,7 @@ public sealed class MeshIdentity : IDisposable          // ECDSA P-256
     public static MeshIdentity Import(ReadOnlySpan<byte> privateKey);
     public byte[] Export();                              // ECPrivateKey - keep it secret
     public static MeshIdentity LoadOrCreate(string filePath);
+    public static Task<MeshIdentity> LoadOrCreate(IHubKeyStore keys, CancellationToken cancellationToken = default);
     public static string NodeIdFor(ReadOnlySpan<byte> publicKey);
 }
 

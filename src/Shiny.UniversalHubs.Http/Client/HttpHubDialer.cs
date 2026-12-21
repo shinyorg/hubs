@@ -128,7 +128,9 @@ internal sealed class HttpHubDialer(
                         client.HubName,
                         loggerFactory?.CreateLogger<PeerHubTransport>(),
                         // a resume opens a new link to the same address
-                        client.ConnectOptions.AutomaticReconnect ? ct => open(hubUri, maxMessageSize, ct) : null
+                        client.ConnectOptions.AutomaticReconnect ? ct => open(hubUri, maxMessageSize, ct) : null,
+                        // comparing pairing codes takes a person as long as it takes
+                        asking: () => timeout.CancelAfter(Timeout.InfiniteTimeSpan)
                     ),
                     timeout.Token
                 ).ConfigureAwait(false);

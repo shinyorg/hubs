@@ -52,6 +52,10 @@ public sealed record HandshakeInfo(
     [JsonIgnore]
     public HubAccessToken? Tokens { get; init; }
 
+    // the client only talks to a paired host
+    [JsonIgnore]
+    internal HubPairingSide? Pairing { get; init; }
+
     /// <summary>
     /// On the host, who signed in - by token, or the HTTP request's own login. Null for nobody.
     /// </summary>

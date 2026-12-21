@@ -41,6 +41,11 @@ internal sealed class FrameHostSession
     public Func<FrameHostLink, byte[], CancellationToken, Task>? Notify { get; set; }
 
     /// <summary>
+    /// Starts a paired device's session on a link - null when this host doesn't pair
+    /// </summary>
+    public Func<FrameHostLink, FramePipe>? OpenPipe { get; set; }
+
+    /// <summary>
     /// Whether the hub takes handshakes over these frames - the hub's own state unless the transport says otherwise
     /// </summary>
     public Func<bool>? IsRunning { get; set; }
@@ -113,6 +118,14 @@ internal sealed class FrameHostSession
             // rather than be taken for a dropped link
             this.OnPeerGone(link.LinkId, ProtocolSerializer.ReadDisconnect(message.Payload).ToDisconnect(HubDisconnectReason.ClientDisconnect));
         }
+        else if (message != null && (message.Kind == FrameKind.Peer || link.Pipe != null))
+        {
+            // a paired device's link carries that and nothing else, from its first message
+            if (message.Kind != FrameKind.Peer || link.ConnectionId != null || this.OpenPipe == null)
+                return false;
+            link.Pipe ??= this.OpenPipe(link);
+            link.Pipe.Deliver(message.Payload);
+        }
         else if (message?.Kind == FrameKind.Lane)
         {
             // in order, so not in the background - the hub only queues it
@@ -150,6 +163,7 @@ internal sealed class FrameHostSession
         if (!this.links.TryRemove(linkId, out var link))
             return;
 
+        link.Pipe?.Lost();
         link.CancelCalls();
         link.ClientCalls.Close(new HubDisconnectedException("The client's link went before it answered"));
         if (link.ConnectionId is { } id)
@@ -163,7 +177,7 @@ internal sealed class FrameHostSession
     /// </summary>
     public async Task DisconnectPending(HubDisconnect disconnect)
     {
-        var pending = this.links.Values.Where(x => x.ConnectionId == null).ToList();
+        var pending = this.links.Values.Where(x => x.ConnectionId == null && x.Pipe == null).ToList();
         await Task.WhenAll(pending.Select(async link =>
         {
             try
@@ -607,7 +621,7 @@ internal sealed class FrameHostSession
     }
 
 
-    MessageReassembler CreateReassembler() => new(this.options.MaxPayloadSize, this.options.ReassemblyTimeout, this.options.MaxPartialMessages);
+    MessageReassembler CreateReassembler() => new(this.OpenPipe == null ? this.options.MaxPayloadSize : Math.Max(this.options.MaxPayloadSize, FramePipe.MinPayloadSize), this.options.ReassemblyTimeout, this.options.MaxPartialMessages);
 
     static string NewToken() => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
 }
@@ -646,6 +660,11 @@ internal sealed class FrameHostLink
     public string Id => this.ConnectionId ?? this.LinkId;
 
     public object? Native { get; set; }
+
+    /// <summary>
+    /// The peer link of a paired device on this one - the hub sees that session, not this link
+    /// </summary>
+    public FramePipe? Pipe { get; set; }
     public int Mtu { get; set; } = 23;
     public MessageReassembler Reassembler { get; }
     public SemaphoreSlim SendLock { get; } = new(1, 1);

@@ -63,6 +63,14 @@ triggers:
   - IHubAuthenticator
   - HubSignIn
   - RequireUser
+  - hub pairing
+  - pair devices
+  - encrypt Bluetooth
+  - RequirePairing
+  - IHubPairings
+  - PairedDevice
+  - IHubKeyStore
+  - HubKeyFiles
   - Context.User
   - UserId
   - DisconnectUser
@@ -387,6 +395,12 @@ IAsyncEnumerable<string> Transcribe(IAsyncEnumerable<byte[]> audio, Cancellation
   authentication type. Tokens never go over unencrypted links (plain http on a LAN, GATT) without `o.AllowUnencryptedToken()`:
   recommend https rather than that. Expired without a new token -> `HubDisconnectReason.SignInExpired`. Do NOT put tokens in
   `HubConnectOptions.Properties`.
+- Pairing (no server, any transport, all traffic encrypted): both sides `Pairing(p => p.Confirm((device, code, ct) => ask))` on the
+  server builder and client options, `hub.RequirePairing()`, and an `IHubKeyStore` in the container on both (over MAUI
+  `SecureStorage` on phones, `HubKeyFiles(folder)` on desktop). NEVER return true from Confirm without a person comparing the code.
+  A client with Pairing refuses hosts that can't pair. Hub: `Context.UserId` = the device's proven id, `Context.User.Identity.Name`
+  = its self-chosen name. `IHubPairings.GetAll()` / `Forget(id)`. Failures throw `HubPairingException`. Not in a browser: use https.
+  Pick it over `SecureL2CapLink` when identity matters; pick TLS + tokens when there is a server and accounts.
 - `server.Configure(o => o.GetUserId = c => ...)` runs once per connection (before `OnConnectedAsync`); default = the
   authenticated `ClaimsPrincipal` name (HTTP request user, both HTTP transports), null on BLE/Multipeer/Nearby - derive it
   there from `c.Client.Properties` (handshake properties). Throwing refuses the client.

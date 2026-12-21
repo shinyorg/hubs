@@ -44,6 +44,12 @@ internal sealed class FakeMultipeerNetwork : IMultipeerLink
 
 
     /// <summary>
+    /// A session's two ends before either uses it - client, then host
+    /// </summary>
+    public Action<FakeMultipeerConnection, FakeMultipeerConnection>? Opening { get; set; }
+
+
+    /// <summary>
     /// The invitations hosts were sent, as they decided them
     /// </summary>
     public List<MultipeerInvitation> Invitations { get; } = new();
@@ -134,6 +140,7 @@ internal sealed class FakeMultipeerNetwork : IMultipeerLink
         lock (this.gate)
             this.sessions.Add((client, host));
 
+        this.Opening?.Invoke(client, host);
         ad.Advertising.Accepted(host, result);
         return client;
     }
@@ -170,13 +177,21 @@ internal sealed class FakeMultipeerConnection : PeerConnectionBase
     public override string RemoteName => this.remoteName;
 
 
+    /// <summary>
+    /// Someone in between: what this end sends goes through here, and what comes back is what arrives - null for nothing
+    /// </summary>
+    public Func<byte[], byte[]?>? InBetween { get; set; }
+
+
     public override void Send(byte[] message)
     {
         if (this.IsClosed)
             throw new HubDisconnectedException("The fake session has ended");
 
         var copy = message.ToArray();
-        this.Other.Post(() => this.Other.RaiseReceived(copy));
+        copy = this.InBetween == null ? copy : this.InBetween(copy);
+        if (copy != null)
+            this.Inject(copy);
     }
 
 
@@ -206,6 +221,11 @@ internal sealed class FakeMultipeerConnection : PeerConnectionBase
         this.Other.Post(this.Other.RaiseClosed);
     }
 
+
+    /// <summary>
+    /// Has the other end receive a message this one never sent
+    /// </summary>
+    public void Inject(byte[] message) => this.Other.Post(() => this.Other.RaiseReceived(message));
 
     void Post(Action action) => this.inbox.Writer.TryWrite(action);
 }

@@ -208,6 +208,9 @@ public enum PeerMessageKind : byte
     ClientCallError = 0x17,     // the client's handler failed - id = the call's, payload = PeerError
     Send = 0x18,                // a one-way call: name = method, payload = arguments - never answered, not even with an error
 
+    // both ways, on a link of paired devices: everything goes in these (SecureLink)
+    Secure = 0x04,
+
     ResumeProof = 0x19,         // the signature over a ResumeChallenge - id = the Resume's; answered with a HandshakeReply
 
     // host -> client

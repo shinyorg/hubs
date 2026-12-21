@@ -82,6 +82,10 @@ internal sealed class PeerHostSession(
     PeerSessionAccept? accept = null
 ) : IPeerConnectionHandler, IHubPeerChannel
 {
+    // a client that pairs: the link everything of its session goes through, and the one it opened
+    readonly IPeerConnection outer = connection;
+    SecureLink? secure;
+    volatile bool pairing;
     readonly object sendLock = new();
     readonly ConcurrentDictionary<uint, CancellationTokenSource> calls = new();
     readonly ConcurrentDictionary<uint, PendingUpload> uploads = new();
@@ -156,7 +160,7 @@ internal sealed class PeerHostSession(
         }
 
         // sent and still being decided (by a person, perhaps) is the acceptor's time, not the peer's
-        if (Volatile.Read(ref this.handshaking) == 0)
+        if (Volatile.Read(ref this.handshaking) == 0 && !this.pairing)
         {
             this.Logger?.LogInformation("Dropping {Peer}: no handshake within {Timeout}", connection.RemoteName, timeout);
             this.Close();
@@ -172,7 +176,11 @@ internal sealed class PeerHostSession(
 
     // ---- from the client ----
 
-    public void Received(ReadOnlyMemory<byte> data)
+    public void Received(ReadOnlyMemory<byte> data) => this.Received(data, false);
+
+
+    /// <param name="isInside">It came through the secure link</param>
+    void Received(ReadOnlyMemory<byte> data, bool isInside)
     {
         HubDiagnostics.Moved(data.Length, true, this.Binding?.Name, transport.HubTransport);
         PeerMessage message;
@@ -184,6 +192,12 @@ internal sealed class PeerHostSession(
         {
             this.Logger?.LogWarning(ex, "Dropping {Peer}: unreadable message", connection.RemoteName);
             this.Close();
+            return;
+        }
+
+        if (!isInside && (message.Kind == PeerMessageKind.Secure || this.secure != null))
+        {
+            this.ReceivedSecure(message);
             return;
         }
 
@@ -270,6 +284,91 @@ internal sealed class PeerHostSession(
     }
 
 
+    // ---- a client that pairs ----
+
+    void ReceivedSecure(PeerMessage message)
+    {
+        if (OperatingSystem.IsBrowser())
+            return;
+
+        // a session is secure from its first message or not at all, and then nothing else is taken outside of it
+        if (message.Kind != PeerMessageKind.Secure || (this.secure == null && Volatile.Read(ref this.handshaking) == 1))
+        {
+            this.Logger?.LogWarning("Dropping {Peer}: a message that doesn't belong on its link", connection.RemoteName);
+            this.outer.Dispose();
+        }
+        else if (transport.Host.Pairing is { } side)
+        {
+            if (this.secure == null)
+            {
+                this.pairing = true;
+                this.secure = new SecureLink(this.outer, side, this.Logger) { Forgotten = this.Forgotten };
+                _ = this.Secure(this.secure);
+            }
+            this.secure.ReceivedSecure(message.Payload.Span);
+        }
+        else
+        {
+            this.Logger?.LogInformation("Refused {Peer}: it wants to pair, and this host doesn't (server.Pairing)", connection.RemoteName);
+            SecureLink.Refuse(this.outer, "This host doesn't pair");
+        }
+    }
+
+
+    [System.Runtime.Versioning.UnsupportedOSPlatform("browser")]
+    async Task Secure(SecureLink link)
+    {
+        try
+        {
+            var name = transport.ServerOptions.LocalName ?? Environment.MachineName;
+            var secured = await link.Accept(name, this.CreateFileLimits(), this.lifetime.Token).ConfigureAwait(false);
+            connection = secured;
+            this.pairing = false;
+            // paired or recognized: now the hub's handshake has its time to arrive
+            _ = this.EnforceHandshake();
+            secured.Start(new Inside(this));
+        }
+        catch (Exception ex)
+        {
+            // it closed the link, which ends this session
+            this.Logger?.LogDebug(ex, "No secure link with {Peer}", this.outer.RemoteName);
+        }
+    }
+
+
+    // uploads arrive inside: only to a hub's session, named as one it asked for, within the host's size limit
+    WebSocketFileLimits CreateFileLimits()
+    {
+        var files = transport.ServerOptions.FileTransfers;
+        return new WebSocketFileLimits(
+            files?.MaxUploadSize,
+            WebSocketFileLimits.DefaultMaxOpenFiles,
+            (name, _) => files is { AllowUploads: true } && this.Binding != null && PeerProtocol.ReadFileResourceId(name) != null
+        );
+    }
+
+
+    void Forgotten()
+    {
+        if (this.Binding is { } hub)
+            _ = hub.Endpoint.Disconnect(this.ConnectionId, new HubDisconnect(HubDisconnectReason.ServerDisconnect, "This device is no longer paired"));
+        else
+            this.Close();
+    }
+
+
+    /// <summary>
+    /// What the secure link reports. Its end is the outer link's too, which is how the session hears of it.
+    /// </summary>
+    sealed class Inside(PeerHostSession session) : IPeerConnectionHandler
+    {
+        public void Received(ReadOnlyMemory<byte> message) => session.Received(message, true);
+        public void FileProgress(string name, double fraction) => session.FileProgress(name, fraction);
+        public void FileReceived(string name, string? path, Exception? error) => session.FileReceived(name, path, error);
+        public void Closed() => session.outer.Dispose();
+    }
+
+
     /// <summary>
     /// The client's goodbye message - none when the payload can't be read (it is leaving either way)
     /// </summary>
@@ -339,6 +438,9 @@ internal sealed class PeerHostSession(
         if (Interlocked.Exchange(ref this.closed, 1) == 1)
             return;
 
+        if (!OperatingSystem.IsBrowser())
+            this.secure?.Closed();
+
         // lifetime is never disposed, and cancels every call linked to it - the per-call ones may be disposed already
         TryCancel(this.lifetime);
         foreach (var call in this.calls.Values)
@@ -366,7 +468,7 @@ internal sealed class PeerHostSession(
 
     internal IPeerHostTransport PeerTransport => transport;
 
-    public object? GetFeature(Type type) => this.peer is { } p ? (type.IsInstanceOfType(p) ? p : transport.GetFeature(p, type)) : null;
+    public object? GetFeature(Type type) => type == typeof(PairedDevice) ? connection.Device : this.peer is { } p ? (type.IsInstanceOfType(p) ? p : transport.GetFeature(p, type)) : null;
     object? peer;
 
     public Task Push(string eventName, byte[] arguments, CancellationToken cancellationToken)

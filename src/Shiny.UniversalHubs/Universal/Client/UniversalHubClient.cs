@@ -95,7 +95,7 @@ internal static class UniversalHubClientErrors
 {
     // HubProxy reports a refusal (full, ValidateClient, not running) this way on every transport
     public static bool IsRefusal(Exception ex)
-        => ex is HubException && ex.Message.StartsWith("Host refused", StringComparison.Ordinal);
+        => ex is HubPairingException || ex is HubException && ex.Message.StartsWith("Host refused", StringComparison.Ordinal);
 
     // the app disconnected (or disposed the client) while connecting - not a reason to try the next transport
     public static bool IsAppDisconnect(Exception ex)
@@ -306,7 +306,7 @@ internal sealed class UniversalHubClient<TContract> : IUniversalHubClient<TContr
         if (this.inner.Status != HubClientStatus.Disconnected)
             throw new InvalidOperationException($"Client is already {this.inner.Status}");
 
-        var handshake = options.ToHandshake() with { AutomaticReconnect = this.options.AutomaticReconnect, Tokens = this.options.Tokens };
+        var handshake = options.ToHandshake() with { AutomaticReconnect = this.options.AutomaticReconnect, Tokens = this.options.Tokens, Pairing = this.options.PairingSettings is { } pairing ? new HubPairingSide(pairing, this.client.Services.Pairings!()) : null };
         var serializers = this.options.ResolveSerializers(this.client.Services.Serializers);
         var order = options
             .Order(this.Transports)

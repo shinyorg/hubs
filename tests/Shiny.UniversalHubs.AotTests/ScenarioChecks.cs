@@ -14,7 +14,7 @@ static class ScenarioChecks
     public static readonly string[] Transports = ["Http", "HttpSse", "Multipeer", "Nearby", "BluetoothLE", "BluetoothGatt"];
 
 
-    public static async Task<int> Run(string transport)
+    public static async Task<int> Run(string transport, bool paired = false)
     {
         var root = Path.Combine(Path.GetTempPath(), "universalhubs-aot", Guid.NewGuid().ToString("N"));
         ScenarioConstants.RegisterJson();
@@ -25,6 +25,13 @@ static class ScenarioChecks
 
         var hostServices = new ServiceCollection().AddLogging();
         hostServices.AddScenarioHost();
+        var codes = new System.Collections.Concurrent.ConcurrentBag<string>();
+        void Pair(HubPairingBuilder pairing) => pairing.Confirm((_, code, _) =>
+        {
+            codes.Add(code);
+            return Task.FromResult(true);
+        });
+        hostServices.AddSingleton<IHubKeyStore>(new HubKeyFiles(Path.Combine(root, "host-keys")));
         hostServices.AddSingleton<IMultipeerLink>(multipeer);
         hostServices.AddSingleton<INearbyRadio>(nearby.CreateDevice());
         hostServices.AddSingleton<Shiny.BluetoothLE.Hosting.IBleHostingManager>(hosting);
@@ -38,18 +45,21 @@ static class ScenarioChecks
                     o.ConfigureForScenarios(Path.Combine(root, "host"));
                 })
                 .AcceptForScenarios();
-            AddHubs(server, transport);
+            if (paired)
+                server.Pairing(Pair);
+            AddHubs(server, transport, paired);
         });
         var host = hostServices.BuildServiceProvider();
         host.StartScenarioHost();
         await host.GetRequiredService<IUniversalHubHost>().Start();
 
         var clientServices = new ServiceCollection().AddLogging();
+        clientServices.AddSingleton<IHubKeyStore>(new HubKeyFiles(Path.Combine(root, "client-keys")));
         clientServices.AddSingleton<IMultipeerLink>(multipeer);
         clientServices.AddSingleton<INearbyRadio>(nearby.CreateDevice());
         clientServices.AddSingleton<Shiny.BluetoothLE.IBleManager>(new FakeBleManager());
-        clientServices.AddUniversalHubClient<IScenarioHub>(ScenarioConstants.HubName, o => AddTransport(o, transport, ScenarioConstants.CharacteristicUuid));
-        clientServices.AddUniversalHubClient<IScenarioSideHub>(ScenarioConstants.SideHubName, o => AddTransport(o, transport, ScenarioConstants.SideCharacteristicUuid));
+        clientServices.AddUniversalHubClient<IScenarioHub>(ScenarioConstants.HubName, o => AddTransport(paired ? o.Pairing(Pair) : o, transport, ScenarioConstants.CharacteristicUuid));
+        clientServices.AddUniversalHubClient<IScenarioSideHub>(ScenarioConstants.SideHubName, o => AddTransport(paired ? o.Pairing(Pair) : o, transport, ScenarioConstants.SideCharacteristicUuid));
         var client = clientServices.BuildServiceProvider();
 
         var known = KnownHost(transport, host, hosting);
@@ -67,18 +77,21 @@ static class ScenarioChecks
         var results = await ScenarioRunner.Run(
             Context,
             known == null ? ScenarioCatalog.All : ScenarioCatalog.All.Where(x => x.Area != "Discovery"),
-            x => Report.Check($"{transport} {x.Name}", x.Outcome == ScenarioOutcome.Passed, x.Message, x.StackTrace)
+            x => Report.Check($"{transport}{(paired ? " paired" : "")} {x.Name}", x.Outcome == ScenarioOutcome.Passed, x.Message, x.StackTrace)
         );
 
         await client.DisposeAsync();
         await host.DisposeAsync();
         if (Directory.Exists(root))
             Directory.Delete(root, true);
-        return results.Count(x => x.Outcome != ScenarioOutcome.Passed);
+        var failed = results.Count(x => x.Outcome != ScenarioOutcome.Passed);
+        if (paired)
+            failed += Report.Check($"{transport} same code on both sides, once", codes.Count == 2 && codes.Distinct().Count() == 1);
+        return failed;
     }
 
 
-    static void AddHubs(UniversalServerBuilder server, string transport)
+    static void AddHubs(UniversalServerBuilder server, string transport, bool paired)
     {
         switch (transport)
         {
@@ -102,8 +115,8 @@ static class ScenarioChecks
                 server.BluetoothLE(o => o.L2CapLink = false);
                 break;
         }
-        server.AddHub<ScenarioHub>(ScenarioConstants.HubName, h => UseTransport(h, transport, ScenarioConstants.CharacteristicUuid));
-        server.AddHub<ScenarioSideHub>(ScenarioConstants.SideHubName, h => UseTransport(h, transport, ScenarioConstants.SideCharacteristicUuid));
+        server.AddHub<ScenarioHub>(ScenarioConstants.HubName, h => UseTransport(paired ? h.RequirePairing() : h, transport, ScenarioConstants.CharacteristicUuid));
+        server.AddHub<ScenarioSideHub>(ScenarioConstants.SideHubName, h => UseTransport(paired ? h.RequirePairing() : h, transport, ScenarioConstants.SideCharacteristicUuid));
     }
 
 

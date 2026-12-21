@@ -109,6 +109,9 @@ public abstract class HubProxy : IHubConnection, IDisposable
                 conn.Tokens = options?.Tokens;
                 conn.External = createTransport(new ExternalEvents(this, conn));
 
+                if (options?.Pairing != null && !conn.External.CanPair)
+                    throw new HubException("This transport can't make a secure link with a paired device");
+
                 // the transport says whether it can resume - it knows whether it can reopen its link
                 var ack = await conn.External.Handshake(CreateHandshake(conn.Offered, options, options?.AutomaticReconnect ?? true), cancellationToken).ConfigureAwait(false);
                 this.Accept(conn, ack, options);
@@ -591,6 +594,7 @@ public abstract class HubProxy : IHubConnection, IDisposable
     {
         ClientCalls = true,
         Tokens = options?.Tokens,
+        Pairing = options?.Pairing,
         // one says it all, and a Bluetooth handshake is better short
         Serializers = offered.Count > 1 ? offered.Select(x => x.Name).ToList() : null
     };

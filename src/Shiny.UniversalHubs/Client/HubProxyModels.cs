@@ -43,6 +43,11 @@ public sealed record HubHandshakeOptions(
     /// Who is signed in
     /// </summary>
     internal HubAccessToken? Tokens { get; init; }
+
+    /// <summary>
+    /// Only connects to a host it has paired with, or pairs with now - null for a client that doesn't
+    /// </summary>
+    internal HubPairingSide? Pairing { get; init; }
 }
 
 
@@ -198,7 +203,12 @@ public sealed class HubClientServices(
     /// The same services for a client with a serializer of its own, ahead of the app's
     /// </summary>
     internal HubClientServices With(IHubSerializer? own)
-        => own == null ? this : new HubClientServices(this.Options, [own, .. this.Serializers], this.LoggerFactory);
+        => own == null ? this : new HubClientServices(this.Options, [own, .. this.Serializers], this.LoggerFactory) { Pairings = this.Pairings };
+
+    /// <summary>
+    /// The devices this one has paired with - only looked up by a client that pairs
+    /// </summary>
+    internal Func<HubPairings>? Pairings { get; init; }
 
     public HubProtocolOptions Options { get; } = options;
     public IHubSerializer Serializer { get; } = serializer;

@@ -64,6 +64,12 @@ public interface IHubConnectionTransport
         => throw new NotSupportedException("This transport can't open a media channel");
 
     /// <summary>
+    /// Whether a client that pairs (<c>o.Pairing(...)</c>) can use this link: it talks to the host over a secure link only.
+    /// Without it such a client refuses the transport.
+    /// </summary>
+    internal bool CanPair => false;
+
+    /// <summary>
     /// Whether <see cref="Ping"/> can measure the round trip - the host said it answers pings in its handshake reply
     /// </summary>
     bool CanPing => false;

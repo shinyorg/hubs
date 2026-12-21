@@ -184,6 +184,8 @@ public sealed class BleHostTransport : IDynamicHubTransport, IPeerHostTransport,
             Transport = this
         };
         session.Notify = (link, frame, ct) => this.Notify(h, link, frame, ct);
+        if (this.Host.Pairing != null)
+            session.OpenPipe = link => this.OpenPipe(session, link);
         session.Accept = (link, properties, ct) => this.Decide(h, link.LinkId, link.Native, false, properties, ct);
         return session;
     });
@@ -836,6 +838,30 @@ public sealed class BleHostTransport : IDynamicHubTransport, IPeerHostTransport,
         this.linkSessions[session] = 0;
         this.logger?.LogDebug("L2CAP link session {Id} from {Peer}", session.ConnectionId, link.RemoteName);
         session.Start();
+    }
+
+
+    // a paired device without the L2CAP link: the same session, over the hub's characteristic
+    FramePipe OpenPipe(FrameHostSession frames, FrameHostLink link)
+    {
+        var pipe = new FramePipe(
+            link.LinkId,
+            (message, ct) => frames.Send(link, FrameKind.Peer, link.NextHostMessageId(), null, message, ct),
+            () =>
+            {
+                frames.Forget(link);
+                return Task.CompletedTask;
+            },
+            this.logger
+        );
+        var session = new PeerHostSession(
+            this,
+            pipe,
+            accept: (hub, properties, ct) => this.Decide(hub, link.LinkId, link.Native, false, properties, ct)
+        );
+        this.linkSessions[session] = 0;
+        session.Start();
+        return pipe;
     }
 
 

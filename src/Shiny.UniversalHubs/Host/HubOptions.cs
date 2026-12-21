@@ -73,6 +73,11 @@ public class HubOptions
     public bool RequireUser { get; set; }
 
     /// <summary>
+    /// Refuses clients on a device that isn't paired with this one
+    /// </summary>
+    public bool RequirePairing { get; set; }
+
+    /// <summary>
     /// The hub is meant to be open to anyone who can reach it - silences the warning about a hub nothing guards
     /// </summary>
     public bool AllowAnyone { get; set; }

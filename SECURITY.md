@@ -12,4 +12,4 @@ paired, connected), and how to reproduce it. A failing test or a small app helps
 
 What each setting protects against, and what it doesn't, is on the docs site:
 <https://shinylib.net/universalhubs/security/>. In short: a hub is open to anyone who can reach it unless the app guards it,
-and neither HTTP on a local network nor Bluetooth is encrypted unless the app sets that up.
+and neither HTTP on a local network nor Bluetooth is encrypted unless the app sets that up, with TLS or by pairing the devices.

@@ -47,6 +47,11 @@ public sealed class DynamicHubDefinition(string name)
     public bool RequireUser { get; init; }
 
     /// <summary>
+    /// Refuses clients on a device that isn't paired with this one, as <c>hub.RequirePairing()</c> does
+    /// </summary>
+    public bool RequirePairing { get; init; }
+
+    /// <summary>
     /// What a transport is told about this hub, by the settings' type - transports add theirs with extension methods
     /// (<c>UseHttp</c>, <c>UseBluetoothLE</c>)
     /// </summary>
@@ -345,7 +350,7 @@ internal sealed class DynamicHubRegistry(
             var entry = host.AddDynamic(
                 definition.Name,
                 definition.Name,
-                new HubOptions { MaxClients = definition.MaxClients, AllowAnyone = options.AllowAnyone, RequireUser = definition.RequireUser },
+                new HubOptions { MaxClients = definition.MaxClients, AllowAnyone = options.AllowAnyone, RequireUser = definition.RequireUser, RequirePairing = definition.RequirePairing },
                 new HandlerAdapter(handler),
                 transports,
                 settings

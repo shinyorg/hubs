@@ -157,6 +157,13 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase
 
     public override string RemoteName { get; }
     public override bool IsEncrypted { get; }
+    public override PairedDevice? Device => this.device;
+    PairedDevice? device;
+
+    /// <summary>
+    /// Says which paired device this secure link is to - before anything uses it
+    /// </summary>
+    public void SetDevice(PairedDevice paired) => this.device = paired;
     public override int MaxMessageSize => this.maxMessageSize;
 
     /// <summary>

@@ -33,5 +33,8 @@ public enum FrameKind : byte
     Disconnect = 0x40,
 
     // both ways: files, media and streams of the contract, payload = LaneFrame - only to a host whose HandshakeAck says Lanes
-    Lane = 0x50
+    Lane = 0x50,
+
+    // both ways: a message of the peer link, which paired devices talk over whatever the transport - nothing else goes over such a link
+    Peer = 0x51
 }

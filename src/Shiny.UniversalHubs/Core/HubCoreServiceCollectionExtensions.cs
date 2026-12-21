@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 
 namespace Shiny.UniversalHubs;
 
@@ -28,6 +29,8 @@ internal static class HubCoreServiceCollectionExtensions
                 c.Configure(options);
             return options;
         });
+        services.TryAddSingleton(sp => new HubPairings(sp.GetService<IHubKeyStore>(), sp.GetService<ILoggerFactory>()?.CreateLogger<HubPairings>()));
+        services.TryAddSingleton<IHubPairings>(sp => sp.GetRequiredService<HubPairings>());
         services.TryAddSingleton<IHubSerializer>(sp => new JsonHubSerializer(sp.GetService<ISerializer>()));
         // a host and the clients in the same app share it - clients leave the host's own advertisement out of discovery
         return services;

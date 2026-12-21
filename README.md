@@ -173,6 +173,18 @@ The hub reads `Context.User`, and `Context.UserId` is its name identifier or `su
 link (https, Multipeer, Nearby, a secure Bluetooth link, or this same device) unless the client says
 `AllowUnencryptedToken()`. One that expires without a new one ends the connection with `SignInExpired`.
 
+Two devices with no server between them can pair instead: both people compare a six-digit code once, and everything between the
+devices is encrypted from then on, on every transport, Bluetooth and plain HTTP included.
+
+```csharp
+services.AddSingleton<IHubKeyStore>(new HubKeyFiles(folder));   // over SecureStorage on a phone
+server.Pairing(p => p.Confirm((device, code, ct) => ui.Ask($"Does {device} show {code}?", ct)));   // the client's o.Pairing(...) is the same
+server.AddHub<ChatHub>("chat", hub => hub.RequirePairing() /* ... */);
+```
+
+A client that pairs never falls back to an open link. The paired device is `Context.User` when nobody signed in, and
+`IHubPairings` lists devices and forgets them. Not in browsers.
+
 `UniversalServerOptions.GetUserId` names the user a connection belongs to, once, when it connects:
 
 ```csharp

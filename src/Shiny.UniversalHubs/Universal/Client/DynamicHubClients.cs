@@ -97,7 +97,7 @@ internal sealed class DynamicHubClients(IServiceProvider services, Action<Univer
         // dynamic hubs are JSON - the values travel exactly as each side wrote them
         var shared = services.GetRequiredService<HubClientServices>();
         var json = shared.Serializer as JsonHubSerializer ?? new JsonHubSerializer(services.GetService<ISerializer>());
-        var proxy = new DynamicHubProxy(new HubClientServices(shared.Options, json, shared.LoggerFactory), hubName);
+        var proxy = new DynamicHubProxy(new HubClientServices(shared.Options, json, shared.LoggerFactory) { Pairings = shared.Pairings }, hubName);
         return new UniversalHubClient<IDynamicHubCalls>(
             proxy,
             options,

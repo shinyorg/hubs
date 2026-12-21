@@ -17,7 +17,8 @@ internal static class ClientServiceCollectionExtensions
             sp.GetRequiredService<HubProtocolOptions>(),
             [sp.GetRequiredService<IHubSerializer>(), new JsonHubSerializer(sp.GetService<ISerializer>())],
             sp.GetService<ILoggerFactory>()
-        ));
+        )
+        { Pairings = sp.GetRequiredService<HubPairings> });
         return services;
     }
 }

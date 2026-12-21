@@ -193,6 +193,11 @@ public sealed class BleClientTransport : IHubClientTransport
             ? await this.TryOpenLink(peripheral, client, cancellationToken).ConfigureAwait(false)
             : null;
 
+        // paired devices talk over a peer link whatever is under it
+        var secureOnGatt = onLink == null && client.ConnectOptions.Pairing != null;
+        if (secureOnGatt)
+            onLink = await this.OpenPipe(peripheral, client, cancellationToken).ConfigureAwait(false);
+
         if (onLink != null)
         {
             try
@@ -205,7 +210,9 @@ public sealed class BleClientTransport : IHubClientTransport
                         client.HubName,
                         client.Logger,
                         // a resume comes back on the link - the host holds the connection as a link session
-                        client.ConnectOptions.AutomaticReconnect ? ct => this.ReopenLink(peripheral, client, ct) : null,
+                        !client.ConnectOptions.AutomaticReconnect
+                            ? null
+                            : ct => secureOnGatt ? this.OpenPipe(peripheral, client, ct) : this.ReopenLink(peripheral, client, ct),
                         ct => ReadRssi(peripheral, ct)
                     ),
                     cancellationToken
@@ -225,6 +232,14 @@ public sealed class BleClientTransport : IHubClientTransport
             var link = new BleFrameLink(peripheral, this.serviceUuid, this.characteristicUuid, this.connections, client.Logger);
             return new FrameClientTransport(client.Client.Services.Options, link, events, client.Logger);
         }, cancellationToken).ConfigureAwait(false);
+    }
+
+
+    Task<IPeerConnection> OpenPipe(IPeripheral peripheral, HubClientContext client, CancellationToken cancellationToken)
+    {
+        this.connections.Acquire(peripheral.Uuid);
+        var link = new BleFrameLink(peripheral, this.serviceUuid, this.characteristicUuid, this.connections, client.Logger);
+        return FramePipe.Open(link, peripheral.Name ?? peripheral.Uuid, client.Client.Services.Options, client.Logger, cancellationToken);
     }
 
 
