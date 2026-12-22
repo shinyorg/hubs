@@ -32,6 +32,8 @@ internal static class HubCoreServiceCollectionExtensions
         services.TryAddSingleton(sp => new HubPairings(sp.GetService<IHubKeyStore>(), sp.GetService<ILoggerFactory>()?.CreateLogger<HubPairings>()));
         services.TryAddSingleton<IHubPairings>(sp => sp.GetRequiredService<HubPairings>());
         services.TryAddSingleton<IHubSerializer>(sp => new JsonHubSerializer(sp.GetService<ISerializer>()));
+        // the app's IMeterFactory when it has one (AddMetrics), so this container's instruments are its own
+        services.TryAddSingleton(HubMetrics.Create);
         // a host and the clients in the same app share it - clients leave the host's own advertisement out of discovery
         return services;
     }

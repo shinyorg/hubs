@@ -173,7 +173,12 @@ public sealed class HubClientServices(
     /// The same services for a client with a serializer of its own, ahead of the app's
     /// </summary>
     internal HubClientServices With(IHubSerializer? own)
-        => own == null ? this : new HubClientServices(this.Options, [own, .. this.Serializers], this.LoggerFactory) { Pairings = this.Pairings };
+        => own == null ? this : new HubClientServices(this.Options, [own, .. this.Serializers], this.LoggerFactory) { Pairings = this.Pairings, Metrics = this.Metrics };
+
+    /// <summary>
+    /// Where the client's calls and connections are measured
+    /// </summary>
+    internal HubMetrics Metrics { get; init; } = HubMetrics.Shared;
 
     /// <summary>
     /// The devices this one has paired with - only looked up by a client that pairs

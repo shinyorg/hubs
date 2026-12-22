@@ -9,12 +9,13 @@
         <PackageReference Include="xunit.v3" />
         <PackageReference Include="xunit.runner.visualstudio" />
         <PackageReference Include="Shiny.Net.HttpServer.Testing" />
-        <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
     </ItemGroup>
     <ItemGroup>
         <ProjectReference Include="..\..\src\Shiny.UniversalHubs\Shiny.UniversalHubs.csproj" />
         <ProjectReference Include="..\..\src\Shiny.UniversalHubs.BluetoothLE\Shiny.UniversalHubs.BluetoothLE.csproj" />
         <ProjectReference Include="..\..\src\Shiny.UniversalHubs.Http\Shiny.UniversalHubs.Http.csproj" />
+        <ProjectReference Include="..\..\src\Shiny.UniversalHubs.AspNetCore\Shiny.UniversalHubs.AspNetCore.csproj" />
+        <FrameworkReference Include="Microsoft.AspNetCore.App" />
         <ProjectReference Include="..\..\src\Shiny.UniversalHubs.Multipeer\Shiny.UniversalHubs.Multipeer.csproj" />
         <ProjectReference Include="..\..\src\Shiny.UniversalHubs.Nearby\Shiny.UniversalHubs.Nearby.csproj" />
         <ProjectReference Include="..\..\src\Shiny.UniversalHubs.Mesh\Shiny.UniversalHubs.Mesh.csproj" />

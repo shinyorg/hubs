@@ -127,6 +127,17 @@ public sealed class HttpClientTransportOptions
     /// upgrade), the connect falls back to its event stream. The host serves it with <c>hub.UseHttp(..., serverSentEvents: true)</c>.
     /// </summary>
     public bool FallbackToServerSentEvents { get; set; }
+
+    /// <summary>
+    /// Ask for WebSockets over HTTP/2 (RFC 8441): every hub connection to one host is then a stream on one shared TCP
+    /// connection, rather than a connection each. Over https it is negotiated, and a host without it is reached over
+    /// HTTP/1.1. Over plain http, HTTP/2 needs a host that speaks it without TLS (Kestrel with only HTTP/2 on that
+    /// endpoint): it is tried first, and a host that doesn't take it is reached over HTTP/1.1 from then on. Hosts on
+    /// ASP.NET Core (Shiny.UniversalHubs.AspNetCore) take it; Shiny.Net.HttpServer's take HTTP/1.1. A browser picks for
+    /// itself, so it is ignored there. With <see cref="MessageHandlerFactory"/>, one handler from it serves all of this
+    /// hub client's sockets.
+    /// </summary>
+    public bool Http2 { get; set; }
 }
 
 
@@ -175,12 +186,14 @@ public sealed class HttpClientTransport : IHubClientTransport
     readonly HttpClientTransportOptions options;
     readonly ILogger? logger;
     readonly HttpHubDialer dialer;
+    readonly HubMetrics metrics;
 
 
     internal HttpClientTransport(HttpClientTransportOptions options, Func<IHttpServerLocator?> locator, ILoggerFactory? loggerFactory, IServiceProvider? services = null)
     {
         this.options = options;
         this.logger = loggerFactory?.CreateLogger<HttpClientTransport>();
+        this.metrics = HubMetrics.From(services);
         this.dialer = new HttpHubDialer(this.DisplayName, UniversalHubProtocol.TxtHubs, options, new(locator), loggerFactory, services, this.logger, this.Open);
     }
 
@@ -201,8 +214,19 @@ public sealed class HttpClientTransport : IHubClientTransport
         if (!OperatingSystem.IsBrowser())
             socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(15);
 
-        // the transport's HTTP stack when it has a custom one (tests); otherwise the WebSocket's own sockets, or the browser's
-        var invoker = this.options.MessageHandlerFactory is { } factory ? new HttpMessageInvoker(factory()) : null;
+        // the transport's HTTP stack when it has a custom one (tests); for HTTP/2, the one every hub client shares, so their
+        // sockets share its connections; otherwise the WebSocket's own sockets, or the browser's
+        var http2 = this.options.Http2 && !OperatingSystem.IsBrowser() && !HttpHubSockets.NoHttp2(uri);
+        var factory = this.options.MessageHandlerFactory;
+        // over HTTP/2, one invoker for all of this transport's sockets, so they share connections
+        var owned = factory != null && !http2 ? new HttpMessageInvoker(factory()) : null;
+        var invoker = owned ?? (http2 ? this.SharedInvoker() : null);
+        if (http2)
+        {
+            socket.Options.HttpVersion = HttpVersion.Version20;
+            // over TLS the server says what it speaks; without TLS asking is all there is
+            socket.Options.HttpVersionPolicy = uri.Scheme == "wss" ? HttpVersionPolicy.RequestVersionOrLower : HttpVersionPolicy.RequestVersionExact;
+        }
         try
         {
             if (invoker == null)
@@ -210,13 +234,45 @@ public sealed class HttpClientTransport : IHubClientTransport
             else
                 await socket.ConnectAsync(uri, invoker, cancellationToken).ConfigureAwait(false);
         }
+        catch (Exception ex) when (http2 && !cancellationToken.IsCancellationRequested && !HttpHubSockets.IsUnreachable(ex))
+        {
+            // not over HTTP/2 here: HTTP/1.1, now and from now on
+            socket.Dispose();
+            owned?.Dispose();
+            this.logger?.LogDebug(ex, "{Uri} took no WebSocket over HTTP/2 - using HTTP/1.1", uri);
+            HttpHubSockets.MarkNoHttp2(uri);
+            return await this.Open(hubUri, maxMessageSize, cancellationToken).ConfigureAwait(false);
+        }
         catch (Exception ex)
         {
             socket.Dispose();
-            invoker?.Dispose();
+            owned?.Dispose();
             throw new HubException($"Could not connect to {uri}: {ex.Message}", ex);
         }
-        return new WebSocketPeerConnection(uri.Authority, new ClientFrames(socket, invoker, maxMessageSize, this.logger), this.logger, maxMessageSize: maxMessageSize, isEncrypted: HttpHubDialer.IsPrivate(uri));
+        // the shared invoker outlives the socket
+        return new WebSocketPeerConnection(uri.Authority, new ClientFrames(socket, owned, maxMessageSize, this.logger), this.logger, maxMessageSize: maxMessageSize, isEncrypted: HttpHubDialer.IsPrivate(uri), metrics: this.metrics);
+    }
+
+
+    HttpMessageInvoker? http2Invoker;
+
+    // the app's own HTTP stack (MessageHandlerFactory) made once, or the one every hub client shares
+    HttpMessageInvoker SharedInvoker()
+    {
+        if (OperatingSystem.IsBrowser())
+            throw new PlatformNotSupportedException();
+
+        if (this.options.MessageHandlerFactory is not { } factory)
+            return HttpHubSockets.Shared;
+
+        if (Volatile.Read(ref this.http2Invoker) is { } existing)
+            return existing;
+
+        var created = new HttpMessageInvoker(factory());
+        var won = Interlocked.CompareExchange(ref this.http2Invoker, created, null);
+        if (won != null)
+            created.Dispose();
+        return won ?? created;
     }
 
 
@@ -322,4 +378,56 @@ public sealed class HttpClientTransport : IHubClientTransport
             }
         }
     }
+}
+
+
+/// <summary>
+/// The HTTP stack every hub client in the app shares for WebSockets over HTTP/2, so the sockets to one host are streams on
+/// one connection - and the hosts found not to take them
+/// </summary>
+internal static class HttpHubSockets
+{
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> http1Only = new(StringComparer.OrdinalIgnoreCase);
+    static HttpMessageInvoker? shared;
+
+
+    [System.Runtime.Versioning.UnsupportedOSPlatform("browser")]
+    public static HttpMessageInvoker Shared
+    {
+        get
+        {
+            if (Volatile.Read(ref shared) is { } invoker)
+                return invoker;
+
+            var created = new HttpMessageInvoker(new SocketsHttpHandler
+            {
+                // past what one connection's streams may be, another connection
+                EnableMultipleHttp2Connections = true,
+                KeepAlivePingDelay = TimeSpan.FromSeconds(15),
+                KeepAlivePingTimeout = TimeSpan.FromSeconds(15),
+                KeepAlivePingPolicy = HttpKeepAlivePingPolicy.WithActiveRequests
+            });
+            var won = Interlocked.CompareExchange(ref shared, created, null);
+            if (won != null)
+                created.Dispose();
+            return won ?? created;
+        }
+    }
+
+
+    public static bool NoHttp2(Uri uri) => http1Only.ContainsKey(uri.Authority);
+
+    /// <summary>
+    /// Nothing answered at all - which says nothing about HTTP/2
+    /// </summary>
+    public static bool IsUnreachable(Exception ex)
+    {
+        for (Exception? e = ex; e != null; e = e.InnerException)
+        {
+            if (e is System.Net.Sockets.SocketException)
+                return true;
+        }
+        return false;
+    }
+    public static void MarkNoHttp2(Uri uri) => http1Only[uri.Authority] = true;
 }

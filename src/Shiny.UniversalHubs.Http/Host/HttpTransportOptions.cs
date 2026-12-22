@@ -47,12 +47,8 @@ public class HttpTransportOptions
     {
         ArgumentNullException.ThrowIfNull(origins);
         foreach (var origin in origins)
-        {
-            if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri) || uri.PathAndQuery.Trim('/').Length > 0)
-                throw new ArgumentException($"'{origin}' isn't an origin - a scheme, host and port, such as https://app.example.com", nameof(origins));
+            this.Origins.Add(HubWebOrigins.Parse(origin, nameof(origins)));
 
-            this.Origins.Add(HttpOrigins.Normalize(uri));
-        }
         return this;
     }
 

@@ -12,4 +12,10 @@ public sealed record HubMessage(
     ushort MessageId,
     string? Name,
     ReadOnlyMemory<byte> Payload
-);
+)
+{
+    /// <summary>
+    /// A call's trace from its caller (<see cref="FrameKind.TracedInvoke"/>) - empty for none
+    /// </summary>
+    public ReadOnlyMemory<byte> Trace { get; init; }
+}

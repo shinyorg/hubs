@@ -29,6 +29,7 @@ Every package targets .NET 11 (`net11.0`), with platform builds where they need 
 | `Shiny.UniversalHubs` | [![NuGet](https://img.shields.io/nuget/v/Shiny.UniversalHubs.svg)](https://www.nuget.org/packages/Shiny.UniversalHubs) | .NET | Hubs, the host (`AddUniversalServer`, `IUniversalHubHost`, `IHubContext<THub>`), the client (`AddUniversalHubClient`, `IUniversalHubClient<T>`), the transport seams (`IHubTransport`, `IHubClientTransport`), the wire protocols and the source generator. |
 | `Shiny.UniversalHubs.BluetoothLE` | [![NuGet](https://img.shields.io/nuget/v/Shiny.UniversalHubs.BluetoothLE.svg)](https://www.nuget.org/packages/Shiny.UniversalHubs.BluetoothLE) | .NET, Android, iOS, Mac Catalyst | Hubs as GATT characteristics, files and media channels over L2CAP: `UseBluetoothLE(...)`. Registers the platform BLE stacks. |
 | `Shiny.UniversalHubs.Http` | [![NuGet](https://img.shields.io/nuget/v/Shiny.UniversalHubs.Http.svg)](https://www.nuget.org/packages/Shiny.UniversalHubs.Http) | .NET, Android, iOS, Mac Catalyst | Hubs on [Shiny.Net.HttpServer](https://github.com/shinyorg/httpserver), found over mDNS, reachable through tunnels: a WebSocket per connection (`UseHttp(...)`), or Server-Sent Events + POSTs where WebSockets are blocked (`UseHttpSse(...)`). Replaces the HttpServer Switchboard. |
+| `Shiny.UniversalHubs.AspNetCore` | [![NuGet](https://img.shields.io/nuget/v/Shiny.UniversalHubs.AspNetCore.svg)](https://www.nuget.org/packages/Shiny.UniversalHubs.AspNetCore) | .NET (ASP.NET Core) | Hubs as ASP.NET Core endpoints (`UseAspNetCore()`, `app.MapUniversalHubs()`), behind its authentication, authorization and middleware. The same wire as `Shiny.UniversalHubs.Http`, so its clients connect unchanged. |
 | `Shiny.UniversalHubs.Multipeer` | [![NuGet](https://img.shields.io/nuget/v/Shiny.UniversalHubs.Multipeer.svg)](https://www.nuget.org/packages/Shiny.UniversalHubs.Multipeer) | iOS, Mac Catalyst, macOS | Apple devices with no shared network, over MultipeerConnectivity: `UseMultipeer(...)`. |
 | `Shiny.UniversalHubs.Nearby` | [![NuGet](https://img.shields.io/nuget/v/Shiny.UniversalHubs.Nearby.svg)](https://www.nuget.org/packages/Shiny.UniversalHubs.Nearby) | Android, iOS, macOS | Android, iPhones and Macs with no shared network, over Google's Nearby Connections: `UseNearby(...)`. |
 | `Shiny.UniversalHubs.MessagePack` | [![NuGet](https://img.shields.io/nuget/v/Shiny.UniversalHubs.MessagePack.svg)](https://www.nuget.org/packages/Shiny.UniversalHubs.MessagePack) | .NET | `MessagePackHubSerializer`: smaller messages than JSON, for one transport, one hub or the whole app. |
@@ -308,8 +309,14 @@ await host.StartHub<GameHub, NearbyHostTransport>();
 - **Malformed messages** are refused or end the connection. Argument values are yours to check: a client can send anything the
   type allows, `null` included.
 - **Metrics and traces** are published by a `Meter` and an `ActivitySource` named `Shiny.UniversalHubs`
-  (`HubDiagnostics.Name`): connections, calls and their duration, refused calls, pushes, bytes, queued bytes and the
-  client's round trip. Tags name the hub, method and transport, never a connection or user.
+  (`HubDiagnostics.Name`). On the host: connections and how long they lasted, handshakes, the acceptor, resumes, calls and
+  their duration, slow and refused calls, client calls, pushes, bytes and queued bytes. On the client: calls, connects,
+  disconnects, reconnects, pushes and the round trip. Tags name the hub, method, transport and outcome, never a
+  connection or user. The Meter comes from the app's `IMeterFactory` when it has one.
+- **One trace across both devices:** each call is a span on the client and on the host, and the client sends its span
+  with the call, so the host's span hangs under it, on every first-party transport.
+- **Slow calls:** `o.SlowCallThreshold` on the server, or `hub.SlowCalls(TimeSpan.FromSeconds(2))`, logs a warning for
+  each call that runs longer (method, transport, time) and counts it in `shiny.hubs.call.slow`.
 
 ### Bluetooth LE
 
@@ -439,6 +446,54 @@ o.UseHttp("_mygame._tcp", h => h.FallbackToServerSentEvents = true);   // client
   `HttpSseHostTransport` / `HttpSseClientTransport` are transports of their own, so they can be ordered, preferred and
   disabled like any other.
 
+### ASP.NET Core
+
+`Shiny.UniversalHubs.AspNetCore` serves hubs as ASP.NET Core endpoints, on Kestrel, behind the app's own middleware,
+authentication and authorization. The wire is the HTTP transport's, so `HttpClientTransport` and `HttpSseClientTransport`
+clients - phones, desktops, browsers - connect to it as they do to `UseHttp`, with no change.
+
+```csharp
+var builder = WebApplication.CreateSlimBuilder(args);
+builder.Services.AddAuthentication().AddJwtBearer();
+builder.Services.AddAuthorization();
+builder.Services.AddUniversalServer(server => server
+    .AspNetCore(o => o.AllowedOrigins("https://app.example.com"))   // optional
+    .AddHub<ChatHub>("chat", h => h.UseAspNetCore(serverSentEvents: true)));
+
+var app = builder.Build();
+app.UseWebSockets();
+app.UseAuthentication();
+app.UseAuthorization();
+app.MapUniversalHubs().RequireAuthorization();   // GET /hubs/{hub}, and /hubs/{hub}/sse for SSE hubs
+app.Run();
+```
+
+```csharp
+// client - as for any HTTP hub
+o.UseHttp();
+await client.Connect(HttpHubHost.FromUrl(new Uri("https://api.example.com")), new HubConnectOptions("Alice"));
+```
+
+- `MapUniversalHubs(basePath = "/hubs")` returns the route group, so ASP.NET Core's conventions apply:
+  `.RequireAuthorization(...)`, `.RequireRateLimiting(...)`, `.RequireHost(...)`. It throws when no hub is served on ASP.NET Core.
+- The request's user is the hub's: `Context.User`, and by default the connection's user id is its name. The acceptor gets
+  the request before the upgrade: `ctx.AspNetCoreContext()`; a hub reads it with `Connection.AspNetCoreContext()`.
+- `UseAspNetCore(serverSentEvents: true)` serves SSE beside the WebSocket; `UseAspNetCoreSse()` serves SSE alone. A POST
+  from a different signed-in user than the stream's is refused (403).
+- On a route of your own: `AspNetCoreHostTransport.AcceptAsync(ctx, hubName, properties)` for a WebSocket, and
+  `AspNetCoreSseHostTransport.OpenAsync` / `PostAsync` / `HangUpAsync` for SSE. `properties` become `HostProperties`.
+- The hubs start with the app and stop as it begins stopping, before Kestrel waits on their connections
+  (`o.StartWithApp = false` to start them yourself). `server.AspNetCore()` sets it up for dynamic hubs.
+- A browser's page may connect only from this server's own origin unless `AllowedOrigins` / `AllowAnyOrigin` says
+  otherwise: ASP.NET Core's CORS doesn't cover WebSockets.
+- **WebSockets over HTTP/2** (RFC 8441): with `o.UseHttp(h => h.Http2 = true)` on the client, every hub connection to a
+  host is a stream on one shared TCP connection instead of a connection each. Over https it is negotiated; over plain http
+  Kestrel needs an endpoint with only HTTP/2 on it. A host that doesn't take it (Shiny.Net.HttpServer's, for one) is
+  reached over HTTP/1.1, and remembered. The route answers `CONNECT` beside `GET` for it.
+- There's no mDNS or tunnel here: clients are given the address. `AspNetCoreHostTransport` is a transport of its own
+  type beside `HttpHostTransport`, so a host can serve a hub on both; its `DisplayName` is the wire's, `HTTP` /
+  `HTTP (SSE)`.
+
 ### Multipeer (Apple devices, no network)
 
 ```csharp
@@ -476,7 +531,7 @@ services.AddUniversalServer(server => server
     .Configure(o => o.GetUserId = c => c.HostProperties.GetValueOrDefault("device"))
     .Accept(async (ctx, ct) =>
     {
-        if (ctx.HttpContext() is { } http)            // HTTP / SSE: the request, before its upgrade
+        if (ctx.HttpContext() is { } http)            // HTTP / SSE: the request, before its upgrade (AspNetCoreContext() on ASP.NET Core)
             return devices.Authenticate(http.Request.Headers.Authorization) is { } id
                 ? HubAcceptResult.Accept(new Dictionary<string, string> { ["device"] = id })
                 : HubAcceptResult.Unauthenticated("Sign in first");   // 401 (Reject is 403)

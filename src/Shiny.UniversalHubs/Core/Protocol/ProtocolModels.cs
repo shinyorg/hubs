@@ -113,6 +113,12 @@ public sealed record HandshakeAck(
     /// null when they don't
     /// </summary>
     public int? CompressFrom { get; init; }
+
+    /// <summary>
+    /// The host reads <see cref="FrameKind.TracedInvoke"/> and <see cref="FrameKind.TracedStreamInvoke"/>, so its spans
+    /// carry on the client's trace. An older host answers them with an error.
+    /// </summary>
+    public bool Traces { get; init; }
 }
 
 

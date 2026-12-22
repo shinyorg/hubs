@@ -667,6 +667,22 @@ public sealed class UniversalHubBuilder
 
 
     /// <summary>
+    /// Logs a warning for each call of this hub that runs longer than <paramref name="threshold"/> - its method, transport
+    /// and how long it took - and counts it in <c>shiny.hubs.call.slow</c>. Takes the place of the server's
+    /// <see cref="UniversalServerOptions.SlowCallThreshold"/>; <see cref="TimeSpan.Zero"/> turns it off for this hub.
+    /// Streams aren't counted: they run as long as they are read.
+    /// </summary>
+    public UniversalHubBuilder SlowCalls(TimeSpan threshold)
+    {
+        if (threshold < TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(threshold), "SlowCalls must not be negative");
+
+        this.Options.SlowCalls = threshold;
+        return this;
+    }
+
+
+    /// <summary>
     /// Runs a filter around the calls and streams of this hub (see <see cref="IHubFilter"/>), created once by the container
     /// </summary>
     public UniversalHubBuilder Filter<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TFilter>() where TFilter : class, IHubFilter

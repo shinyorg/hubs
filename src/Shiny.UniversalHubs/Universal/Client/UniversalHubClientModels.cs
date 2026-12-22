@@ -423,6 +423,11 @@ public sealed class HubClientContext
     public ILogger? Logger => this.Client.Logger;
 
     /// <summary>
+    /// Where the client's links are measured
+    /// </summary>
+    internal HubMetrics Metrics => this.Client.Services.Metrics;
+
+    /// <summary>
     /// What the client tells the host about itself, and whether it resumes after a dropped link
     /// (<see cref="HubHandshakeOptions.AutomaticReconnect"/> - a transport that can, reopens its link to the same host)
     /// </summary>

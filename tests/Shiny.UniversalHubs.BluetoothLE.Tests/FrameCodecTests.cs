@@ -43,6 +43,38 @@ public class FrameCodecTests
 
 
     [Fact]
+    public void ATracedCallArrivesAsTheCallWithItsTrace()
+    {
+        var trace = Enumerable.Range(1, HubDiagnostics.TraceSize).Select(x => (byte)x).ToArray();
+        foreach (var kind in new[] { FrameKind.Invoke, FrameKind.StreamInvoke })
+        {
+            var traced = FrameCodec.Traced(kind, [9, 8, 7], trace);
+            Assert.NotEqual(kind, traced.Kind);
+            var message = NewReassembler().Add(FrameCodec.Encode(traced.Kind, 3, "Echo", traced.Payload, 100)[0])!;
+            Assert.Equal(kind, message.Kind);
+            Assert.Equal([9, 8, 7], message.Payload.ToArray());
+            Assert.Equal(trace, message.Trace.ToArray());
+        }
+
+        // without one, it is the call as it always was
+        Assert.Equal(FrameKind.Invoke, FrameCodec.Traced(FrameKind.Invoke, [1], null).Kind);
+        Assert.Throws<HubProtocolException>(() => NewReassembler().Add(FrameCodec.Encode(FrameKind.TracedInvoke, 3, "Echo", new byte[10], 100)[0]));
+    }
+
+
+    [Fact]
+    public void AnEmptyTraceIsNone()
+    {
+        Assert.Null(HubDiagnostics.ReadTrace(new byte[HubDiagnostics.TraceSize]));
+        Assert.Null(HubDiagnostics.ReadTrace(new byte[3]));
+        var trace = Enumerable.Range(1, HubDiagnostics.TraceSize).Select(x => (byte)x).ToArray();
+        var context = HubDiagnostics.ReadTrace(trace)!.Value;
+        Assert.True(context.IsRemote);
+        Assert.Equal(System.Diagnostics.ActivityTraceFlags.Recorded, context.TraceFlags);
+    }
+
+
+    [Fact]
     public void NoContractId()
     {
         var frames = FrameCodec.Encode(FrameKind.Completion, 7, null, [], 20);

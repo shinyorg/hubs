@@ -433,7 +433,8 @@ internal sealed class FrameHostSession
             Serializer = rejection == null && link.ConnectionId is { } id ? this.endpoint.GetSerializer(id) : null,
             CompressFrom = link.CompressFrom,
             Ping = rejection == null,
-            Lanes = rejection == null
+            Lanes = rejection == null,
+            Traces = rejection == null
         };
     }
 
@@ -548,6 +549,8 @@ internal sealed class FrameHostSession
 
     async Task OnInvoke(FrameHostLink link, HubMessage message, CallSlot? slot)
     {
+        // the client's trace, for this call's span - set in here, so only this call sees it
+        HubDiagnostics.Incoming = message.Trace;
         if (link.ConnectionId is not { } connectionId)
         {
             await this.SendError(link, message.MessageId, nameof(HubProtocolException), "Handshake required").ConfigureAwait(false);

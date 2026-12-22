@@ -620,6 +620,7 @@ public sealed class HttpClientTransportOptions
     public Func<HttpMessageHandler>? MessageHandlerFactory { get; set; }
     public int MaxMessageSize { get; set; } = 4 MB;            // largest WebSocket message taken from a host
     public bool FallbackToServerSentEvents { get; set; }        // UseHttp: also register SSE, tried after the WebSocket
+    public bool Http2 { get; set; }                             // WebSockets over HTTP/2 (RFC 8441): one TCP connection per host; HTTP/1.1 where not taken
 }
 public sealed record HttpHubSettings(string? ServiceType, bool AllowTunnel);
 public sealed record HttpSseHubSettings(string? ServiceType, bool AllowTunnel);
@@ -639,6 +640,38 @@ public static class HttpHubHost { public static HubHostInfo FromUrl(Uri serverUr
 connection.HttpContext();                                         // the WebSocket's (or event stream's) request
 acceptContext.HttpContext();                                      // the request that wants in, before its upgrade
 connection.Get<ClaimsPrincipal>();                                // its User - the default UserId
+```
+
+## ASP.NET Core (Shiny.UniversalHubs.AspNetCore)
+
+```csharp
+hub.UseAspNetCore(bool serverSentEvents = false);                    // WebSocket at {base path}/{hub} (+ SSE)
+hub.UseAspNetCoreSse();                                              // SSE + POST only
+server.AspNetCore(bool serverSentEvents = false);                    // for dynamic hubs
+server.AspNetCore(Action<AspNetCoreHubOptions> configure);           // both transports share it
+endpoints.MapUniversalHubs(string basePath = "/hubs");               // IEndpointConventionBuilder (the route group); throws with no hub on ASP.NET Core
+
+public sealed class AspNetCoreHubOptions
+{
+    public bool StartWithApp { get; set; } = true;              // start with the app, stop as it begins stopping
+    public TimeSpan KeepAliveInterval { get; set; } = 15s;      // WebSocket pings, SSE comments
+    public AspNetCoreHubOptions AllowedOrigins(params IEnumerable<string> origins);
+    public AspNetCoreHubOptions AllowAnyOrigin();
+}
+public sealed class AspNetCoreHostTransport : IDynamicHubTransport      // DisplayName "HTTP" (the wire's)
+{
+    // 403 origin, 404 unknown hub, the acceptor (403/401), 400 not an upgrade; properties over the acceptor's HostProperties
+    public Task AcceptAsync(HttpContext context, string hubName, IReadOnlyDictionary<string, string>? properties = null, CancellationToken cancellationToken = default);
+}
+public sealed class AspNetCoreSseHostTransport : IDynamicHubTransport   // DisplayName "HTTP (SSE)"
+{
+    public Task OpenAsync(HttpContext context, string hubName, IReadOnlyDictionary<string, string>? properties = null, CancellationToken cancellationToken = default);
+    public Task PostAsync(HttpContext context, string hubName, string line);     // 204 / 404 / 403 another user / 413 / 400
+    public Task HangUpAsync(HttpContext context, string hubName, string line);
+}
+connection.AspNetCoreContext();                                   // Microsoft.AspNetCore.Http.HttpContext
+acceptContext.AspNetCoreContext();                                // the request that wants in, before its upgrade
+// clients: options.UseHttp() / UseHttpSse() + HttpHubHost.FromUrl(...) - no client package
 ```
 
 ## Multipeer and Nearby
@@ -890,7 +923,13 @@ public class HubRemoteException : HubException
     public const string RenameRefused, CallFailed, TooManyCalls; // "HubRenameRefused", "HubCallFailed", "HubTooManyCalls"
 }
 public static class HubDiagnostics { public const string Name = "Shiny.UniversalHubs"; }   // the Meter and ActivitySource
-// shiny.hubs.connections, .call.duration, .call.refused, .push.sent, .message.replaced, .io, .queued, .client.round_trip, .game.tick.duration
+// the Meter comes from the app's IMeterFactory when it has one; calls are a client span and a host span under it, one trace
+// host: shiny.hubs.connections, .call.duration, .call.slow, .call.refused, .handshake.duration, .accept.duration,
+//       .connection.duration (reason), .connection.resume (outcome), .client_call.duration, .push.sent, .message.replaced,
+//       .io, .queued, .lanes, .game.tick.duration
+// client: shiny.hubs.client.call.duration, .client.connect.duration (outcome), .client.disconnect (reason),
+//         .client.reconnect (outcome), .client.push.received, .client.round_trip
+// UniversalServerOptions.SlowCallThreshold (TimeSpan?, null = off); UniversalHubBuilder.SlowCalls(TimeSpan) (Zero = off)
 public class HubDisconnectedException : HubException { public HubDisconnect? Disconnect { get; } }
 public class HubProtocolOptions { int MaxPayloadSize = 256 KB; TimeSpan ReassemblyTimeout = 30s; TimeSpan RequestTimeout = 30s; int MaxPartialMessages = 16; }
 

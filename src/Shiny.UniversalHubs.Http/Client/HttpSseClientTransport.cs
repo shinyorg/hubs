@@ -17,12 +17,14 @@ public sealed class HttpSseClientTransport : IHubClientTransport
     readonly HttpClientTransportOptions options;
     readonly ILogger? logger;
     readonly HttpHubDialer dialer;
+    readonly HubMetrics metrics;
 
 
     internal HttpSseClientTransport(HttpClientTransportOptions options, Func<IHttpServerLocator?> locator, ILoggerFactory? loggerFactory, IServiceProvider? services = null)
     {
         this.options = options;
         this.logger = loggerFactory?.CreateLogger<HttpSseClientTransport>();
+        this.metrics = HubMetrics.From(services);
         this.dialer = new HttpHubDialer(this.DisplayName, UniversalHubProtocol.TxtSse, options, new(locator), loggerFactory, services, this.logger, this.Open);
     }
 
@@ -39,7 +41,7 @@ public sealed class HttpSseClientTransport : IHubClientTransport
     {
         var uri = new Uri(hubUri.ToString().TrimEnd('/') + "/sse");
         var frames = await SseClientFrames.Open(uri, this.options.MessageHandlerFactory, maxMessageSize, this.logger, cancellationToken).ConfigureAwait(false);
-        return new WebSocketPeerConnection(uri.Authority, frames, this.logger, maxMessageSize: maxMessageSize, isEncrypted: HttpHubDialer.IsPrivate(uri));
+        return new WebSocketPeerConnection(uri.Authority, frames, this.logger, maxMessageSize: maxMessageSize, isEncrypted: HttpHubDialer.IsPrivate(uri), metrics: this.metrics);
     }
 }
 

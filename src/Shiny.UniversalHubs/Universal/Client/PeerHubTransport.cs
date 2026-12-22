@@ -151,6 +151,7 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
         ).ConfigureAwait(false)).Read(PeerJsonContext.Default.PeerHandshakeReply);
 
         this.ping = reply.Ping == true;
+        this.traces = reply.Traces == true;
         this.HostId = reply.HostId;
         this.resumeToken = reply.ResumeToken;
         this.resumeWindowSeconds = reply.ResumeWindowSeconds ?? 0;
@@ -162,12 +163,20 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
     }
 
 
+    // the host reads Traced calls
+    bool traces;
+
+    // the caller's trace, when the host takes one
+    byte[]? Trace() => this.traces ? HubDiagnostics.Outgoing() : null;
+
+
     public async Task<ReadOnlyMemory<byte>> Invoke(string method, byte[] arguments, CancellationToken cancellationToken)
     {
+        var trace = this.Trace();
         var reply = await this.Request(
             PeerMessageKind.Invoke,
             method,
-            id => new PeerSend(PeerMessageKind.Invoke, id, method, arguments) { Number = this.NumberOf(method) },
+            id => new PeerSend(PeerMessageKind.Invoke, id, method, arguments) { Number = this.NumberOf(method), Trace = trace },
             cancellationToken
         ).ConfigureAwait(false);
 
@@ -179,7 +188,7 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
     {
         // state isn't worth an error: it is out of date by the time the link is back
         if (!delivery.IsReplaceable || !(this.closed || this.resuming))
-            this.Send(new PeerSend(PeerMessageKind.Send, 0, method, arguments) { Number = this.NumberOf(method), Delivery = delivery });
+            this.Send(new PeerSend(PeerMessageKind.Send, 0, method, arguments) { Number = this.NumberOf(method), Delivery = delivery, Trace = this.Trace() });
     }
 
 
@@ -191,7 +200,7 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
         var ended = false;
         try
         {
-            this.Send(new PeerSend(PeerMessageKind.Stream, id, method, arguments) { Number = this.NumberOf(method) });
+            this.Send(new PeerSend(PeerMessageKind.Stream, id, method, arguments) { Number = this.NumberOf(method), Trace = this.Trace() });
             while (true)
             {
                 // what already arrived first - a StreamEnd that came just before a disconnect still ends the stream, and

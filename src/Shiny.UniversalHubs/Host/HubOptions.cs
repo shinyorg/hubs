@@ -90,6 +90,11 @@ public class HubOptions
     internal TimeSpan? ResumeWindow { get; set; }
 
     /// <summary>
+    /// From how long a call is logged as slow, instead of the server's SlowCallThreshold - zero for never
+    /// </summary>
+    internal TimeSpan? SlowCalls { get; set; }
+
+    /// <summary>
     /// What a dynamic hub's methods require, by name - null for every method
     /// </summary>
     internal IReadOnlyList<(string? Method, HubRequirement Requirement)> Requirements { get; set; } = [];
@@ -137,6 +142,13 @@ public class UniversalServerOptions
     /// Covers every first-party transport (BLE, HTTP, Multipeer, Nearby). Zero turns it off.
     /// </summary>
     public TimeSpan ResumeWindow { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// A call that runs longer than this is logged as a warning (hub, method, transport, how long) and counted in
+    /// <c>shiny.hubs.call.slow</c>. Streams aren't: they run as long as they are read. Null, the default, for never; a hub
+    /// sets its own with <c>hub.SlowCalls(...)</c>.
+    /// </summary>
+    public TimeSpan? SlowCallThreshold { get; set; }
 
     /// <summary>
     /// Pushes kept for a held client. One that misses more than this can't be given everything, so it is let go

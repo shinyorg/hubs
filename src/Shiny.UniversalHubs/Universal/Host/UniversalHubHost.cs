@@ -205,12 +205,19 @@ internal sealed class UniversalHubHost : IUniversalHubHost
     public UniversalServerOptions Options => this.options;
 
     /// <summary>
+    /// This container's instruments - the transports' links are measured here too
+    /// </summary>
+    public HubMetrics Metrics => this.metrics ??= HubMetrics.From(this.services);
+    HubMetrics? metrics;
+
+    /// <summary>
     /// The app's acceptor, as the transports run it
     /// </summary>
     public HubAcceptance Acceptance => this.acceptance ??= new HubAcceptance(
         this.services.GetService<IHubAcceptor>(),
         this.options,
-        this.loggerFactory?.CreateLogger<HubAcceptance>()
+        this.loggerFactory?.CreateLogger<HubAcceptance>(),
+        this.Metrics
     );
     HubAcceptance? acceptance;
 
@@ -564,6 +571,7 @@ internal sealed class UniversalHubHost : IUniversalHubHost
             Filters = this.CreateFilters(registration.Options, dispatcher),
             Compression = compression ?? new Dictionary<Type, int>(),
             ResumeWindow = registration.Options.ResumeWindow ?? this.options.ResumeWindow,
+            SlowCalls = (registration.Options.SlowCalls ?? this.options.SlowCallThreshold) is { } slow && slow > TimeSpan.Zero ? slow : null,
             ResumeBufferSize = this.options.ResumeBufferSize,
             GetUserId = this.options.GetUserId,
             Authenticator = this.services.GetService<IHubAuthenticator>(),

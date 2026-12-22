@@ -16,6 +16,8 @@ public enum FrameKind : byte
     ResumeProof = 0x19,     // the client's signature over a ResumeChallenge; answered with a HandshakeAck
     ClientCallResult = 0x17,// the answer to a ClientCall, id = the call's, payload = the result (empty for Task)
     ClientCallError = 0x18, // the client's handler failed, id = the call's, payload = RemoteError
+    TracedInvoke = 0x1A,    // an Invoke with the caller's trace first in its payload (trace id 16, span id 8, flags 1) - only to a host whose HandshakeAck says Traces
+    TracedStreamInvoke = 0x1B, // a StreamInvoke with the caller's trace first, as TracedInvoke
     // Disconnect (0x40) is also sent client -> host when the client leaves
 
     // host -> client

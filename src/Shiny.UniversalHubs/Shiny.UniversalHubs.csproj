@@ -10,6 +10,7 @@
         <PackageReference Include="System.Reactive" />
         <InternalsVisibleTo Include="Shiny.UniversalHubs.BluetoothLE" />
         <InternalsVisibleTo Include="Shiny.UniversalHubs.Http" />
+        <InternalsVisibleTo Include="Shiny.UniversalHubs.AspNetCore" />
         <InternalsVisibleTo Include="Shiny.UniversalHubs.Multipeer" />
         <InternalsVisibleTo Include="Shiny.UniversalHubs.Nearby" />
         <InternalsVisibleTo Include="Shiny.UniversalHubs.Mesh" />

@@ -2,6 +2,9 @@ using Microsoft.Extensions.DependencyInjection;
 using Shiny.Net.HttpServer;
 using Shiny.Net.HttpServer.Discovery;
 using Shiny.Net.HttpServer.Testing;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.Logging;
 using Shiny.UniversalHubs.Scenarios;
 
 namespace Shiny.UniversalHubs.Tests;
@@ -139,15 +142,21 @@ sealed class ScenarioTransportFixture : IAsyncDisposable
     public const string Nearby = "Nearby";
     public const string BluetoothLE = "BluetoothLE";
     public const string BluetoothGatt = "BluetoothGatt";   // the L2CAP link off: hubs over GATT frames
-    public static readonly string[] Transports = [Http, HttpSse, Multipeer, Nearby, BluetoothLE, BluetoothGatt];
+    public const string AspNetCore = "AspNetCore";         // the HTTP clients against Kestrel on loopback
+    public const string AspNetCoreSse = "AspNetCoreSse";
+    public const string AspNetCoreHttp2 = "AspNetCoreHttp2";   // WebSockets over HTTP/2: every hub connection one stream
+    public static readonly string[] Transports = [Http, HttpSse, Multipeer, Nearby, BluetoothLE, BluetoothGatt, AspNetCore, AspNetCoreSse, AspNetCoreHttp2];
 
-    public static bool HandedTheHost(string transport) => transport is Http or HttpSse or BluetoothLE or BluetoothGatt;
+    // ASP.NET Core advertises nothing over mDNS: its clients are given its address
+    public static bool HandedTheHost(string transport) => transport is Http or HttpSse or BluetoothLE or BluetoothGatt or AspNetCore or AspNetCoreSse or AspNetCoreHttp2;
 
     const string HostId = "scenario-host";
     bool paired;
 
     readonly string workDirectory = Path.Combine(Path.GetTempPath(), "universalhubs-scenarios-client", Guid.NewGuid().ToString("N"));
-    TestHttpServer app = null!;
+    TestHttpServer? app;
+    Microsoft.AspNetCore.Builder.WebApplication? web;
+    IServiceProvider hostServices = null!;
     ServiceProvider clientServices = null!;
     Type clientTransport = null!;
     HubHostInfo? knownHost;
@@ -213,9 +222,9 @@ sealed class ScenarioTransportFixture : IAsyncDisposable
     }
 
 
-    static HubHostInfo KnownHttpHost(string hubName, Type? transport = null) => new HubHostInfo("ScenarioHost", "ScenarioHost", HostId).With(
+    static HubHostInfo KnownHttpHost(string hubName, Type? transport = null, Uri? baseAddress = null) => new HubHostInfo("ScenarioHost", "ScenarioHost", HostId).With(
         transport ?? typeof(HttpClientTransport),
-        new HttpHubEndpoint(new DiscoveredHttpServer("ScenarioHost", new Uri("http://localhost/hubs"), [], 80, new Dictionary<string, string>
+        new HttpHubEndpoint(new DiscoveredHttpServer("ScenarioHost", baseAddress ?? new Uri("http://localhost/hubs"), [], baseAddress?.Port ?? 80, new Dictionary<string, string>
         {
             [transport == typeof(HttpSseClientTransport) ? "sse" : "hubs"] = hubName,
             ["proto"] = UniversalHubProtocol.Version.ToString(),
@@ -235,17 +244,32 @@ sealed class ScenarioTransportFixture : IAsyncDisposable
         var builder = HttpServer.CreateBuilder();
         builder.Options.Port = 0;
         builder.Options.HideExceptionDetails = false;
+        var web = transport is AspNetCore or AspNetCoreSse or AspNetCoreHttp2 ? Microsoft.AspNetCore.Builder.WebApplication.CreateSlimBuilder() : null;
+        web?.Logging.ClearProviders();
+        var services = web?.Services ?? builder.Services;
         if (transport is BluetoothLE or BluetoothGatt)
-            builder.Services.AddSingleton<Shiny.BluetoothLE.Hosting.IBleHostingManager>(hosting);
+            services.AddSingleton<Shiny.BluetoothLE.Hosting.IBleHostingManager>(hosting);
         else
-            builder.Services.AddSingleton(NoBluetoothHosting.Create());
-        builder.Services.AddScenarioHost();
-        builder.Services.AddSingleton<IHubKeyStore>(new MemoryKeys());
+            services.AddSingleton(NoBluetoothHosting.Create());
+        services.AddScenarioHost();
+        services.AddSingleton<IHubKeyStore>(new MemoryKeys());
         if (hostSerializer != null)
-            builder.Services.AddSingleton(hostSerializer);
+            services.AddSingleton(hostSerializer);
 
         switch (transport)
         {
+            case AspNetCore or AspNetCoreHttp2:
+                services.AddUniversalServer(server => this.Server(server)
+                    .AddHub<ScenarioHub>(ScenarioConstants.HubName, h => this.Hub(h).UseAspNetCore())
+                    .AddHub<ScenarioSideHub>(ScenarioConstants.SideHubName, h => this.Hub(h).UseAspNetCore()));
+                break;
+
+            case AspNetCoreSse:
+                services.AddUniversalServer(server => this.Server(server)
+                    .AddHub<ScenarioHub>(ScenarioConstants.HubName, h => this.Hub(h).Compress<AspNetCoreSseHostTransport>(64).UseAspNetCoreSse())
+                    .AddHub<ScenarioSideHub>(ScenarioConstants.SideHubName, h => this.Hub(h).Compress<AspNetCoreSseHostTransport>(64).UseAspNetCoreSse()));
+                break;
+
             case Http:
                 builder.Services.AddUniversalServer(server => this.Server(server)
                     .Http(o =>
@@ -299,24 +323,63 @@ sealed class ScenarioTransportFixture : IAsyncDisposable
                 throw new ArgumentException($"No fake for {transport}");
         }
 
-        this.app = TestHttpServer.For(builder.Build());
-        this.app.Services.StartScenarioHost();
-        await this.app.Services.GetRequiredService<IUniversalHubHost>().Start();
+        Uri? webAddress = null;
+        if (web != null)
+        {
+            // Kestrel on a loopback port, the hubs started with the app
+            // HTTP/2 without TLS: on an endpoint that speaks nothing else
+            web.WebHost.UseKestrel(k => k.Listen(System.Net.IPAddress.Loopback, 0, x =>
+            {
+                if (transport == AspNetCoreHttp2)
+                    x.Protocols = Microsoft.AspNetCore.Server.Kestrel.Core.HttpProtocols.Http2;
+            }));
+            this.web = web.Build();
+            this.web.UseWebSockets();
+            this.web.MapUniversalHubs();
+            this.hostServices = this.web.Services;
+            this.hostServices.StartScenarioHost();
+            await this.web.StartAsync();
+            var address = this.web.Urls.First();
+            webAddress = new Uri(address.TrimEnd('/') + UniversalHubProtocol.DefaultBasePath);
+        }
+        else
+        {
+            this.app = TestHttpServer.For(builder.Build());
+            this.hostServices = this.app.Services;
+            this.hostServices.StartScenarioHost();
+            await this.hostServices.GetRequiredService<IUniversalHubHost>().Start();
+        }
 
         var client = new ServiceCollection().AddLogging().AddSingleton<IHubKeyStore>(new MemoryKeys());
         if (clientSerializer != null)
             client.AddSingleton(clientSerializer);
         switch (transport)
         {
+            case AspNetCore or AspNetCoreHttp2:
+                this.clientTransport = typeof(HttpClientTransport);
+                client.AddUniversalHubClient<IScenarioHub>(ScenarioConstants.HubName, o => this.Client(o).UseHttp(ScenarioConstants.MdnsServiceType, h => h.Http2 = transport == AspNetCoreHttp2));
+                client.AddUniversalHubClient<IScenarioSideHub>(ScenarioConstants.SideHubName, o => this.Client(o).UseHttp(ScenarioConstants.MdnsServiceType, h => h.Http2 = transport == AspNetCoreHttp2));
+                this.knownHost = KnownHttpHost(ScenarioConstants.HubName, baseAddress: webAddress);
+                this.knownSideHost = KnownHttpHost(ScenarioConstants.SideHubName, baseAddress: webAddress);
+                break;
+
+            case AspNetCoreSse:
+                this.clientTransport = typeof(HttpSseClientTransport);
+                client.AddUniversalHubClient<IScenarioHub>(ScenarioConstants.HubName, o => this.Client(o).UseHttpSse(ScenarioConstants.MdnsServiceType));
+                client.AddUniversalHubClient<IScenarioSideHub>(ScenarioConstants.SideHubName, o => this.Client(o).UseHttpSse(ScenarioConstants.MdnsServiceType));
+                this.knownHost = KnownHttpHost(ScenarioConstants.HubName, typeof(HttpSseClientTransport), webAddress);
+                this.knownSideHost = KnownHttpHost(ScenarioConstants.SideHubName, typeof(HttpSseClientTransport), webAddress);
+                break;
+
             case Http:
                 this.clientTransport = typeof(HttpClientTransport);
                 client.AddUniversalHubClient<IScenarioHub>(ScenarioConstants.HubName, o => this.Client(o).UseHttp(
                     ScenarioConstants.MdnsServiceType,
-                    h => h.MessageHandlerFactory = () => this.app.Server.CreateInMemoryHandler()
+                    h => h.MessageHandlerFactory = () => this.app!.Server.CreateInMemoryHandler()
                 ));
                 client.AddUniversalHubClient<IScenarioSideHub>(ScenarioConstants.SideHubName, o => this.Client(o).UseHttp(
                     ScenarioConstants.MdnsServiceType,
-                    h => h.MessageHandlerFactory = () => this.app.Server.CreateInMemoryHandler()
+                    h => h.MessageHandlerFactory = () => this.app!.Server.CreateInMemoryHandler()
                 ));
                 this.knownHost = KnownHttpHost(ScenarioConstants.HubName);
                 this.knownSideHost = KnownHttpHost(ScenarioConstants.SideHubName);
@@ -326,11 +389,11 @@ sealed class ScenarioTransportFixture : IAsyncDisposable
                 this.clientTransport = typeof(HttpSseClientTransport);
                 client.AddUniversalHubClient<IScenarioHub>(ScenarioConstants.HubName, o => this.Client(o).UseHttpSse(
                     ScenarioConstants.MdnsServiceType,
-                    h => h.MessageHandlerFactory = () => this.app.Server.CreateInMemoryHandler()
+                    h => h.MessageHandlerFactory = () => this.app!.Server.CreateInMemoryHandler()
                 ));
                 client.AddUniversalHubClient<IScenarioSideHub>(ScenarioConstants.SideHubName, o => this.Client(o).UseHttpSse(
                     ScenarioConstants.MdnsServiceType,
-                    h => h.MessageHandlerFactory = () => this.app.Server.CreateInMemoryHandler()
+                    h => h.MessageHandlerFactory = () => this.app!.Server.CreateInMemoryHandler()
                 ));
                 this.knownHost = KnownHttpHost(ScenarioConstants.HubName, typeof(HttpSseClientTransport));
                 this.knownSideHost = KnownHttpHost(ScenarioConstants.SideHubName, typeof(HttpSseClientTransport));
@@ -398,7 +461,13 @@ sealed class ScenarioTransportFixture : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await this.clientServices.DisposeAsync();
-        await this.app.DisposeAsync();
+        if (this.app != null)
+            await this.app.DisposeAsync();
+        if (this.web != null)
+        {
+            await this.web.StopAsync();
+            await this.web.DisposeAsync();
+        }
         foreach (var dir in new[] { this.workDirectory }.Where(Directory.Exists))
             Directory.Delete(dir, true);
     }

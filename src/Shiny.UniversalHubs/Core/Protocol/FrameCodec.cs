@@ -129,7 +129,7 @@ public static class FrameCodec
 
 
     static bool IsPackable(FrameKind kind) => kind
-        is FrameKind.Invoke or FrameKind.StreamInvoke
+        is FrameKind.Invoke or FrameKind.StreamInvoke or FrameKind.TracedInvoke or FrameKind.TracedStreamInvoke
         or FrameKind.Completion or FrameKind.StreamItem or FrameKind.Push
         or FrameKind.ClientCall or FrameKind.ClientCallResult;
 
@@ -198,7 +198,32 @@ public static class FrameCodec
                 throw new HubProtocolException(ex.Message, messageId);
             }
         }
-        return new HubMessage(kind, messageId, name, payload);
+        var trace = ReadOnlyMemory<byte>.Empty;
+        if (kind is FrameKind.TracedInvoke or FrameKind.TracedStreamInvoke)
+        {
+            if (payload.Length < HubDiagnostics.TraceSize)
+                throw new HubProtocolException("Message is shorter than its trace", messageId);
+
+            trace = payload[..HubDiagnostics.TraceSize];
+            payload = payload[HubDiagnostics.TraceSize..];
+            kind = kind == FrameKind.TracedInvoke ? FrameKind.Invoke : FrameKind.StreamInvoke;
+        }
+        return new HubMessage(kind, messageId, name, payload) { Trace = trace };
+    }
+
+
+    /// <summary>
+    /// A call's kind and payload with the caller's trace in front - as they are without one
+    /// </summary>
+    internal static (FrameKind Kind, byte[] Payload) Traced(FrameKind kind, byte[] payload, byte[]? trace)
+    {
+        if (trace == null)
+            return (kind, payload);
+
+        var traced = new byte[HubDiagnostics.TraceSize + payload.Length];
+        trace.AsSpan(0, HubDiagnostics.TraceSize).CopyTo(traced);
+        payload.CopyTo(traced.AsSpan(HubDiagnostics.TraceSize));
+        return (kind == FrameKind.Invoke ? FrameKind.TracedInvoke : FrameKind.TracedStreamInvoke, traced);
     }
 }
 

@@ -779,4 +779,35 @@ public class HubTests : IAsyncLifetime
         await disconnected.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(0, link.Relinks);
     }
+
+
+    [Fact]
+    public async Task OverGattTheHostsSpanCarriesOnTheClientsTrace()
+    {
+        using var app = new System.Diagnostics.ActivitySource("Shiny.UniversalHubs.Tests.Gatt");
+        var spans = new System.Collections.Concurrent.ConcurrentQueue<System.Diagnostics.Activity>();
+        using var listener = new System.Diagnostics.ActivityListener
+        {
+            ShouldListenTo = x => x.Name == HubDiagnostics.Name || x.Name == app.Name,
+            Sample = (ref System.Diagnostics.ActivityCreationOptions<System.Diagnostics.ActivityContext> _) => System.Diagnostics.ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = spans.Enqueue
+        };
+        System.Diagnostics.ActivitySource.AddActivityListener(listener);
+        var hub = await this.Connect();
+
+        System.Diagnostics.ActivityTraceId trace;
+        using (var root = app.StartActivity("tap"))
+        {
+            trace = root!.TraceId;
+            await hub.Echo(new Payload("a", 1));
+            await foreach (var _ in hub.Count(2, CancellationToken.None))
+            {
+            }
+        }
+
+        System.Diagnostics.Activity? Span(string name) => spans.FirstOrDefault(x => x.TraceId == trace && x.DisplayName == name);
+        await WaitFor(() => Span("TestHub/Echo") != null && Span("TestHub/Count") != null);
+        Assert.Equal(Span($"{CharacteristicUuid}/Echo")!.SpanId, Span("TestHub/Echo")!.ParentSpanId);
+        Assert.Equal(Span($"{CharacteristicUuid}/Count")!.SpanId, Span("TestHub/Count")!.ParentSpanId);
+    }
 }

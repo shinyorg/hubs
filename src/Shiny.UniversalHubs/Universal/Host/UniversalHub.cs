@@ -58,6 +58,16 @@ public sealed record HubConnection(string Id, IHubTransport? Transport, HubConne
     internal const string HttpSsePrefix = "sse:";
 
     /// <summary>
+    /// Prefixed to the session id to make the connection id of a WebSocket on ASP.NET Core
+    /// </summary>
+    internal const string AspNetCorePrefix = "aspws:";
+
+    /// <summary>
+    /// Prefixed to the line id to make the connection id of an ASP.NET Core client without a WebSocket
+    /// </summary>
+    internal const string AspNetCoreSsePrefix = "aspsse:";
+
+    /// <summary>
     /// Prefixed to the session id to make a Multipeer connection id
     /// </summary>
     internal const string MultipeerPrefix = "mc:";

@@ -38,6 +38,11 @@ public abstract class HubProxy : IHubConnection, IDisposable
     /// </summary>
     public string HubName { get; }
     internal HubClientServices Services => this.services;
+
+    /// <summary>
+    /// Names the transport a connection is made over, for metrics and traces - the universal client's
+    /// </summary>
+    internal Func<string?>? DescribeTransport { get; set; }
     internal ILogger? Logger => this.logger;
     public HubClientStatus Status { get; private set; } = HubClientStatus.Disconnected;
     public string? HostName => this.connection?.HostName;
@@ -147,6 +152,7 @@ public abstract class HubProxy : IHubConnection, IDisposable
             // outside the try below - a connect refused for being already connected must not tear down the live connection
             this.AssertDisconnected();
             var conn = this.Begin();
+            HubActionMeasure measure = default;
             try
             {
                 conn.Offered = options?.Serializers ?? this.services.Serializers;
@@ -154,6 +160,8 @@ public abstract class HubProxy : IHubConnection, IDisposable
                     conn.UseFormat(conn.Offered[0]);
                 conn.Tokens = options?.Tokens;
                 conn.External = createTransport(new ExternalEvents(this, conn));
+                conn.TransportName = this.DescribeTransport?.Invoke() ?? conn.External.GetType().Name;
+                measure = this.services.Metrics.StartConnect(this.HubName, conn.TransportName);
 
                 if (options?.Pairing != null && !conn.External.CanPair)
                     throw new HubException("This transport can't make a secure link with a paired device");
@@ -161,9 +169,11 @@ public abstract class HubProxy : IHubConnection, IDisposable
                 // the transport says whether it can resume - it knows whether it can reopen its link
                 var ack = await conn.External.Handshake(CreateHandshake(conn.Offered, options, options?.AutomaticReconnect ?? true), cancellationToken).ConfigureAwait(false);
                 this.Accept(conn, ack, options);
+                this.services.Metrics.EndConnect(measure, null);
             }
             catch (Exception ex)
             {
+                this.services.Metrics.EndConnect(measure, ex);
                 // only the connection this call began - it may already be gone (closed or disconnected mid-handshake), and
                 // then its teardown finishes before this call returns, so the client is Disconnected when it throws
                 await this.Teardown(new HubDisconnect(HubDisconnectReason.ConnectionFailed, ex.Message), true, conn).ConfigureAwait(false);
@@ -239,7 +249,7 @@ public abstract class HubProxy : IHubConnection, IDisposable
             throw new HubDisconnectedException("The connection to the host was closed", conn.CloseReason);
         }
         var latency = System.Diagnostics.Stopwatch.GetElapsedTime(started);
-        HubDiagnostics.RoundTripped(latency);
+        this.services.Metrics.RoundTripped(latency);
 
         // none starts once Disconnect() has begun: the answer can come in just as the connection ends. Nothing waits for
         // the app's handler here, so one that waits on whoever calls Disconnect() can't hang the two of them
@@ -352,7 +362,21 @@ public abstract class HubProxy : IHubConnection, IDisposable
         if (!delivery.IsReplaceable || this.Status == HubClientStatus.Connected)
         {
             var conn = this.AssertCallable();
-            conn.External!.Send(method, this.Encode(conn, arguments), delivery);
+            var measure = this.services.Metrics.StartOutgoingCall(this.HubName, method, conn.TransportName, "send");
+            Exception? failure = null;
+            try
+            {
+                conn.External!.Send(method, this.Encode(conn, arguments), delivery);
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+                throw;
+            }
+            finally
+            {
+                this.services.Metrics.EndOutgoingCall(measure, false, failure);
+            }
         }
     }
 
@@ -420,6 +444,9 @@ public abstract class HubProxy : IHubConnection, IDisposable
         LaneTimeout.Start(timeout, this.services.Options.RequestTimeout, writer.Lanes);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, conn.Lifetime.Token, timeout.Token);
         var answered = false;
+        // the current span while the transport sends, so the host's span carries on its trace
+        var measure = this.services.Metrics.StartOutgoingCall(this.HubName, method, conn.TransportName, "invoke");
+        Exception? failure = null;
         try
         {
             // a call with a file that can carry on after a drop carries on with it
@@ -432,12 +459,19 @@ public abstract class HubProxy : IHubConnection, IDisposable
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            throw await this.CallEnded(conn, timeout).ConfigureAwait(false);
+            failure = await this.CallEnded(conn, timeout).ConfigureAwait(false);
+            throw failure;
+        }
+        catch (Exception ex)
+        {
+            failure = ex;
+            throw;
         }
         finally
         {
             if (!answered)
                 writer.StopLanes(new HubException($"{method} did not complete"));
+            this.services.Metrics.EndOutgoingCall(measure, false, failure);
         }
     }
 
@@ -469,6 +503,8 @@ public abstract class HubProxy : IHubConnection, IDisposable
     {
         var arguments = this.Encode(conn, writer);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, conn.Lifetime.Token);
+        var measure = this.services.Metrics.StartOutgoingCall(this.HubName, method, conn.TransportName, "stream");
+        Exception? failure = null;
         try
         {
             await using var e = conn.External!.Stream(method, arguments, cts.Token).GetAsyncEnumerator(cts.Token);
@@ -481,7 +517,13 @@ public abstract class HubProxy : IHubConnection, IDisposable
                 }
                 catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && conn.Lifetime.IsCancellationRequested)
                 {
-                    throw new HubDisconnectedException("The connection to the host was closed", conn.CloseReason);
+                    failure = new HubDisconnectedException("The connection to the host was closed", conn.CloseReason);
+                    throw failure;
+                }
+                catch (Exception ex)
+                {
+                    failure = ex;
+                    throw;
                 }
                 if (next)
                     yield return e.Current;
@@ -489,6 +531,7 @@ public abstract class HubProxy : IHubConnection, IDisposable
         }
         finally
         {
+            this.services.Metrics.EndOutgoingCall(measure, true, failure);
             // over, whoever ended it: what it was reading has no use any more
             writer.StopLanes(new HubException($"{method} has ended"));
         }
@@ -549,7 +592,7 @@ public abstract class HubProxy : IHubConnection, IDisposable
 
     Connection Begin()
     {
-        var conn = new Connection(new HubLanes(false, HubLaneLimits.None, this.logger));
+        var conn = new Connection(new HubLanes(false, HubLaneLimits.None, this.logger, this.services.Metrics));
         lock (this.stateGate)
         {
             this.connection = conn;
@@ -710,7 +753,10 @@ public abstract class HubProxy : IHubConnection, IDisposable
             conn.TornDown.TrySetResult();
         }
         if (wasConnected)
+        {
+            this.services.Metrics.Disconnected(this.HubName, conn.TransportName, disconnect);
             this.Disconnected?.Invoke(this, disconnect);
+        }
     }
 
 
@@ -741,7 +787,10 @@ public abstract class HubProxy : IHubConnection, IDisposable
     sealed class ExternalEvents(HubProxy client, Connection conn) : IHubConnectionTransportEvents
     {
         public void Pushed(string eventName, ReadOnlyMemory<byte> arguments)
-            => conn.Pushes.Writer.TryWrite(new PumpItem(new HubMessage(FrameKind.Push, 0, eventName, arguments), null));
+        {
+            client.services.Metrics.PushReceived(client.HubName, eventName);
+            conn.Pushes.Writer.TryWrite(new PumpItem(new HubMessage(FrameKind.Push, 0, eventName, arguments), null));
+        }
 
         public void HostRenamed(string? hostName)
             => conn.Pushes.Writer.TryWrite(new PumpItem(new HubMessage(FrameKind.HostRenamed, 0, null, ProtocolSerializer.Serialize(new RenameInfo(hostName))), null));
@@ -809,6 +858,7 @@ public abstract class HubProxy : IHubConnection, IDisposable
                 client.SetStatus(HubClientStatus.Reconnecting, drop);
             }
             conn.Lanes.Detach();
+            client.services.Metrics.Reconnect(client.HubName, conn.TransportName, "dropped");
             client.logger?.LogInformation("Link to '{Host}' dropped ({Reason}) - resuming", conn.HostName, drop);
         }
 
@@ -822,6 +872,7 @@ public abstract class HubProxy : IHubConnection, IDisposable
                 conn.AttachLanes();
                 client.SetStatus(HubClientStatus.Connected, null);
             }
+            client.services.Metrics.Reconnect(client.HubName, conn.TransportName, "resumed");
             client.logger?.LogInformation("Resumed on '{Host}'", conn.HostName);
         }
     }
@@ -874,6 +925,11 @@ public abstract class HubProxy : IHubConnection, IDisposable
         public string? ClientName { get; set; }
         public IHubConnectionTransport? External { get; set; }
         public TimeSpan? Latency { get; set; }
+
+        /// <summary>
+        /// The transport's name, for metrics and traces
+        /// </summary>
+        public string TransportName { get; set; } = "Unknown";
 
         public CancellationTokenSource Lifetime { get; } = new();
         public HubDisconnect? CloseReason { get; set; }

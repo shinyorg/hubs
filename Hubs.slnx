@@ -18,6 +18,7 @@
   <Project Path="src/Shiny.UniversalHubs/Shiny.UniversalHubs.csproj" />
   <Project Path="src/Shiny.UniversalHubs.BluetoothLE/Shiny.UniversalHubs.BluetoothLE.csproj" />
   <Project Path="src/Shiny.UniversalHubs.Http/Shiny.UniversalHubs.Http.csproj" />
+  <Project Path="src/Shiny.UniversalHubs.AspNetCore/Shiny.UniversalHubs.AspNetCore.csproj" />
   <Project Path="src/Shiny.UniversalHubs.Multipeer/Shiny.UniversalHubs.Multipeer.csproj" />
   <Project Path="src/Shiny.UniversalHubs.Nearby/Shiny.UniversalHubs.Nearby.csproj" />
   <Project Path="src/Shiny.UniversalHubs.Mesh/Shiny.UniversalHubs.Mesh.csproj" />

@@ -124,14 +124,19 @@ public class HostileInputTests : IAsyncLifetime
     readonly FakeHostingManager bluetooth = new();
     readonly FakeNearbyRadio hostRadio;
     readonly List<ServiceProvider> containers = new();
-    ServiceProvider host = null!;
+    IServiceProvider host = null!;
+    Microsoft.AspNetCore.Builder.WebApplication web = null!;
 
     public HostileInputTests() => this.hostRadio = this.nearby.CreateDevice();
 
 
     public async ValueTask InitializeAsync()
     {
-        this.host = new ServiceCollection()
+        // also on ASP.NET Core: Kestrel on a loopback port, beside the HttpServer
+        var builder = Microsoft.AspNetCore.Builder.WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        Microsoft.AspNetCore.Hosting.WebHostBuilderKestrelExtensions.UseKestrel(builder.WebHost, k => k.Listen(IPAddress.Loopback, 0));
+        builder.Services
             .AddLogging()
             .AddSingleton<IMultipeerLink>(this.multipeer)
             .AddSingleton<INearbyRadio>(this.hostRadio)
@@ -151,8 +156,13 @@ public class HostileInputTests : IAsyncLifetime
                 .Http(o => o.Advertise = false)
                 .Multipeer("target")
                 .Nearby("target")
-                .AddHub<TargetHub>("target", h => h.AllowAnyone().UseHttp().UseMultipeer().UseNearby().UseBluetoothLE(Service, Characteristic)))
-            .BuildServiceProvider();
+                .AspNetCore(o => o.StartWithApp = false)
+                .AddHub<TargetHub>("target", h => h.AllowAnyone().UseHttp().UseMultipeer().UseNearby().UseBluetoothLE(Service, Characteristic).UseAspNetCore()));
+        this.web = builder.Build();
+        Microsoft.AspNetCore.Builder.WebSocketMiddlewareExtensions.UseWebSockets(this.web);
+        this.web.MapUniversalHubs();
+        await this.web.StartAsync();
+        this.host = this.web.Services;
         await this.host.GetRequiredService<IUniversalHubHost>().Start();
     }
 
@@ -161,7 +171,9 @@ public class HostileInputTests : IAsyncLifetime
     {
         foreach (var container in Enumerable.Reverse(this.containers))
             await container.DisposeAsync();
-        await this.host.DisposeAsync();
+        await this.host.GetRequiredService<IUniversalHubHost>().Stop();
+        await this.web.StopAsync();
+        await this.web.DisposeAsync();
     }
 
 
@@ -173,16 +185,22 @@ public class HostileInputTests : IAsyncLifetime
         var pushes = new[] { "Echo", "Said" };
         var peer = PeerProtocol.Encode(new PeerSend(PeerMessageKind.Invoke, 300, "Echo", Encoding.UTF8.GetBytes("""[{"text":"a"}]""")));
         var frame = FrameCodec.Encode(FrameKind.Invoke, 7, "Echo", new byte[90], 60);
+        var trace = new byte[HubDiagnostics.TraceSize];
+        Random.Shared.NextBytes(trace);
+        var tracedPeer = PeerProtocol.Encode(new PeerSend(PeerMessageKind.Stream, 9, "Echo", new byte[] { 1, 2, 3 }) { Number = 1, Trace = trace });
+        var traced = FrameCodec.Traced(FrameKind.Invoke, [1, 2, 3], trace);
+        var tracedFrame = FrameCodec.Encode(traced.Kind, 8, "Echo", traced.Payload, 500);
         using var author = MeshIdentity.Create();
         var decoders = new (string Name, Action<byte[]> Decode, byte[][] Samples)[]
         {
-            ("peer message", x => PeerProtocol.Decode(x, pushes, 4096), [peer]),
+            ("peer message", x => PeerProtocol.Decode(x, pushes, 4096), [peer, tracedPeer]),
+            ("trace", x => HubDiagnostics.ReadTrace(x), [trace]),
             ("GATT frames", x =>
             {
                 var frames = new MessageReassembler(4096, TimeSpan.FromSeconds(5)) { TakesCompressed = true };
                 frames.Add(x);
                 frames.Add(x);
-            }, [frame[0], frame[^1]]),
+            }, [frame[0], frame[^1], tracedFrame[0]]),
             ("lane frame", x => LaneFrame.TryDecode(x, out _), [LaneFrame.Encode(new HubLaneMessage(HubLaneMessageKind.Data, 300, new byte[20]))]),
             ("lane handle", x => HubLaneHandle.Read(x), [new HubLaneHandle(4, "a.jpg", 100).ToBytes()]),
             ("handshake", x => ProtocolSerializer.ReadHandshake(x), [ProtocolSerializer.Serialize(new HandshakeInfo(FrameCodec.ProtocolVersion, "a", "1", new()))]),
@@ -192,7 +210,7 @@ public class HostileInputTests : IAsyncLifetime
             ("Nearby endpoint", x => NearbyProtocol.DecodeEndpointInfo(x), [this.hostRadio.AdvertisedInfo!]),
             ("Nearby request", x => NearbyProtocol.DecodeRequestInfo(x), [NearbyProtocol.EncodeRequestInfo("Phone")]),
             ("Nearby frame", x => NearbyProtocol.ReadFrame(x), [NearbyProtocol.Frame(NearbyFrameKind.Message, true, 3, [1, 2])]),
-            ("POST body", x => HttpSseHostTransport.ReadFrames(x), [[0, 0, 0, 2, 1, 2, 0, 0, 0, 1, 3]]),
+            ("POST body", x => HubWebOrigins.ReadFrames(x), [[0, 0, 0, 2, 1, 2, 0, 0, 0, 1, 3]]),
             ("host clock", x => DeviceClock.Read(x), [new byte[8]]),
             ("mesh request", x => MeshRequest.Read(x), [new MeshRequest(TimeSpan.FromHours(1), new byte[65], new byte[32], "Echo", [1]).ToBytes()]),
             ("mesh key", x => MeshIdentity.NodeIdFor(x), [author.PublicKey])
@@ -452,12 +470,13 @@ public class HostileInputTests : IAsyncLifetime
             }
 
             case "WebSocket":
+            case "ASP.NET Core WebSocket":
             {
                 // the same connection code as the Bluetooth link's, whose recording has the frames: this is about the upgrade and the socket
                 var frames = await this.Open("Bluetooth link");
                 await this.UseEverything(frames);
                 await frames.Client.Disconnect();
-                var url = new Uri(this.host.GetRequiredService<HttpHostTransport>().ListenUrls[0]);
+                var url = new Uri(transport == "WebSocket" ? this.host.GetRequiredService<HttpHostTransport>().ListenUrls[0] : this.web.Urls.First());
                 var wire = new Wire
                 {
                     Client = this.Client(_ => { }, o => o.UseHttp()),
@@ -642,6 +661,7 @@ public class HostileInputTests : IAsyncLifetime
     [InlineData("Bluetooth link")]
     [InlineData("Bluetooth GATT")]
     [InlineData("WebSocket")]
+    [InlineData("ASP.NET Core WebSocket")]
     public async Task AHostSurvivesAnythingAClientSends(string transport)
     {
         var wire = await this.Open(transport);

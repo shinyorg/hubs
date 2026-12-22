@@ -110,28 +110,36 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase, IHoldsSends
 
     /// <param name="maxMessageSize">The largest message taken in, once its parts are put together</param>
     /// <param name="maxQueuedBytes">How much may wait to be sent before <see cref="Send(byte[])"/> refuses more</param>
+    /// <param name="metrics">Where its queue is measured - the shared instruments when null</param>
     public WebSocketPeerConnection(
         string remoteName,
         IWebSocketFrames socket,
         ILogger? logger,
         int maxMessageSize = DefaultMaxMessageSize,
         long maxQueuedBytes = PeerSendQueue.DefaultMaxQueuedBytes,
-        bool isEncrypted = false
+        bool isEncrypted = false,
+        HubMetrics? metrics = null
     )
     {
+        this.Metrics = metrics ??= HubMetrics.Shared;
         this.IsEncrypted = isEncrypted;
         this.maxMessageSize = maxMessageSize;
-        this.outgoing = new PeerSendQueue(maxQueuedBytes);
+        this.outgoing = new PeerSendQueue(maxQueuedBytes) { Metrics = metrics };
         this.isPartway = lane => this.parts[(int)lane] != null;
         this.RemoteName = remoteName;
         this.socket = socket;
         this.logger = logger;
-        HubDiagnostics.Track(this);
+        metrics.Track(this);
         this.Completion = Task.WhenAll(Task.Run(this.SendLoop), Task.Run(this.ReceiveLoop), this.shutDown.Task);
     }
 
 
     public override string RemoteName { get; }
+
+    /// <summary>
+    /// Where this link is measured - a link inside it (pairing) is measured there too
+    /// </summary>
+    internal HubMetrics Metrics { get; }
     public override bool IsEncrypted { get; }
     public override PairedDevice? Device => this.device;
     PairedDevice? device;

@@ -193,7 +193,7 @@ internal sealed class Match : HubScope
         }
 
         var took = DeviceClock.Elapsed - now;
-        HubDiagnostics.Ticked(this.Runtime.Name, took);
+        this.Runtime.Metrics.Ticked(this.Runtime.Name, took);
         if (took > this.interval)
             this.Complain(now, null, $"A tick took {took.TotalMilliseconds:0.0} ms, and there are only {this.interval.TotalMilliseconds:0.0} between them");
         this.Schedule();

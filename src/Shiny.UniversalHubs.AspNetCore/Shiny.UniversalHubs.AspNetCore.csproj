@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <TargetFramework>net11.0</TargetFramework>
+        <IsAotCompatible>true</IsAotCompatible>
+        <RootNamespace>Shiny.UniversalHubs</RootNamespace>
+        <Description>Shiny.UniversalHubs on ASP.NET Core - hubs routed as endpoints (WebSockets, and Server-Sent Events with POSTs), behind ASP.NET Core's authentication, authorization and middleware</Description>
+        <PackageTags>$(PackageTags) aspnetcore websocket sse endpoints</PackageTags>
+    </PropertyGroup>
+    <ItemGroup>
+        <FrameworkReference Include="Microsoft.AspNetCore.App" />
+        <ProjectReference Include="..\Shiny.UniversalHubs\Shiny.UniversalHubs.csproj" />
+        <InternalsVisibleTo Include="Shiny.UniversalHubs.Tests" />
+        <InternalsVisibleTo Include="Shiny.UniversalHubs.AotTests" />
+    </ItemGroup>
+</Project>

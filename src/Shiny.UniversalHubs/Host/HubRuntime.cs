@@ -57,8 +57,20 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
         this.serializers = serializers ?? new HubSerializers([serializer]);
         this.logger = logger;
         this.Numbers = dispatcher.Names.Select((x, i) => (Name: x, Number: i + 1)).ToFrozenDictionary(x => x.Name, x => x.Number, StringComparer.Ordinal);
-        HubDiagnostics.Track(this);
+        this.Metrics = HubMetrics.From(services);
+        this.Metrics.Track(this);
     }
+
+
+    /// <summary>
+    /// Where this hub is measured - the container's instruments
+    /// </summary>
+    internal HubMetrics Metrics { get; }
+
+    /// <summary>
+    /// From how long a call is logged as slow - null for never (<see cref="UniversalServerOptions.SlowCallThreshold"/>)
+    /// </summary>
+    public TimeSpan? SlowCalls { get; set; }
 
 
     public HubDefinition Registration => this.registration;
@@ -202,6 +214,7 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
         peer.Lanes?.Detach();
         this.Instances?.Dropped(peer);
         this.logger?.LogInformation("Holding {Client} on {Hub} for {Window} to resume: {Reason}", peer.Client, this.Name, this.ResumeWindow, disconnect);
+        this.Metrics.Resume(this.Name, peer.Channel, "held");
         this.ExpireLater(peer, generation);
     }
 
@@ -218,6 +231,7 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
             if (peer.TryExpireHold(generation) is { } reason)
             {
                 this.logger?.LogInformation("{Client} did not resume on {Hub} in time", peer.Client, this.Name);
+                this.Metrics.Resume(this.Name, peer.Channel, "expired");
                 this.End(peer, reason);
             }
         });
@@ -238,6 +252,7 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
 
         var client = peer.Client;
         this.logger?.LogInformation("Client {Client} left {Hub}: {Reason}", client, this.Name, disconnect);
+        this.Metrics.ConnectionEnded(this.Name, peer.Channel, client.ConnectedAt, disconnect);
         this.Forget(peer, client, disconnect, announced);
     }
 
@@ -316,7 +331,7 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
     {
         if (peer.ReplaceWaiting(item))
         {
-            HubDiagnostics.Replaced();
+            this.Metrics.Replaced();
             return Task.CompletedTask;
         }
 
@@ -426,6 +441,8 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
 
         Task<ReadOnlyMemory<byte>> answer;
         var answered = false;
+        var measure = this.Metrics.StartClientCall(this.Name, name, peer.Channel);
+        Exception? failure = null;
         try
         {
             await peer.SendLock.WaitAsync(cts.Token).ConfigureAwait(false);
@@ -448,15 +465,21 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && cts.IsCancellationRequested)
         {
-            if (peer.Aborted.IsCancellationRequested || this.lifetime.IsCancellationRequested)
-                throw new HubDisconnectedException($"{client} disconnected before it answered {name}");
-
-            throw new TimeoutException($"{client} did not answer {name} within {this.ClientCallTimeout}");
+            failure = peer.Aborted.IsCancellationRequested || this.lifetime.IsCancellationRequested
+                ? new HubDisconnectedException($"{client} disconnected before it answered {name}")
+                : new TimeoutException($"{client} did not answer {name} within {this.ClientCallTimeout}");
+            throw failure;
+        }
+        catch (Exception ex)
+        {
+            failure = ex;
+            throw;
         }
         finally
         {
             if (!answered)
                 arguments.StopLanes(new HubException($"{name} was not answered"));
+            this.Metrics.EndClientCall(measure, failure);
         }
     }
 
@@ -523,7 +546,7 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
             throw new HubException("The client has no link");
 
         if (item.Kind == FrameKind.Push)
-            HubDiagnostics.Pushed(this.Name, item.Name, peer.Channel);
+            this.Metrics.Pushed(this.Name, item.Name, peer.Channel);
 
         return item.Kind == FrameKind.HostRenamed
             ? peer.Channel.HostRenamed(ProtocolSerializer.ReadRename(item.Payload).Name, cancellationToken)
@@ -699,12 +722,14 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
             peer.FinishResume();
             this.Instances?.Returned(peer);
             this.logger?.LogInformation("{Client} resumed on {Hub} ({Count} missed pushes replayed)", peer.Client, this.Name, replay.Count);
+            this.Metrics.Resume(this.Name, peer.Channel, "resumed");
             return true;
         }
         catch (Exception ex)
         {
             // the new link failed already - hold again so it can try once more
             this.logger?.LogInformation(ex, "Resume of {Client} on {Hub} failed", peer.Client, this.Name);
+            this.Metrics.Resume(this.Name, peer.Channel, "failed");
 
             // off the link that just failed, with what it didn't get kept for the next try
             this.peers.TryRemove(new KeyValuePair<string, HostPeer>(peer.Id, peer));
@@ -790,7 +815,7 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
             peer.DeviceId = DeviceOf(peer.Channel)?.Id;
             peer.Compresses = info.Compression == HubCompression.Deflate;
             peer.AwaitsFormat = offered.Count > 1;
-            peer.Lanes = new HubLanes(true, new HubLaneLimits(hubOptions.MaxFileSize, hubOptions.MaxMediaPacketSize, hubOptions.MaxOpenMedia), this.logger)
+            peer.Lanes = new HubLanes(true, new HubLaneLimits(hubOptions.MaxFileSize, hubOptions.MaxMediaPacketSize, hubOptions.MaxOpenMedia), this.logger, this.Metrics)
             {
                 CallReceived = call => this.RunLaneCall(peer, call)
             };
@@ -1022,7 +1047,18 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
 
         peer.Channel = channel;
 
-        var rejection = await this.Admit(peer, info, configure).ConfigureAwait(false);
+        var measure = this.Metrics.StartHandshake(this.Name, channel);
+        string? rejection;
+        try
+        {
+            rejection = await this.Admit(peer, info, configure).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            this.Metrics.EndHandshake(measure, ex.GetType().Name);
+            throw;
+        }
+        this.Metrics.EndHandshake(measure, rejection);
         if (rejection != null)
         {
             this.logger?.LogInformation("Rejected client {Peer}: {Reason}", peer.Id, rejection);
@@ -1077,13 +1113,26 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
     }
 
 
+    /// <summary>
+    /// A call that ran longer than <see cref="SlowCalls"/> - logged, and counted
+    /// </summary>
+    void CheckSlow(in HubCallMeasure measure, TimeSpan? took)
+    {
+        if (this.SlowCalls is not { } threshold || took is not { } elapsed || elapsed <= threshold)
+            return;
+
+        this.logger?.LogWarning("{Hub}.{Method} took {Elapsed} ms over {Transport} - slower than {Threshold} ms", this.Name, measure.Method, (long)elapsed.TotalMilliseconds, measure.Transport, (long)threshold.TotalMilliseconds);
+        this.Metrics.Slow(this.Name, measure.Method, measure.Transport);
+    }
+
+
     async Task<HubInvocationResult> Run(HostPeer peer, HubConnectedClient client, string method, ReadOnlyMemory<byte> arguments, CallSlot? slot, CancellationToken cancellationToken)
     {
         await this.WaitForTurn(slot, peer, method, cancellationToken).ConfigureAwait(false);
 
         string? abortReason = null;
         var abortRequested = false;
-        var measure = HubDiagnostics.StartCall(this.Name, method, peer.Channel, false);
+        var measure = this.Metrics.StartCall(this.Name, method, peer.Channel, false, this.SlowCalls != null);
         Exception? error = null;
         var serializer = peer.Serializer ?? this.Serializer;
         var reader = new HubArgumentReader(serializer, arguments, peer.Lanes);
@@ -1136,7 +1185,7 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
         {
             instanceContext?.Answering?.Answered();
             reader.Release(error);
-            measure.End(error);
+            this.CheckSlow(measure, measure.End(error));
         }
     }
 
@@ -1201,7 +1250,7 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
         }
         catch (HubRemoteException)
         {
-            HubDiagnostics.Refused(this.Name, method, peer.Channel);
+            this.Metrics.Refused(this.Name, method, peer.Channel);
             throw;
         }
     }
@@ -1242,7 +1291,7 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(this.lifetime.Token, peer.Aborted, cancellationToken);
         await this.WaitForTurn(slot, peer, method, cts.Token).ConfigureAwait(false);
 
-        var measure = HubDiagnostics.StartCall(this.Name, method, peer.Channel, true);
+        var measure = this.Metrics.StartCall(this.Name, method, peer.Channel, true);
         Exception? error = null;
         var serializer = peer.Serializer ?? this.Serializer;
         var reader = new HubArgumentReader(serializer, arguments, peer.Lanes);
@@ -1370,6 +1419,7 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
         if (peer.ResumeKey is { } key && request.Proof?.IsBy(key, request.Token) != true)
         {
             this.logger?.LogWarning("Refused to resume {Connection}: the client has its token but not its key", peer.Id);
+            this.Metrics.Resume(this.Name, peer.Channel, "refused");
             return NotResumable;
         }
 
@@ -1377,6 +1427,7 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
         if (peer.DeviceId != DeviceOf(channel)?.Id)
         {
             this.logger?.LogWarning("Refused to resume {Connection}: not from the device it belongs to", peer.Id);
+            this.Metrics.Resume(this.Name, peer.Channel, "refused");
             return NotResumable;
         }
 

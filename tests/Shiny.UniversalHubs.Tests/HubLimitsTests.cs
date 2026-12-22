@@ -375,7 +375,11 @@ public class HubLimitsTests : IAsyncLifetime
         await WaitFor(() => Call("Hold", null) && Call("Throw", nameof(IOException)));
         Assert.Contains(seen, x => x.Name == "shiny.hubs.connections" && x.Tags["hub"] as string == nameof(LimitedHub));
         Assert.Contains(seen, x => x.Name == "shiny.hubs.io");
-        Assert.All(seen, x => Assert.Subset(new HashSet<string> { "hub", "method", "transport", "stream", "direction", "error.type" }, x.Tags.Keys.ToHashSet()));
+        Assert.Contains(seen, x => x.Name == "shiny.hubs.handshake.duration" && x.Tags["hub"] as string == nameof(LimitedHub) && x.Tags["outcome"] as string == "accepted");
+        Assert.Contains(seen, x => x.Name == "shiny.hubs.client.connect.duration" && x.Tags["hub"] as string == "limited" && x.Tags["transport"] as string == "HTTP");
+        await WaitFor(() => seen.Any(x => x.Name == "shiny.hubs.client.call.duration" && x.Tags["method"] as string == "Throw" && x.Tags.ContainsKey("error.type")));
+        // why a connection ended or how an action went - never who
+        Assert.All(seen, x => Assert.Subset(new HashSet<string> { "hub", "method", "transport", "stream", "direction", "error.type", "outcome", "reason" }, x.Tags.Keys.ToHashSet()));
     }
 
 

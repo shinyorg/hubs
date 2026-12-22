@@ -324,7 +324,8 @@ public sealed class HttpHostTransport : IHubTransport, IDynamicHubTransport, IHt
             new ServerFrames(socket),
             this.logger,
             HttpHubServer.MaxMessageLength(this.serverOptions, this.protocolOptions),
-            this.serverOptions.MaxQueuedBytes
+            this.serverOptions.MaxQueuedBytes,
+            metrics: this.Host.Metrics
         );
         // the acceptor's, then the app's own (AcceptAsync) over them - copied, so the app changing its dictionary later
         // changes nothing here

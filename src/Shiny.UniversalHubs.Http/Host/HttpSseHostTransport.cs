@@ -216,7 +216,8 @@ public sealed class HttpSseHostTransport : IHubTransport, IDynamicHubTransport, 
                 line,
                 this.logger,
                 this.MaxMessageLength,
-                this.serverOptions.MaxQueuedBytes
+                this.serverOptions.MaxQueuedBytes,
+                metrics: this.Host.Metrics
             );
             // the acceptor's, then the app's own (OpenAsync) over them - copied, as AcceptAsync does
             var hostProperties = HubAcceptResult.Merge(accepted.HostProperties, properties is { Count: > 0 } ? new Dictionary<string, string>(properties) : null);
@@ -365,23 +366,7 @@ public sealed class HttpSseHostTransport : IHubTransport, IDynamicHubTransport, 
     /// <summary>
     /// The frames in a POST body - null when it isn't a whole number of length-prefixed, non-empty frames
     /// </summary>
-    internal static List<byte[]>? ReadFrames(ReadOnlySpan<byte> body)
-    {
-        var frames = new List<byte[]>();
-        while (body.Length > 0)
-        {
-            if (body.Length < sizeof(uint))
-                return null;
-
-            var length = BinaryPrimitives.ReadUInt32BigEndian(body);
-            if (length == 0 || length > body.Length - sizeof(uint))
-                return null;
-
-            frames.Add(body.Slice(sizeof(uint), (int)length).ToArray());
-            body = body[(sizeof(uint) + (int)length)..];
-        }
-        return frames;
-    }
+    internal static List<byte[]>? ReadFrames(ReadOnlySpan<byte> body) => HubWebOrigins.ReadFrames(body);
 
 
     public async Task Start(IReadOnlyList<IHubBinding> hubs, CancellationToken cancellationToken)

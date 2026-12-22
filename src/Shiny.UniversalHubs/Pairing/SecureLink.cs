@@ -103,7 +103,8 @@ internal sealed class SecureLink(IPeerConnection connection, HubPairingSide side
                 this,
                 logger,
                 connection.MaxMessageSize,
-                isEncrypted: true
+                isEncrypted: true,
+                metrics: (connection as WebSocketPeerConnection)?.Metrics
             );
             secured.SetDevice(this.Device);
             if (!side.Pairings.Track(this, this.Device.Id, this.Forgotten ?? secured.Dispose))

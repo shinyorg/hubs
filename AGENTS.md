@@ -35,7 +35,10 @@ exists on its own: its hubs, generator, files and media are the core here, and B
     The API before it (`EnableFileTransfers`, `UploadFile`, `EnableMediaChannels`, `OpenMediaChannel`) is gone in v4; its
     wire values stay reserved: `PeerMessageKind` 0x50-0x52 and 0x60-0x63, `WebSocketPeerConnection` kinds 2-5,
     `NearbyFrameKind` 0x20, the Nearby bridge's event 8.
-  - `HubDiagnostics.cs`: the Meter and ActivitySource (tags: hub, method, transport - never a connection or user).
+  - `HubDiagnostics.cs`: the ActivitySource, the trace a call carries (`Outgoing` / `Incoming` / `ReadTrace`), and
+    `HubMetrics`, every instrument on one Meter - the container's `IMeterFactory`'s (registered in `AddHubCore`), or
+    `HubMetrics.Shared`. Hosts, clients, links and lanes take theirs from their services; a new instrument goes there, and
+    never on two Meters (tags: hub, method, transport, outcome, reason - never a connection or user).
     `Host/CallGate.cs`: each client's place in line for calls and streams; a transport that runs calls in the background
     takes the slot in arrival order first (`HubRuntime.QueueCall`).
   - `PeerSendQueue.cs`: what a link sends next (lanes for control, state, reliable messages and files) and `FlightWindow`,
@@ -56,7 +59,19 @@ exists on its own: its hubs, generator, files and media are the core here, and B
   the app hands requests to the public `HttpHostTransport.AcceptAsync` (its properties become `HostProperties`), and,
   for hubs served without WebSockets too, to `HttpSseHostTransport.OpenAsync` / `PostAsync` / `HangUpAsync`. The
   client must stay browser-safe (Blazor WebAssembly): no mDNS, keep-alive setting or custom invoker in a browser.
-  The WebSocket client falls back to SSE with `FallbackToServerSentEvents`. This replaces the HttpServer Switchboard.
+  The WebSocket client falls back to SSE with `FallbackToServerSentEvents`. With `Http2` it asks for WebSockets over
+  HTTP/2 (RFC 8441) through one `SocketsHttpHandler` every hub client shares (`HttpHubSockets`), so a host's connections
+  are streams on one TCP connection; a host that refuses (Shiny.Net.HttpServer only upgrades HTTP/1.1) is remembered and
+  reached over HTTP/1.1. ASP.NET Core's route answers `CONNECT` for it. This replaces the HttpServer Switchboard.
+- `src/Shiny.UniversalHubs.AspNetCore` (net11.0, `Microsoft.AspNetCore.App`): hubs as ASP.NET Core endpoints.
+  `AspNetCoreHostTransport` (WebSockets) and `AspNetCoreSseHostTransport` (SSE + POSTs) speak the HTTP transports' wire, so
+  `HttpClientTransport` / `HttpSseClientTransport` connect unchanged; their `DisplayName`s are the wire's (`HTTP`,
+  `HTTP (SSE)`), their types their own. `app.MapUniversalHubs()` routes them with RequestDelegates (no binding by
+  reflection) and returns the group for `.RequireAuthorization()`. `AspNetCoreHubServer` is what both share (origins, the
+  acceptor with ASP.NET Core's `HttpContext` as evidence, the size limit); the request's `User` is the session's
+  ClaimsPrincipal. `AspNetCoreHubLifetime` starts the hubs with the app and stops them in `StoppingAsync`, before Kestrel
+  waits on open requests. No mDNS, no tunnels. The origin rule and the SSE POST body reader are the core's
+  (`Universal/Host/HubWebOrigins.cs`), shared with `.Http`.
 - `src/Shiny.UniversalHubs.Multipeer`: Multipeer, host and client. Everything but `Platforms/Apple/AppleMultipeerLink.cs`
   is plain .NET behind `IMultipeerLink`.
 - `src/Shiny.UniversalHubs.Nearby`: Nearby. `NearbyLink` (channels, framing) is plain .NET behind `INearbyRadio`;
@@ -86,7 +101,7 @@ exists on its own: its hubs, generator, files and media are the core here, and B
 - `tests/Shiny.UniversalHubs.Tests`: the real host and client over `Shiny.Net.HttpServer.Testing`'s in-memory transport
   (HTTP / WebSocket), over `FakeMultipeerNetwork` and `FakeNearbyNetwork`, custom transports, priority, serializers,
   dynamic hubs, the client factory, the mesh (`MeshTests` over `FakeMeshAir`: many Multipeer devices in one process,
-  with the test deciding who is in range of whom), and `ScenarioTests` (every shared scenario against each transport's fake - Bluetooth too, through the
+  with the test deciding who is in range of whom), and `ScenarioTests` (every shared scenario against each transport's fake, and ASP.NET Core on Kestrel over loopback - Bluetooth too, through the
   BLE tests' `FakeHostingManager` and `FakeBlePeripheral`, linked in).
   `HostileInputTests` and `HostileMeshTests` are the attacks: every decoder against damaged input, and recorded conversations
   replayed corrupted against a live host and a live client. `HOSTILE_ROUNDS=800 HOSTILE_SEED=5` on the test exe runs more; do
@@ -97,7 +112,7 @@ exists on its own: its hubs, generator, files and media are the core here, and B
   (`HttpTransportOptions.ExternalServer`), then runs the page in a headless Chromium browser. `tests/browser-test.sh`
   runs it all. Not in `Build.slnf` (it needs a browser); run it after changing the HTTP client or the core client.
 - `tests/Shiny.UniversalHubs.AotTests`: a plain exe published with Native AOT and run by `tests/aot-test.sh` - every
-  scenario over every transport (HTTP and SSE on a real loopback socket, the rest on the fakes), a mesh and a game. Not in
+  scenario over every transport (HTTP, SSE and ASP.NET Core on a real loopback socket, the rest on the fakes), a mesh and a game. Not in
   `Build.slnf`; CI and releases run the script.
 - `tests/Shiny.UniversalHubs.Benchmarks`: the game benchmark (`tests/benchmark.sh`, about 45 seconds): 8 players over
   loopback WebSockets through `NetworkLink`, a TCP relay that counts bytes and can delay, narrow or stall. `classic` runs the
@@ -167,7 +182,10 @@ exists on its own: its hubs, generator, files and media are the core here, and B
     own framing (`BleLinkFrameKind`, never renumber) and its GATT record (`BleLinkProtocol.CharacteristicUuid`) carry
     `BleLinkProtocol.Version`: a client only uses a link record of its version, and the host refuses an `Open` of
     another with `Close`.
-  - Additive handshake flags (`HandshakeAck.Ping`, `HandshakeAck.Lanes`, `PeerHandshakeReply.Ping`) say what an older host can't do; a client
+  - Traces: `PeerMessageKind.Traced` (0x1A: the call's own kind and 25 bytes of trace after the name) and
+    `FrameKind.TracedInvoke` / `TracedStreamInvoke` (0x1A / 0x1B: the trace first in the payload), announced by
+    `PeerHandshakeReply.Traces` / `HandshakeAck.Traces`.
+  - Additive handshake flags (`HandshakeAck.Ping`, `HandshakeAck.Lanes`, `HandshakeAck.Traces`, `PeerHandshakeReply.Ping`, `PeerHandshakeReply.Traces`) say what an older host can't do; a client
     never sends what the host didn't announce. The other way round, `HandshakeInfo.ClientCalls` / `HubHandshake.ClientCalls`
     say the client answers client calls; the host never calls a client that didn't.
   - HTTP: `UniversalHubProtocol.Version` - the WebSocket and SSE routes and the mDNS TXT keys (`sse` lists the SSE hubs).
@@ -188,7 +206,7 @@ exists on its own: its hubs, generator, files and media are the core here, and B
   about any transport. Keep logic in the cores, testable without hardware.
 - **Who gets in is decided before a session exists, by one acceptor** (`server.Accept(...)` / `IHubAcceptor`). Every
   transport asks it (through `UniversalHubHost.Acceptance`) at the earliest point it can still say no, with what it can
-  vouch for as typed evidence (`HttpContext`, `MultipeerAcceptEvidence`, `NearbyAcceptEvidence`, `BleAcceptEvidence`,
+  vouch for as typed evidence (`HttpContext` - Shiny.Net.HttpServer's, or ASP.NET Core's on `.AspNetCore` -, `MultipeerAcceptEvidence`, `NearbyAcceptEvidence`, `BleAcceptEvidence`,
   read with `context.HttpContext()` / `.Multipeer()` / `.Nearby()` / `.BluetoothLE()`): HTTP and SSE on the request
   before the upgrade (also for `AcceptAsync`, whose own properties win on a clash), Multipeer before answering the
   invitation (or in MCSession's certificate check with `VerifyCertificates`), Nearby per device before accepting its

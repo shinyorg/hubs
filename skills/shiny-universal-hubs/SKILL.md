@@ -8,6 +8,17 @@ triggers:
   - Shiny.UniversalHubs
   - Shiny.UniversalHubs.BluetoothLE
   - Shiny.UniversalHubs.Http
+  - Shiny.UniversalHubs.AspNetCore
+  - ASP.NET Core hubs
+  - MapUniversalHubs
+  - UseAspNetCore
+  - UseAspNetCoreSse
+  - AspNetCoreHostTransport
+  - AspNetCoreSseHostTransport
+  - AspNetCoreHubOptions
+  - AspNetCoreContext
+  - WebSockets over HTTP/2
+  - RFC 8441
   - Shiny.UniversalHubs.Multipeer
   - Shiny.UniversalHubs.Nearby
   - hubs over transports
@@ -266,6 +277,10 @@ triggers:
   - MeshAll
   - ITwoWayTransportBuilder
   - HubDiagnostics
+  - SlowCalls
+  - SlowCallThreshold
+  - OpenTelemetry
+  - IMeterFactory
   - MaxConcurrentCalls
   - CallsInOrder
   - AllowedOrigins
@@ -315,6 +330,7 @@ full API.
 | `Shiny.UniversalHubs` | hubs, host, client, transport seams, protocols, source generator (net11.0) |
 | `Shiny.UniversalHubs.BluetoothLE` | `UseBluetoothLE` - GATT characteristics and the L2CAP link; registers platform BLE stacks |
 | `Shiny.UniversalHubs.Http` | `UseHttp` - a WebSocket per hub connection on Shiny.Net.HttpServer, mDNS, tunnels; `UseHttpSse` - the same over Server-Sent Events + POSTs (no WebSockets). Replaces the HttpServer Switchboard |
+| `Shiny.UniversalHubs.AspNetCore` | `UseAspNetCore` / `UseAspNetCoreSse` + `app.MapUniversalHubs()` - hubs as ASP.NET Core endpoints on Kestrel, behind its auth; the HTTP wire, so `UseHttp` / `UseHttpSse` clients connect unchanged |
 | `Shiny.UniversalHubs.Multipeer` | `UseMultipeer` - Apple only (iOS, Mac Catalyst, macOS) |
 | `Shiny.UniversalHubs.Nearby` | `UseNearby` - Android, iOS, macOS |
 | `Shiny.UniversalHubs.Mesh` | `server.Mesh<IChat, ChatNode>(...)` / `IMesh` - a multi-hop mesh over the transports above (net11.0) |
@@ -538,7 +554,18 @@ Rules:
   `null` included, so check them as in a web API.
 - Web pages from another origin get 403: `server.Http(o => o.AllowedOrigins("https://app.example.com"))` (a Blazor dev server
   needs it), `AllowAnyOrigin()`. Native apps aren't affected. Applies to `AcceptAsync` / `OpenAsync` too.
-- OpenTelemetry: `AddMeter(HubDiagnostics.Name)`, `AddSource(HubDiagnostics.Name)`.
+- OpenTelemetry: `AddMeter(HubDiagnostics.Name)`, `AddSource(HubDiagnostics.Name)`. The Meter comes from the app's
+  `IMeterFactory` when the container has one (a .NET host does); otherwise one shared Meter. Same name either way.
+- Traces: a call is a Client span on the app (`{registered name}/{Method}`) and a Server span on the host
+  (`{HubClass}/{Method}`) that hangs under it - the client sends its span with the call, on every first-party transport,
+  only to a host that announced it reads one. Connect, acceptor and client calls are spans too. Errors by type only.
+- Slow calls: `server.Configure(o => o.SlowCallThreshold = TimeSpan.FromSeconds(1))` or `hub.SlowCalls(TimeSpan)`
+  (`TimeSpan.Zero` = off for that hub) logs a warning per slow call and counts `shiny.hubs.call.slow`. Not streams.
+- Host metrics: `call.duration`, `call.slow`, `call.refused`, `handshake.duration`, `accept.duration`,
+  `connection.duration` (by `reason`), `connection.resume` (by `outcome`), `client_call.duration`, `push.sent`, `io`,
+  `queued`, `lanes`, `connections`. Client: `client.call.duration`, `client.connect.duration`, `client.disconnect`,
+  `client.reconnect`, `client.push.received`, `client.round_trip`. All prefixed `shiny.hubs.`; tags never name a
+  connection or user.
 
 ### BLE specifics
 
@@ -579,6 +606,30 @@ Rules:
 - **Browser (Blazor WebAssembly) clients:** `o.UseHttp()` + `HttpHubHost.FromUrl(...)` works trimmed over the browser's
   WebSocket (no mDNS there). A browser WebSocket can't set headers: send credentials in the handshake
   (`new HubConnectOptions("Phone", Properties: new() { ["token"] = t })`) and check `info.Properties` in `ValidateClient`.
+
+### ASP.NET Core specifics
+
+```csharp
+builder.Services.AddUniversalServer(server => server
+    .AspNetCore(o => o.AllowedOrigins("https://app.example.com"))    // optional: origins, KeepAliveInterval, StartWithApp
+    .AddHub<ChatHub>("chat", h => h.UseAspNetCore(serverSentEvents: true)));   // or UseAspNetCoreSse() alone
+var app = builder.Build();
+app.UseWebSockets();
+app.UseAuthentication(); app.UseAuthorization();
+app.MapUniversalHubs("/hubs").RequireAuthorization();   // the route group: any endpoint convention
+```
+
+- Clients: `o.UseHttp()` / `o.UseHttpSse()` + `HttpHubHost.FromUrl(new Uri("https://api.example.com"))` - no client package.
+- WebSockets over HTTP/2: `o.UseHttp(h => h.Http2 = true)` - all hub connections to a host share one TCP connection
+  (negotiated over https; plain http needs a Kestrel endpoint with `Protocols = HttpProtocols.Http2`). Hosts without it
+  (Shiny.Net.HttpServer) get HTTP/1.1, remembered per address. Ignored in a browser.
+- ASP.NET Core's `User` is the hub's `Context.User` (user id = its name by default). Acceptor: `ctx.AspNetCoreContext()`
+  (the request, before the upgrade); hub: `Connection.AspNetCoreContext()`.
+- Own routes: `AspNetCoreHostTransport.AcceptAsync(ctx, hub, properties)`, `AspNetCoreSseHostTransport.OpenAsync` /
+  `PostAsync` / `HangUpAsync` - `properties` become `HostProperties`.
+- Hubs start with the app and stop in `IHostedLifecycleService.StoppingAsync` (before Kestrel drains). `server.AspNetCore()`
+  for dynamic hubs. No mDNS or tunnels. `DisplayName`s are `HTTP` / `HTTP (SSE)`; the types are their own, so a hub can
+  be served on both Shiny.Net.HttpServer and ASP.NET Core. Connection ids `aspws:` / `aspsse:`.
 
 ### Custom transports
 

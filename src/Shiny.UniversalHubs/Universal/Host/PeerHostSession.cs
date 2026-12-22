@@ -218,7 +218,7 @@ internal sealed class PeerHostSession(
         }
 
         // not the sealed message it came in, or a paired client's would count twice
-        HubDiagnostics.Moved(data.Length, true, this.Binding?.Name, transport.HubTransport);
+        transport.Host.Metrics.Moved(data.Length, true, this.Binding?.Name, transport.HubTransport);
 
         if (PeerProtocol.TryReadLane(message, out var lane))
         {
@@ -504,8 +504,8 @@ internal sealed class PeerHostSession(
         ValueTask sending;
         lock (this.sendLock)
             sending = connection.SendLane(send);
-        if (HubDiagnostics.MeasuresBytes)
-            HubDiagnostics.Moved(send.Size, false, this.Binding?.Name, transport.HubTransport);
+        if (transport.Host.Metrics.MeasuresBytes)
+            transport.Host.Metrics.Moved(send.Size, false, this.Binding?.Name, transport.HubTransport);
         return sending;
     }
 
@@ -743,6 +743,7 @@ internal sealed class PeerHostSession(
                 )
                 {
                     Ping = rejection == null ? true : null,
+                    Traces = rejection == null ? true : null,
                     Serializer = rejection == null ? hub?.Endpoint.GetSerializer(this.ConnectionId) : null,
                     Names = rejection == null && hub?.Endpoint.Names is { Count: > 0 } names ? names : null,
                     CompressFrom = compressFrom
@@ -763,6 +764,8 @@ internal sealed class PeerHostSession(
 
     async Task Invoke(PeerMessage message)
     {
+        // the client's trace, for this call's span - set in here, so only this call sees it
+        HubDiagnostics.Incoming = message.Trace;
         if (this.Check(message, HubMethodKind.Invoke) is not { } endpoint)
             return;
 
@@ -799,6 +802,7 @@ internal sealed class PeerHostSession(
     /// </summary>
     async Task OneWay(PeerMessage message)
     {
+        HubDiagnostics.Incoming = message.Trace;
         if (this.Binding is not { } hub)
             return;
 
@@ -833,6 +837,7 @@ internal sealed class PeerHostSession(
 
     async Task Stream(PeerMessage message)
     {
+        HubDiagnostics.Incoming = message.Trace;
         if (this.Check(message, HubMethodKind.Stream) is not { } endpoint)
             return;
 
@@ -937,7 +942,7 @@ internal sealed class PeerHostSession(
             this.FellBehind(ex);
             throw;
         }
-        HubDiagnostics.Moved(message.Length, false, this.Binding?.Name, transport.HubTransport);
+        transport.Host.Metrics.Moved(message.Length, false, this.Binding?.Name, transport.HubTransport);
     }
 
 
@@ -954,8 +959,8 @@ internal sealed class PeerHostSession(
             this.FellBehind(ex);
             throw;
         }
-        if (HubDiagnostics.MeasuresBytes)
-            HubDiagnostics.Moved(message.Size, false, this.Binding?.Name, transport.HubTransport);
+        if (transport.Host.Metrics.MeasuresBytes)
+            transport.Host.Metrics.Moved(message.Size, false, this.Binding?.Name, transport.HubTransport);
     }
 
 

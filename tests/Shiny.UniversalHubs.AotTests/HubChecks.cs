@@ -1,4 +1,6 @@
 using System.Security.Claims;
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Net;
 using System.Text.Json.Serialization;
@@ -100,6 +102,16 @@ static class HubChecks
     {
         Json.AddContext(NoteJson.Default);
         var calls = 0;
+        var slow = 0;
+        var spans = new ConcurrentQueue<Activity>();
+        using var app = new ActivitySource("Shiny.UniversalHubs.AotTests");
+        using var tracer = new ActivityListener
+        {
+            ShouldListenTo = x => x.Name == HubDiagnostics.Name || x.Name == app.Name,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = spans.Enqueue
+        };
+        ActivitySource.AddActivityListener(tracer);
         using var listener = new MeterListener();
         listener.InstrumentPublished = (instrument, x) =>
         {
@@ -110,6 +122,11 @@ static class HubChecks
         {
             if (instrument.Name == "shiny.hubs.call.duration")
                 Interlocked.Increment(ref calls);
+        });
+        listener.SetMeasurementEventCallback<long>((instrument, _, _, _) =>
+        {
+            if (instrument.Name == "shiny.hubs.call.slow")
+                Interlocked.Increment(ref slow);
         });
         listener.Start();
 
@@ -129,6 +146,7 @@ static class HubChecks
                 })
                 .AddHub<NoteHub>("notes", h => h
                     .MaxConcurrentCalls(1, waiting: 1)
+                    .SlowCalls(TimeSpan.FromMilliseconds(1))
                     .RequireUser()
                     .UseHttp()
                     .Serializer<HttpHostTransport>(new MessagePackHubSerializer())))
@@ -196,7 +214,29 @@ static class HubChecks
             await Task.WhenAll(held);
             Require(refused.RemoteErrorType == HubRemoteException.TooManyCalls, $"refused with {refused.RemoteErrorType}");
         });
-        failed += await Check("Hub metrics", () => Until(() => Volatile.Read(ref calls) >= 6));
+        failed += await Check("Hub metrics", async () =>
+        {
+            await Until(() => Volatile.Read(ref calls) >= 6);
+
+            // held well past the hub's 1 ms: a native build answers loopback calls faster than that
+            var held = first.Hub.Hold();
+            await Task.Delay(30);
+            host.GetRequiredService<NoteStore>().Gate.Release();
+            await held;
+            await Until(() => Volatile.Read(ref slow) >= 1);
+        });
+        failed += await Check("Hub traces", async () =>
+        {
+            ActivityTraceId trace;
+            using (var root = app.StartActivity("tap"))
+            {
+                trace = root!.TraceId;
+                await second.Hub.Save(new Note("c", 100));
+            }
+            Activity? Span(string name) => spans.FirstOrDefault(x => x.TraceId == trace && x.DisplayName == name);
+            await Until(() => Span("NoteHub/Save") != null);
+            Require(Span("notes/Save")?.SpanId == Span("NoteHub/Save")!.ParentSpanId, "the host's span isn't under the client's");
+        });
 
         await host.GetRequiredService<IUniversalHubHost>().Stop();
         return failed;

@@ -134,6 +134,7 @@ internal sealed class UniversalHubClient<TContract> : IUniversalHubClient<TContr
         this.inner = inner;
         this.localHostId = localHostId ?? (() => null);
         this.client = (HubProxy)(object)inner;
+        this.client.DescribeTransport = () => Volatile.Read(ref this.connectedThrough)?.DisplayName;
         this.transports = new(transports);
         this.options = options;
         this.logger = loggerFactory?.CreateLogger<UniversalHubClient<TContract>>();

@@ -14,6 +14,8 @@ namespace Shiny.UniversalHubs;
 /// [varint]  message id - correlates replies, stream items and cancels with their call, 0 when there is none
 /// [varint]  0 no name; even: twice the length of the name that follows; odd: the name's number * 2 + 1
 /// [...]     name (UTF-8): the hub's name (handshake, resume), method or event
+/// [1 + 25]  only when the kind is Traced: the call's own kind (Invoke, Send or Stream), then the caller's trace - its trace
+///           id (16), span id (8) and flags (1) - for a host whose reply says <see cref="PeerHandshakeReply.Traces"/>
 /// [...]     payload: hub arguments and results exactly as IHubSerializer wrote them, or a control record as JSON
 /// </code>
 /// The host numbers its hub's methods and events in the handshake reply (<see cref="PeerHandshakeReply.Names"/>), from 1.
@@ -63,7 +65,8 @@ public static class PeerProtocol
             if (name > byte.MaxValue)
                 throw new ArgumentException($"'{message.Name}' is longer than {byte.MaxValue} UTF-8 bytes");
         }
-        return 2 + VarInt.Size(message.Id) + VarInt.Size(NameTag(message.Number, name)) + name + message.Payload.Length;
+        var trace = message.Trace == null ? 0 : 1 + HubDiagnostics.TraceSize;
+        return 2 + VarInt.Size(message.Id) + VarInt.Size(NameTag(message.Number, name)) + name + trace + message.Payload.Length;
     }
 
 
@@ -73,12 +76,19 @@ public static class PeerProtocol
     internal static void Write(in PeerSend message, Span<byte> output)
     {
         output[0] = Version;
-        output[1] = (byte)((byte)message.Kind | (message.Packed ? PackedFlag : 0));
+        var kind = message.Trace == null ? message.Kind : PeerMessageKind.Traced;
+        output[1] = (byte)((byte)kind | (message.Packed ? PackedFlag : 0));
         var at = 2 + VarInt.Write(output[2..], message.Id);
         var name = message.Number == 0 && message.Name != null ? Encoding.UTF8.GetByteCount(message.Name) : 0;
         at += VarInt.Write(output[at..], NameTag(message.Number, name));
         if (name > 0)
             at += Encoding.UTF8.GetBytes(message.Name, output[at..]);
+        if (message.Trace is { } trace)
+        {
+            output[at++] = (byte)message.Kind;
+            trace.AsSpan(0, HubDiagnostics.TraceSize).CopyTo(output[at..]);
+            at += HubDiagnostics.TraceSize;
+        }
         message.Payload.Span.CopyTo(output[at..]);
     }
 
@@ -161,6 +171,19 @@ public static class PeerProtocol
             at += (int)length;
         }
         var kind = (PeerMessageKind)(span[1] & ~PackedFlag);
+        var trace = ReadOnlyMemory<byte>.Empty;
+        if (kind == PeerMessageKind.Traced)
+        {
+            if (span.Length - at < 1 + HubDiagnostics.TraceSize)
+                throw new HubProtocolException("Peer-link message is shorter than its trace");
+
+            kind = (PeerMessageKind)span[at];
+            if (kind is not (PeerMessageKind.Invoke or PeerMessageKind.Send or PeerMessageKind.Stream))
+                throw new HubProtocolException($"Peer-link message ({kind}) can't carry a trace");
+
+            trace = message.Slice(at + 1, HubDiagnostics.TraceSize);
+            at += 1 + HubDiagnostics.TraceSize;
+        }
         var payload = message[at..];
         if ((span[1] & PackedFlag) != 0)
         {
@@ -169,7 +192,7 @@ public static class PeerProtocol
 
             payload = HubCompression.Unpack(payload, maxUnpacked);
         }
-        return new PeerMessage(kind, id, name, payload);
+        return new PeerMessage(kind, id, name, payload) { Trace = trace };
     }
 
 
@@ -195,6 +218,7 @@ public enum PeerMessageKind : byte
     ClientCallResult = 0x16,    // the answer to a ClientCall - id = the call's, payload = the result (empty for Task)
     ClientCallError = 0x17,     // the client's handler failed - id = the call's, payload = PeerError
     Send = 0x18,                // a one-way call: name = method, payload = arguments - never answered, not even with an error
+    Traced = 0x1A,              // an Invoke, Send or Stream with the caller's trace after the name (see PeerProtocol) - only to a host whose reply says Traces
 
     // both ways, on a link of paired devices: everything goes in these (SecureLink)
     Secure = 0x04,
@@ -228,7 +252,13 @@ public enum PeerMessageKind : byte
 }
 
 
-internal readonly record struct PeerMessage(PeerMessageKind Kind, uint Id, string? Name, ReadOnlyMemory<byte> Payload);
+internal readonly record struct PeerMessage(PeerMessageKind Kind, uint Id, string? Name, ReadOnlyMemory<byte> Payload)
+{
+    /// <summary>
+    /// A call's trace from its caller (<see cref="PeerMessageKind.Traced"/>) - empty for none
+    /// </summary>
+    public ReadOnlyMemory<byte> Trace { get; init; }
+}
 
 
 /// <summary>
@@ -264,6 +294,12 @@ public sealed record PeerHandshakeReply(bool Accepted, string? Reason, string? H
     /// client that offered it (<see cref="HubHandshake.Compression"/>).
     /// </summary>
     public int? CompressFrom { get; init; }
+
+    /// <summary>
+    /// The host reads <see cref="PeerMessageKind.Traced"/> calls, so its spans carry on the client's trace - an older host
+    /// refuses them, so a client only sends them to a host that says so
+    /// </summary>
+    public bool? Traces { get; init; }
 }
 
 /// <summary>

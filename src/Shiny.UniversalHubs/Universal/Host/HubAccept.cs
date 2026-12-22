@@ -160,7 +160,7 @@ internal sealed class DelegateHubAcceptor(Func<HubAcceptContext, CancellationTok
 /// <summary>
 /// Runs the app's acceptor for the transports: its timeout, its failures, its log
 /// </summary>
-internal sealed class HubAcceptance(IHubAcceptor? acceptor, UniversalServerOptions options, ILogger? logger)
+internal sealed class HubAcceptance(IHubAcceptor? acceptor, UniversalServerOptions options, ILogger? logger, HubMetrics? metrics = null)
 {
     internal const string TimedOut = "Not accepted in time";
     internal const string Failed = "Not accepted";
@@ -181,6 +181,8 @@ internal sealed class HubAcceptance(IHubAcceptor? acceptor, UniversalServerOptio
         if (options.AcceptTimeout > TimeSpan.Zero)
             cts.CancelAfter(options.AcceptTimeout);
 
+        var measure = (metrics ?? HubMetrics.Shared).StartAccept(context.HubName, context.Transport.DisplayName);
+        Exception? error = null;
         HubAcceptResult? result;
         try
         {
@@ -197,12 +199,14 @@ internal sealed class HubAcceptance(IHubAcceptor? acceptor, UniversalServerOptio
         }
         catch (Exception ex)
         {
+            error = ex;
             // its message stays here - it may say more than the peer should hear
             logger?.LogWarning(ex, "The acceptor failed for {Remote} on {Transport}", context.RemoteName ?? context.RemoteId, context.Transport.DisplayName);
             result = HubAcceptResult.Reject(Failed);
         }
 
         result ??= HubAcceptResult.Reject(Failed);
+        (metrics ?? HubMetrics.Shared).EndAccept(measure, result.IsAccepted, error);
         if (!result.IsAccepted)
             logger?.LogInformation("Refused {Remote} on {Transport} for {Hub}: {Reason}", context.RemoteName ?? context.RemoteId, context.Transport.DisplayName, context.HubName ?? "any hub", result.Reason);
 

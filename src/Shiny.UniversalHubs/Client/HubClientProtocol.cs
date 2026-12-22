@@ -222,13 +222,23 @@ internal sealed class HubClientProtocol(
     {
         var ack = ProtocolSerializer.ReadHandshakeAck(reply.Payload);
         this.compressFrom = ack.CompressFrom;
+        this.traces = ack.Traces;
         return ack;
     }
 
 
+    // the host reads traced calls
+    bool traces;
+
+    (FrameKind Kind, byte[] Payload) Traced(FrameKind kind, byte[] arguments)
+        // never what pushes a call over the limit
+        => FrameCodec.Traced(kind, arguments, this.traces && arguments.Length + HubDiagnostics.TraceSize <= options.MaxPayloadSize ? HubDiagnostics.Outgoing() : null);
+
+
     public async Task<ReadOnlyMemory<byte>> Invoke(string method, byte[] arguments, CancellationToken cancellationToken)
     {
-        var reply = await this.Call(FrameKind.Invoke, method, arguments, cancellationToken).ConfigureAwait(false);
+        var (kind, payload) = this.Traced(FrameKind.Invoke, arguments);
+        var reply = await this.Call(kind, method, payload, cancellationToken).ConfigureAwait(false);
         return reply.Kind == FrameKind.Completion ? reply.Payload : throw Unexpected(reply);
     }
 
@@ -260,7 +270,8 @@ internal sealed class HubClientProtocol(
 
         try
         {
-            await this.WriteMessage(FrameKind.StreamInvoke, id, method, arguments, cancellationToken).ConfigureAwait(false);
+            var (kind, payload) = this.Traced(FrameKind.StreamInvoke, arguments);
+            await this.WriteMessage(kind, id, method, payload, cancellationToken).ConfigureAwait(false);
 
             while (true)
             {

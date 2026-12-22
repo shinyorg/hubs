@@ -25,6 +25,12 @@ internal readonly record struct PeerSend(PeerMessageKind Kind, uint Id, string? 
     /// </summary>
     public bool Packed { get; init; }
 
+    /// <summary>
+    /// For a call: the caller's trace (<see cref="HubDiagnostics.TraceSize"/> bytes), sent as a <see cref="PeerMessageKind.Traced"/>
+    /// message - null for none
+    /// </summary>
+    public byte[]? Trace { get; init; }
+
     public int Size => PeerProtocol.Measure(this);
 }
 
@@ -48,6 +54,11 @@ internal sealed class PeerSendQueue(long maxQueuedBytes)
     /// Reliable messages a link may have waiting, unless the app sets it
     /// </summary>
     public const long DefaultMaxQueuedBytes = 8 * 1024 * 1024;
+
+    /// <summary>
+    /// Where replaced state is counted
+    /// </summary>
+    public HubMetrics Metrics { get; init; } = HubMetrics.Shared;
 
     internal enum Lane : byte
     {
@@ -136,7 +147,7 @@ internal sealed class PeerSendQueue(long maxQueuedBytes)
         }
         this.signal.Set();
         if (replaced)
-            HubDiagnostics.Replaced();
+            this.Metrics.Replaced();
         return true;
     }
 

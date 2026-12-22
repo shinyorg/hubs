@@ -9,7 +9,7 @@ namespace Shiny.UniversalHubs;
 /// One side's lanes on a hub connection. It outlives the link: when a dropped client comes back, file lanes carry on from
 /// what the receiver has, and so do the calls they belong to, while media and stream lanes end with the link.
 /// </summary>
-internal sealed class HubLanes(bool isHost, HubLaneLimits limits, ILogger? logger)
+internal sealed class HubLanes(bool isHost, HubLaneLimits limits, ILogger? logger, HubMetrics? metrics = null)
 {
     // how a file lane of the other side's ended, for a sender that lost the word of it with the link
     const int MaxRemembered = 64;
@@ -232,7 +232,7 @@ internal sealed class HubLanes(bool isHost, HubLaneLimits limits, ILogger? logge
     HubLane Add(HubLane lane)
     {
         this.lanes.Add(lane.Id, lane);
-        HubDiagnostics.LaneOpened();
+        (metrics ?? HubMetrics.Shared).LaneOpened();
         return lane;
     }
 
@@ -251,7 +251,7 @@ internal sealed class HubLanes(bool isHost, HubLaneLimits limits, ILogger? logge
             }
         }
         if (removed)
-            HubDiagnostics.LaneClosed();
+            (metrics ?? HubMetrics.Shared).LaneClosed();
     }
 
 

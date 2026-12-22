@@ -588,7 +588,8 @@ public sealed class BleHostTransport : IDynamicHubTransport, IPeerHostTransport,
             channel,
             this.logger,
             BleLinkProtocol.MaxFrameSize(this.protocolOptions),
-            this.serverOptions.MaxQueuedBytes
+            this.serverOptions.MaxQueuedBytes,
+            metrics: this.Host.Metrics
         );
         // the link carries every hub, so the acceptor is asked at each session's handshake, once its hub is known
         var session = new PeerHostSession(

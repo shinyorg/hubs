@@ -1,7 +1,7 @@
 <Project>
     <PropertyGroup>
         <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
-        <HttpServerVersion>3.3.0</HttpServerVersion>
+        <HttpServerVersion>4.0.0</HttpServerVersion>
         <ShinyVersion>7.3.2</ShinyVersion>
         <!-- pinned rather than taken from the installed MAUI workload, so the AppKit backend (Microsoft.Maui.Platforms.MacOS) matches it -->
         <MauiVersion>11.0.10</MauiVersion>

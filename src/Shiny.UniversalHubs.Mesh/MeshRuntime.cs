@@ -52,6 +52,13 @@ internal sealed partial class MeshRuntime : IMesh, IAsyncDisposable
     long epoch;
 
 
+    /// <summary>
+    /// Where the mesh's lanes are measured - the container's instruments
+    /// </summary>
+    internal HubMetrics Metrics => this.metrics ??= HubMetrics.From(this.services);
+    HubMetrics? metrics;
+
+
     public MeshRuntime(IServiceProvider services, MeshSettings settings, HubProtocolOptions protocol, IHubSerializer serializer, ILogger<MeshRuntime>? logger = null)
     {
         this.services = services;

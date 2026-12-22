@@ -33,7 +33,7 @@ internal sealed class MeshChannel : IDisposable
         this.LastHeard = mesh.Now;
 
         var limits = new HubLaneLimits(options.MaxFileSize, options.MaxMediaPacketSize, HubLaneLimits.DefaultMaxMedia);
-        this.Lanes = new HubLanes(!isCaller, limits, logger) { LosesPackets = true };
+        this.Lanes = new HubLanes(!isCaller, limits, logger, mesh.Metrics) { LosesPackets = true };
         this.Lanes.Attach(new HubLaneSettings(options.FileChunkSize, options.FileChunkSize * options.FileWindow * 2), this.Send);
     }
 
