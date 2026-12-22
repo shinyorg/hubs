@@ -85,8 +85,12 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
     /// Makes <paramref name="session"/> the one this connection talks over - anything an earlier session reports from now
     /// on is ignored
     /// </summary>
+    // a session came out of Secure: for a client that pairs, the link inside
+    volatile bool attached;
+
     void Attach(IPeerConnection session)
     {
+        this.attached = true;
         var link = new Link(this, session);
         this.current = link;
         this.connection = session;
@@ -429,6 +433,14 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
 
         this.leaving = true;
         this.lifetime.Cancel();
+
+        // a client that pairs and never got its secure link says nothing outside one, not even goodbye
+        if (this.pairing != null && !this.attached)
+        {
+            this.connection.Dispose();
+            return;
+        }
+
         this.TrySend(PeerProtocol.Encode(
             PeerMessageKind.Disconnect, 0, null,
             new HubHangUp((int)HubDisconnectReason.ClientDisconnect, null),

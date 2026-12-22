@@ -338,10 +338,17 @@ public abstract class HubProxy : IHubConnection, IDisposable
             throw new HubDisconnectedException("The connection to the host was closed", conn.CloseReason);
         }
         var latency = System.Diagnostics.Stopwatch.GetElapsedTime(started);
-
-        conn.Latency = latency;
         HubDiagnostics.RoundTripped(latency);
-        this.LatencyChanged?.Invoke(this, latency);
+
+        // never once Disconnect() has returned: the answer can come in just as the connection ends, and Teardown waits here
+        lock (conn.LatencyGate)
+        {
+            if (!conn.Lifetime.IsCancellationRequested)
+            {
+                conn.Latency = latency;
+                this.LatencyChanged?.Invoke(this, latency);
+            }
+        }
         return latency;
     }
 
@@ -782,6 +789,10 @@ public abstract class HubProxy : IHubConnection, IDisposable
             conn.Pushes.Writer.TryComplete();
             conn.FormatKnown.TrySetResult();
             conn.Lifetime.Cancel();
+            // a LatencyChanged being raised finishes first; none starts after this
+            lock (conn.LatencyGate)
+            {
+            }
             conn.Lanes.Close(new HubDisconnectedException("The connection to the host was closed", disconnect));
             await this.CloseMedia(conn).ConfigureAwait(false);
 
@@ -981,6 +992,7 @@ public abstract class HubProxy : IHubConnection, IDisposable
         public string? ClientName { get; set; }
         public IHubConnectionTransport? External { get; set; }
         public TimeSpan? Latency { get; set; }
+        public object LatencyGate { get; } = new();
 
         IHubMediaChannel? media;
         public IHubMediaChannel? Media

@@ -461,6 +461,51 @@ public class ExternalTransportTests : IAsyncLifetime
     }
 
 
+    // CI: a ping answered just as the connection ended raised LatencyChanged after Disconnect() had returned
+    [Fact]
+    public async Task APingAnsweredWhileDisconnectingRaisesNothing()
+    {
+        var client = this.CreateClient();
+        AnsweredOnClose? transport = null;
+        await client.ConnectExternal(events => transport = new AnsweredOnClose(new MemoryTransport(this.runtime, "wifi-late", events)), new HubHandshakeOptions("Late"));
+        var raised = 0;
+        client.LatencyChanged += (_, _) => Interlocked.Increment(ref raised);
+
+        var measuring = client.MeasureLatency(TestContext.Current.CancellationToken);
+        await client.Disconnect();
+        Assert.Equal(0, Volatile.Read(ref raised));
+
+        // the caller still has its answer
+        Assert.True(await measuring.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken) >= TimeSpan.Zero);
+        Assert.Equal(0, Volatile.Read(ref raised));
+    }
+
+
+    /// <summary>
+    /// Answers a ping only when the connection is closed - the answer that was already on its way
+    /// </summary>
+    sealed class AnsweredOnClose(MemoryTransport inner) : IHubConnectionTransport
+    {
+        readonly TaskCompletionSource<TimeSpan?> answer = new();
+
+        public bool CanPing => true;
+        public Task<TimeSpan?> Ping(CancellationToken cancellationToken) => this.answer.Task;
+
+        public Task<HandshakeAck> Handshake(HandshakeInfo info, CancellationToken cancellationToken) => inner.Handshake(info, cancellationToken);
+        public Task<ReadOnlyMemory<byte>> Invoke(string method, byte[] arguments, CancellationToken cancellationToken) => inner.Invoke(method, arguments, cancellationToken);
+        public IAsyncEnumerable<ReadOnlyMemory<byte>> Stream(string method, byte[] arguments, CancellationToken cancellationToken) => inner.Stream(method, arguments, cancellationToken);
+        public bool CanTransferFiles => false;
+        public Task<HubFileTransferResult> Upload(Stream source, long length, string remoteFileName, IProgress<HubTransferProgress>? progress, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<HubFileTransferResult> Download(string remoteFileName, Stream destination, IProgress<HubTransferProgress>? progress, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task Close(CancellationToken cancellationToken)
+        {
+            this.answer.TrySetResult(null);
+            return inner.Close(cancellationToken);
+        }
+    }
+
+
     // a host older than pings answers an unknown frame with an error, so a client never pings one that didn't say so -
     // nor over a transport written before them (the interface's defaults)
     [Fact]
