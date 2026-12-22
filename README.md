@@ -285,6 +285,9 @@ await host.StartHub<GameHub, NearbyHostTransport>();
 - **In a hub,** `connection.Transport is BleHostTransport` says how a client is connected, and transport details come
   from extensions: `connection.Peripheral()` (BLE), `connection.HttpContext()` (the WebSocket's request: user, headers),
   `connection.MultipeerPeer()`, `connection.NearbyPeer()`.
+- **One device, several hubs:** `Context.Device` is the device a connection comes from, and `host.ConnectionsOf(device)`
+  lists every hub it has open here. Pairing makes it known on every transport; over Bluetooth and Nearby the radio knows it
+  too (one link carries all of a device's hubs). HTTP and Multipeer can't tell devices apart: `Device` is null there.
 
 ### Limits, errors and metrics
 

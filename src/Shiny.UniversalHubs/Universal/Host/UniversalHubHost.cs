@@ -87,6 +87,15 @@ public interface IUniversalHubHost
     Task Rename(string? localName, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Every connection <paramref name="device"/> has to this host's hubs (<see cref="HubConnectedClient.Device"/>): the same
+    /// proven id, or the same radio
+    /// <code>
+    /// var hubs = host.ConnectionsOf(this.Context.Device).Select(x =&gt; x.Hub);
+    /// </code>
+    /// </summary>
+    IReadOnlyList<HubDeviceConnection> ConnectionsOf(HubDevice? device) => [];
+
+    /// <summary>
     /// Runs the app's acceptor (<see cref="IHubAcceptor"/>) for a peer that wants in, with its timeout - for a transport of
     /// your own to call before it sets up a session, the way the first-party transports do. Accepted when the app has none.
     /// Put the accepted <see cref="HubAcceptResult.HostProperties"/> on the handshake (<c>HandshakeInfo.HostProperties</c>).
@@ -450,6 +459,14 @@ internal sealed class UniversalHubHost : IUniversalHubHost
         foreach (var hub in hubs)
             hub.Runtime.IsRunning = this.Transports.Any(x => x.IsRunning(hub));
     }
+
+
+    public IReadOnlyList<HubDeviceConnection> ConnectionsOf(HubDevice? device) => device == null
+        ? []
+        : this.Hubs
+            .Where(x => !x.Runtime.Registration.Options.IsInternal)
+            .SelectMany(hub => hub.Runtime.Clients.Where(x => device.IsSameAs(x.Device)).Select(x => new HubDeviceConnection(hub.Key, hub.HubType, x)))
+            .ToList();
 
 
     public async Task Rename(string? localName, CancellationToken cancellationToken = default)

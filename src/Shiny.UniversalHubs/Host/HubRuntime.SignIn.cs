@@ -71,6 +71,16 @@ internal sealed partial class HubRuntime
 
 
     /// <summary>
+    /// The paired device, or else the one the transport's radio reports
+    /// </summary>
+    internal static HubDevice? DeviceOfClient(IHubPeerChannel? channel)
+    {
+        var radio = channel?.GetFeature(typeof(HubDevice)) as HubDevice;
+        return DeviceOf(channel) is { } paired ? new HubDevice(paired.Id, true, radio?.RadioId) : radio;
+    }
+
+
+    /// <summary>
     /// A user's id: the standard claims for one, then its name
     /// </summary>
     static string? UserIdOf(ClaimsPrincipal? user) => new[]

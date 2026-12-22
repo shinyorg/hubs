@@ -227,3 +227,44 @@ public class BleFixesTests : IAsyncLifetime
         }
     }
 }
+
+
+/// <summary>
+/// Telling one device's connections apart from another's
+/// </summary>
+public class HubDeviceTests
+{
+    [Fact]
+    public void AnAndroidCentralIsOneIdOnTheLinkAndOnGatt()
+    {
+        // Android names an L2CAP central by its address, and a GATT one by a Guid made of it
+        Assert.Equal("00000000-0000-0000-0000-aabbccddeeff", BleHostTransport.CentralId("AA:BB:CC:DD:EE:FF"));
+
+        // Apple's ids, and anything else, stay as they are
+        Assert.Equal("6f1a0a39-7b1e-4f5e-9c4f-1f2d0c3b5a71", BleHostTransport.CentralId("6f1a0a39-7b1e-4f5e-9c4f-1f2d0c3b5a71"));
+        Assert.Equal("GG:BB:CC:DD:EE:FF", BleHostTransport.CentralId("GG:BB:CC:DD:EE:FF"));
+        Assert.Equal("", BleHostTransport.CentralId(""));
+    }
+
+
+    [Fact]
+    public void ADeviceIsTheSameByItsKeyOrItsRadio()
+    {
+        var radio = HubDevice.FromRadio("ble", "a");
+        Assert.Equal(new HubDevice("ble:a", false, "ble:a"), radio);
+
+        // paired on one hub, not on another, over the same link
+        var paired = new HubDevice("key-1", true, "ble:a");
+        Assert.True(paired.IsSameAs(radio));
+        Assert.True(radio.IsSameAs(paired));
+
+        // the same key on another radio, or on none
+        Assert.True(paired.IsSameAs(new HubDevice("key-1", true, null)));
+
+        Assert.False(radio.IsSameAs(HubDevice.FromRadio("ble", "b")));
+        Assert.False(radio.IsSameAs(HubDevice.FromRadio("nearby", "a")));
+        Assert.False(new HubDevice("key-1", true, null).IsSameAs(new HubDevice("key-2", true, null)));
+        Assert.False(radio.IsSameAs(null));
+        Assert.Throws<ArgumentException>(() => HubDevice.FromRadio("ble", " "));
+    }
+}

@@ -8,7 +8,7 @@ namespace Shiny.UniversalHubs.Scenarios;
 /// <summary>
 /// The host side of the scenarios
 /// </summary>
-public class ScenarioHub(ScenarioHostState state, UniversalServerOptions server) : UniversalHub<IScenarioHub>
+public class ScenarioHub(ScenarioHostState state, UniversalServerOptions server, IUniversalHubHost host) : UniversalHub<IScenarioHub>
 {
     public override Task OnConnectedAsync(HubConnection connection)
     {
@@ -23,6 +23,10 @@ public class ScenarioHub(ScenarioHostState state, UniversalServerOptions server)
     }
 
     public Task<string> Echo(string value) => Task.FromResult(value);
+
+    public Task<DeviceReport> MyDevice() => Task.FromResult(this.Context.Device is { } device
+        ? new DeviceReport(true, device.IsPaired, host.ConnectionsOf(device).Select(x => x.Hub).Order(StringComparer.Ordinal).ToArray())
+        : new DeviceReport(false, false, []));
     public Task<string?> WhoAmI() => Task.FromResult(this.Context.Client.Name);
     public Task<string> HostId() => Task.FromResult(server.HostId);
     public Task<string?> AcceptedBy() => Task.FromResult(this.Connection.HostProperties.GetValueOrDefault(ScenarioHostExtensions.AcceptedBy));

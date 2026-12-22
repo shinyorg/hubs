@@ -902,7 +902,9 @@ internal sealed class FrameHostLink
     {
         public FrameHostSession Session => session;
         public IHubTransport? Transport => session.Transport;
-        public object? GetFeature(Type type) => link.Native is { } native && type.IsInstanceOfType(native) ? native : null;
+        public object? GetFeature(Type type) => type == typeof(HubDevice)
+            ? HubDevice.FromRadio(BleHostTransport.DeviceKind, link.LinkId)
+            : link.Native is { } native && type.IsInstanceOfType(native) ? native : null;
 
         public Task Push(string eventName, byte[] arguments, CancellationToken cancellationToken)
             => session.Send(link, FrameKind.Push, link.NextHostMessageId(), eventName, arguments, cancellationToken);

@@ -808,7 +808,7 @@ public sealed class BleHostTransport : IDynamicHubTransport, IPeerHostTransport,
     {
         BleLink? link = null;
         link = new BleLink(
-            l2cap.Identifier,
+            CentralId(l2cap.Identifier),
             l2cap,
             BleLinkProtocol.MaxFrameSize(this.protocolOptions),
             this.logger,
@@ -892,6 +892,28 @@ public sealed class BleHostTransport : IDynamicHubTransport, IPeerHostTransport,
 
     // connection.Peripheral() - the central, as the GATT path gives it
     object IPeerHostTransport.CreatePeer(IPeerConnection connection) => new LinkCentral(connection.RemoteName);
+
+    // the central's id: the same for its hubs on the L2CAP link and on GATT
+    internal const string DeviceKind = "ble";
+
+
+    /// <summary>
+    /// The central's id as GATT gives it. Android names an L2CAP channel's central by its address ("AA:BB:CC:DD:EE:FF") and a
+    /// GATT one by a Guid made of it: one device is one id here, on both, for the acceptor and <see cref="HubDevice"/>.
+    /// </summary>
+    internal static string CentralId(string id)
+    {
+        var hex = id.Replace(":", "");
+        if (id.Length != 17 || hex.Length != 12 || !hex.All(Char.IsAsciiHexDigit))
+            return id;
+
+        // Shiny.BluetoothLE.Hosting's encoding: the address in the last six bytes
+        var bytes = new byte[16];
+        Convert.FromHexString(hex).CopyTo(bytes, 10);
+        return new Guid(bytes).ToString();
+    }
+    object? IPeerHostTransport.GetFeature(object peer, Type type)
+        => type == typeof(HubDevice) && peer is LinkCentral central ? HubDevice.FromRadio(DeviceKind, central.Uuid) : null;
 
     void IPeerHostTransport.Remove(PeerHostSession session) => this.linkSessions.TryRemove(session, out _);
 

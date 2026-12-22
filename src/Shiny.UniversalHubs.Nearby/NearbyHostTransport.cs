@@ -142,7 +142,12 @@ public sealed class NearbyHostTransport : IHubTransport, IPeerHostTransport
     }
 
 
-    object IPeerHostTransport.CreatePeer(IPeerConnection connection) => new NearbyPeer(connection.RemoteName);
+    object IPeerHostTransport.CreatePeer(IPeerConnection connection)
+        => new NearbyPeer(connection.RemoteName) { EndpointId = (connection as NearbyChannel)?.Remote.EndpointId };
+
+    // the endpoint carries every hub's channel to the device
+    object? IPeerHostTransport.GetFeature(object peer, Type type)
+        => type == typeof(HubDevice) && peer is NearbyPeer { EndpointId: { } endpoint } ? HubDevice.FromRadio("nearby", endpoint) : null;
 
     void IPeerHostTransport.Remove(PeerHostSession session) => this.sessions.TryRemove(session, out _);
 

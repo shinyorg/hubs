@@ -65,6 +65,13 @@ public sealed class HubConnectedClient
     /// Nearby peer; null when its transport has no such thing. A client that resumed is on the link it came back on.
     /// </summary>
     public T? Get<T>() where T : class => this.Channel?.GetFeature(typeof(T)) as T;
+
+    /// <summary>
+    /// The device the client connects from, null when its transport can't tell (HTTP and Multipeer, unless it paired). A device
+    /// with several hubs open has the same one in each: <see cref="IUniversalHubHost.ConnectionsOf"/> lists them. A client
+    /// that resumed is on the device's new link.
+    /// </summary>
+    public HubDevice? Device => HubRuntime.DeviceOfClient(this.Channel);
     public DateTimeOffset ConnectedAt { get; } = DateTimeOffset.UtcNow;
 
     /// <summary>

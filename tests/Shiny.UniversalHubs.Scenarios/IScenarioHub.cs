@@ -44,6 +44,9 @@ public interface IScenarioHub
     /// <summary>What <see cref="Note"/> was called with, in order</summary>
     Task<int[]> Notes();
 
+    /// <summary>The device this client calls from, as the host can tell it, and the hubs it has open there</summary>
+    Task<DeviceReport> MyDevice();
+
     /// <summary>Pushes 1 to count as <see cref="Position"/>, as fast as it can</summary>
     Task PushPositions(int count);
 
@@ -73,6 +76,11 @@ public interface IScenarioHub
 public sealed record HostFileReport(bool Exists, long Length, string? Sha256);
 
 
+/// <param name="Known">The host can tell the device apart</param>
+/// <param name="Hubs">The hubs it has open on the host, by name</param>
+public sealed record DeviceReport(bool Known, bool Paired, string[] Hubs);
+
+
 /// <summary>
 /// A second hub on the same host (and, over Bluetooth, the same GATT service) - for the scenarios where two hub clients
 /// on one device share its connection and L2CAP channels
@@ -97,6 +105,7 @@ public class ScenarioSideHub : UniversalHub<IScenarioSideHub>
 [JsonSerializable(typeof(bool))]
 [JsonSerializable(typeof(HubTransferDirection))]
 [JsonSerializable(typeof(HostFileReport))]
+[JsonSerializable(typeof(DeviceReport))]
 public partial class ScenarioJsonContext : JsonSerializerContext;
 
 

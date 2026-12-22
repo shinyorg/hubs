@@ -56,6 +56,7 @@ public static class ScenarioCatalog
         new("Lanes.CallsMeanwhile", Long, CallsMeanwhile),
 
         new("TwoHubs.FilesOnOneDevice", Long, TwoHubsFiles),
+        new("TwoHubs.OneDevice", Short, TwoHubsOneDevice),
 
         new("Link.Latency", Short, Latency),
         new("Link.SignalStrength", Short, SignalStrength),
@@ -504,6 +505,50 @@ public static class ScenarioCatalog
         await c.SideClient.Disconnect();
         await Send(c.Client, $"after-{Guid.NewGuid():N}.bin");
         File.Delete(local);
+    }
+
+
+    // the host sees both of this app's hubs as one device: always when it paired, and over the radios that carry every hub on
+    // one link (Bluetooth, Nearby). HTTP and Multipeer can't tell, and say so rather than guess.
+    static async Task TwoHubsOneDevice(ScenarioContext c)
+    {
+        if (c.SideClient == null)
+        {
+            c.Write("no side hub client in this run - nothing to compare");
+            return;
+        }
+
+        await c.Connected();
+        await c.SideConnected();
+        var device = await c.Hub.MyDevice();
+        var tells = device.Paired || c.Transport.Name.Contains("Ble", StringComparison.Ordinal) || c.Transport.Name.Contains("Nearby", StringComparison.Ordinal);
+        if (tells)
+        {
+            Check(device.Known, $"the host can't tell the device over {c.Transport.Name}");
+            Check(
+                device.Hubs.SequenceEqual([ScenarioConstants.HubName, ScenarioConstants.SideHubName]),
+                $"the host sees this device with {String.Join(", ", device.Hubs)}"
+            );
+        }
+        else
+        {
+            Check(!device.Known, $"{c.Transport.Name} named a device it has no way to know");
+        }
+        c.Write(device.Known ? $"one device with {String.Join(" and ", device.Hubs)}{(device.Paired ? ", paired" : "")}" : "the host can't tell devices apart here");
+
+        // one hub leaving leaves the device with one
+        await c.SideClient.Disconnect();
+        if (tells)
+        {
+            // the host lets it go once the link says so
+            var left = await c.Hub.MyDevice();
+            for (var i = 0; i < 100 && left.Hubs.Length != 1; i++)
+            {
+                await Task.Delay(50, c.CancellationToken);
+                left = await c.Hub.MyDevice();
+            }
+            Check(left.Hubs.SequenceEqual([ScenarioConstants.HubName]), $"after the side hub left, the host sees {String.Join(", ", left.Hubs)}");
+        }
     }
 
 

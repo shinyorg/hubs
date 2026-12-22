@@ -66,7 +66,16 @@ public sealed class HubConnectedClient
     public DateTimeOffset ConnectedAt { get; }
     public ConcurrentDictionary<string, object> Items { get; }
     public T? Get<T>() where T : class;
+    public HubDevice? Device { get; }                                  // also Context.Device / connection.Device; null over HTTP and Multipeer unless paired
 }
+
+// the device a connection comes from: a paired device's proven id, else the radio's ("ble:{central}", "nearby:{endpoint}")
+public sealed record HubDevice(string Id, bool IsPaired, string? RadioId)
+{
+    public static HubDevice FromRadio(string transport, string id);   // for a custom transport's GetFeature(typeof(HubDevice))
+    public bool IsSameAs(HubDevice? other);                           // same proven id, or same radio
+}
+public sealed record HubDeviceConnection(string Hub, Type? HubType, HubConnectedClient Client);
 
 public interface IHubClients<T>
 {
@@ -222,6 +231,7 @@ public interface IUniversalHubHost
     IReadOnlyList<IHubTransport> GetRunningTransports<THub>() where THub : class;
     event EventHandler? RunningChanged;
     Task Rename(string? localName, CancellationToken cancellationToken = default);
+    IReadOnlyList<HubDeviceConnection> ConnectionsOf(HubDevice? device); // a device's connections across this host's hubs (internal hubs left out)
     event EventHandler<HubFileTransferredEventArgs>? FileTransferred;
     event EventHandler<HubFileProgressEventArgs>? FileTransferProgress;
     Task<HubAcceptResult> Accept(HubAcceptContext context, CancellationToken cancellationToken = default);   // the app's acceptor, for a custom transport

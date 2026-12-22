@@ -6,7 +6,7 @@ namespace Sample.Hub;
 /// <summary>
 /// [HubRequires] says who may call a method. It is on the hub, not on the contract: clients have the contract too.
 /// </summary>
-public class ClubHub(ClubHost club) : UniversalHub<IClubHub>
+public class ClubHub(ClubHost club, IUniversalHubHost host) : UniversalHub<IClubHub>
 {
     public const string ResetPermission = "club.reset";
 
@@ -16,7 +16,12 @@ public class ClubHub(ClubHost club) : UniversalHub<IClubHub>
         // the signed in user, or else the paired device
         var user = this.Context.User!;
         var role = DemoAccounts.Roles.FirstOrDefault(user.IsInRole) ?? DemoAccounts.Guest;
-        return Task.FromResult($"{user.Identity?.Name} ({role})");
+
+        // the same phone with the chat or a game open here too: over Bluetooth or Nearby, where one link carries them all (the chat
+        // and the game don't pair, so over Wi-Fi or Multipeer nothing ties them to this device)
+        var others = host.ConnectionsOf(this.Context.Device).Select(x => x.Hub).Where(x => x != ClubSetup.HubName).Distinct().ToList();
+        var also = others.Count == 0 ? "" : $", also in {String.Join(" and ", others)}";
+        return Task.FromResult($"{user.Identity?.Name} ({role}{also})");
     }
 
 

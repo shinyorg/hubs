@@ -29,6 +29,11 @@ public sealed class HubCallerContext
     public string? UserId => this.Client.UserId;
 
     /// <summary>
+    /// The device the calling connection comes from (<see cref="HubConnectedClient.Device"/>), null when the transport can't tell
+    /// </summary>
+    public HubDevice? Device => this.Client.Device;
+
+    /// <summary>
     /// Who is signed in (<see cref="HubConnectedClient.User"/>) - null for nobody. <c>hub.RequireUser()</c> refuses such clients.
     /// </summary>
     public System.Security.Claims.ClaimsPrincipal? User => this.Client.User;

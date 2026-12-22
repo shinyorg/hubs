@@ -195,7 +195,13 @@ internal sealed record NearbyHubSettings;
 /// A client's Nearby Connections endpoint - <c>connection.NearbyPeer()</c> in a hub
 /// </summary>
 /// <param name="EndpointName">The name the client's device connected under - the hub's own client name is <see cref="HubConnectedClient.Name"/></param>
-public sealed record NearbyPeer(string EndpointName);
+public sealed record NearbyPeer(string EndpointName)
+{
+    /// <summary>
+    /// Nearby's id for the device's connection, which carries every hub it has open here - null outside the host
+    /// </summary>
+    public string? EndpointId { get; init; }
+}
 
 
 /// <summary>

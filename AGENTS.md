@@ -15,7 +15,8 @@ exists on its own: its hubs, generator, files and media channels are the core he
 ## Layout
 
 - `src/Shiny.UniversalHubs` (net11.0, no platform code): the core.
-  - `Core/`: arguments, serializer (`IHubSerializer`, `JsonHubSerializer`), exceptions, `HubDisconnect`, protocol
+  - `Core/`: `HubDevice` (the device a connection comes from, `Context.Device`; transports answer `GetFeature(typeof(HubDevice))`),
+    arguments, serializer (`IHubSerializer`, `JsonHubSerializer`), exceptions, `HubDisconnect`, protocol
     options, file types, `Protocol/` (BLE frame codec, chunking, handshake records).
   - `Host/`: `HubRuntime` (the transport-free hub core), `HubContext`, `IHubEndpoint` / `IHubPeerChannel`, dispatchers.
   - `Client/`: `HubProxy` (base of the generated proxies), `HubClientProtocol`, `IHubConnectionTransport`.

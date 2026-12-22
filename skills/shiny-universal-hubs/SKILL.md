@@ -80,6 +80,11 @@ triggers:
   - Context.User
   - UserId
   - DisconnectUser
+  - HubDevice
+  - Context.Device
+  - ConnectionsOf
+  - same device several hubs
+  - which hubs is this device connected to
   - AcceptAsync
   - HttpHostTransport.AcceptAsync
   - ExternalServer
@@ -523,6 +528,9 @@ Rules:
 - A transport that can't start is skipped while another starts; one the platform lacks reports `IsSupported = false`.
 - In a hub: `connection.Transport is BleHostTransport`, `connection.Peripheral()`, `connection.HttpContext()`,
   `connection.MultipeerPeer()`, `connection.NearbyPeer()`.
+- One device, several hubs: `Context.Device` (`HubDevice`: `Id`, `IsPaired`, `RadioId`) and
+  `host.ConnectionsOf(device)` (inject `IUniversalHubHost`) for the hubs it has open here. Paired = proven, every transport;
+  BLE (`ble:{central}`, L2CAP and GATT alike) and Nearby (`nearby:{endpoint}`) = the radio's word; HTTP and Multipeer = null.
 
 ### Limits, errors, metrics
 - `hub.MaxConcurrentCalls(16)` (default, per client; next 64 wait, then `HubRemoteException.TooManyCalls`),
