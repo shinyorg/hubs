@@ -11,7 +11,7 @@ namespace Shiny.UniversalHubs;
 /// </summary>
 internal abstract class MeshLink
 {
-    const int QueueSize = 1024;
+    internal const int QueueSize = 1024;
     const int LiveQueueSize = 32;
     const int LiveInARow = 4;
     const int InFlight = 16;
@@ -44,8 +44,19 @@ internal abstract class MeshLink
 
     public DateTimeOffset LinkedAt { get; }
     public int RemoteNeighbors { get; set; }
+
+    /// <summary>
+    /// What this node lacked when it last asked the neighbour for it (its own summary sent back) - asked again only when that
+    /// changes, so what the neighbour lists and can't send doesn't have the two of them asking for ever
+    /// </summary>
+    public string? LastPull { get; set; }
     public abstract bool Dialed { get; }
     public ILogger? Logger { get; init; }
+
+    /// <summary>
+    /// A send that failed - the node hands it to the link that replaced this one, if there is one. Set when it registers.
+    /// </summary>
+    public Action<MeshLink, MeshEnvelope>? Undelivered { get; set; }
 
 
     public void Enqueue(MeshEnvelope envelope)
@@ -109,8 +120,10 @@ internal abstract class MeshLink
         }
         catch (Exception ex)
         {
-            // a dropped hop: other paths and retries carry it, and the link's close takes the neighbour away
+            // a dropped hop: the link that replaced this one, other paths and retries carry it, and the link's close takes
+            // the neighbour away
             this.Logger?.LogDebug(ex, "Sending to {Node} failed", this.NodeId);
+            this.Undelivered?.Invoke(this, envelope);
         }
         finally
         {
@@ -138,6 +151,18 @@ internal abstract class MeshLink
         {
             this.Logger?.LogDebug(ex, "Closing the link to {Node}", this.NodeId);
         }
+    }
+
+
+    /// <summary>
+    /// What it hadn't sent when it stopped (media aside: it is only worth something fresh)
+    /// </summary>
+    public List<MeshEnvelope> TakeUnsent()
+    {
+        var unsent = new List<MeshEnvelope>();
+        while (this.queue.Reader.TryRead(out var envelope))
+            unsent.Add(envelope);
+        return unsent;
     }
 
 

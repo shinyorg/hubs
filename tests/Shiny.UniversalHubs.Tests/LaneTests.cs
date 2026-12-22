@@ -715,11 +715,19 @@ public class LaneTests : IAsyncLifetime
                 ended = true;
             }
         }
+        var resumed = false;
+        var seenReconnecting = false;
+        client.StatusChanged += (_, e) =>
+        {
+            seenReconnecting |= e.Status == HubClientStatus.Reconnecting;
+            resumed |= seenReconnecting && e.Status == HubClientStatus.Connected;
+        };
         var sum = client.Hub.Sum(Slow());
         await started.Task.WaitAsync(Token);
         relay.Drop();
         await Assert.ThrowsAnyAsync<HubException>(() => sum.WaitAsync(Token));
-        await WaitFor(() => ended && client.Status == HubClientStatus.Connected);
+        // back after the drop - not still Connected because the client hasn't noticed it yet
+        await WaitFor(() => ended && resumed);
         await WaitFor(() => HostLanes(host).Count == 0);
         Assert.Equal(6, await client.Hub.Sum(Numbers(3)));
     }

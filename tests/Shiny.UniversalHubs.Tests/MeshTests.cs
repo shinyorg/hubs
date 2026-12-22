@@ -531,6 +531,95 @@ public class MeshTests : MeshTestBase
     }
 
 
+    // a relay lost on a link that was going (two links switching over), and the neighbour's summary came after this node's: the
+    // node asks for what the summary shows it lacks
+    [Fact]
+    public async Task ABroadcastLostOnTheWayIsAskedForWhenANeighbourHasIt()
+    {
+        var a = this.Create("A");
+        var b = this.Create("B");
+        var d = this.Create("D");
+        this.Line(a, b, d);
+        await this.StartAll(a, b, d);
+        await Linked(a, b);
+        await Linked(b, d);
+        await a.All.Say("A here");
+        await WaitFor(() => d.Inbox.Said.Contains("A here"));
+
+        var gone = Encoding.UTF8.GetBytes("lost in the air");
+        var dId = Encoding.UTF8.GetBytes(d.Id);
+        var sequence = Encoding.UTF8.GetBytes("\"Sequence\"");
+        var theirsSeen = 0;
+        var relayLost = 0;
+        this.air.Lost = (from, to, m) =>
+        {
+            var span = m.AsSpan();
+            // the relay, once: what comes back when A asks gets through
+            if (from == "B" && to == "A" && span.IndexOf(gone) >= 0)
+                return Interlocked.Exchange(ref relayLost, 1) == 0;
+            if (from == "B" && to == "A" && span.IndexOf(sequence) >= 0 && span.IndexOf(dId) >= 0)
+                Volatile.Write(ref theirsSeen, 1);
+            // what A has goes nowhere until B has said what it has
+            return from == "A" && to == "B" && span.IndexOf(sequence) >= 0 && Volatile.Read(ref theirsSeen) == 0;
+        };
+
+        await d.All.Say("lost in the air");
+        await WaitFor(() => b.Inbox.Said.Contains("lost in the air"));
+        this.air.OutOfRange("A", "B");
+        await WaitFor(() => !a.IsLinkedTo(b) && !b.IsLinkedTo(a));
+        this.air.InRange("A", "B");
+        await Linked(a, b);
+
+        await WaitFor(() => a.Inbox.Said.Contains("lost in the air"));
+    }
+
+
+    // two links to one neighbour settle on one: what the other held - queued, or partway out when it went - goes on the one
+    // that stays
+    [Fact]
+    public async Task WhatALinkHeldGoesOnTheLinkThatReplacedIt()
+    {
+        var a = this.Create("A");
+        await this.StartAll(a);
+        var runtime = (MeshRuntime)a.Mesh;
+        var x = MeshIdentity.Create().NodeId;
+        var old = new HeldLink(x) { Holds = true };
+        Assert.Null(runtime.Register(old));
+
+        for (var i = 0; i < 30; i++)
+            await a.All.Say($"m{i}");
+        await WaitFor(() => Volatile.Read(ref old.Started) == 16);
+
+        var replacement = new HeldLink(x);
+        Assert.Null(runtime.Register(replacement));
+        old.Gate.SetException(new HubDisconnectedException("The link went"));
+
+        static bool IsSaid(MeshEnvelope e) => e.Kind is not (MeshKind.Summary or MeshKind.LinkState);
+        await WaitFor(() => replacement.Sent.Where(IsSaid).Select(e => e.Id).Distinct().Count() == 30);
+        Assert.Empty(old.Sent.Where(IsSaid));
+    }
+
+
+    sealed class HeldLink(string nodeId) : MeshLink(nodeId, nodeId, DateTimeOffset.UtcNow)
+    {
+        public int Started;
+        public TaskCompletionSource Gate { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public ConcurrentQueue<MeshEnvelope> Sent { get; } = new();
+        public bool Holds { get; init; }
+        public override bool Dialed => true;
+
+        protected override async Task Send(MeshEnvelope envelope)
+        {
+            Interlocked.Increment(ref this.Started);
+            if (this.Holds)
+                await this.Gate.Task;
+            this.Sent.Enqueue(envelope);
+        }
+
+        protected override Task Disconnect(string reason) => Task.CompletedTask;
+    }
+
+
     [Fact]
     public async Task ANodeNobodyReachesTimesOut()
     {

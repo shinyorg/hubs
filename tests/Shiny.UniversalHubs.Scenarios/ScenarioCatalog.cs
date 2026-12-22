@@ -492,6 +492,8 @@ public static class ScenarioCatalog
         async Task Send(IHubConnection client, string name)
         {
             await client.UploadFile(local, name, null, c.CancellationToken);
+            // sent isn't stored: the host has it once it says so
+            Check(await c.Hub.WaitForTransfer(name, HubTransferDirection.Upload, (int)c.Timeout(Short).TotalMilliseconds), $"the host never raised FileTransferred for {name}");
             var held = await c.Hub.DescribeFile(name);
             Check(held.Sha256 == expected.Sha256, $"{name} arrived different");
         }

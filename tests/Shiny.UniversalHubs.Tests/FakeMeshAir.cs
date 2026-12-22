@@ -25,6 +25,11 @@ internal sealed class FakeMeshAir
     /// </summary>
     public Func<string, string, byte[], byte[]>? Garbled { get; set; }
 
+    /// <summary>
+    /// Messages that never arrive (the session doesn't notice)
+    /// </summary>
+    public Func<string, string, byte[], bool>? Lost { get; set; }
+
     readonly object gate = new();
     readonly List<Ad> ads = new();
     readonly List<Browser> browsers = new();
@@ -172,9 +177,11 @@ internal sealed class FakeMeshAir
     }
 
 
-    byte[] Hear(string from, string to, byte[] message)
+    byte[]? Hear(string from, string to, byte[] message)
     {
         this.Overheard?.Invoke(from, to, message);
+        if (this.Lost?.Invoke(from, to, message) == true)
+            return null;
         return this.Garbled?.Invoke(from, to, message) ?? message;
     }
 

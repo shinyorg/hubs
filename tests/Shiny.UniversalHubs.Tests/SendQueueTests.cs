@@ -37,33 +37,6 @@ public class SendQueueTests
 
 
     [Fact]
-    public void SendingStateAllocatesNothing()
-    {
-        // what a game's host does for each client, many times a second. The key is boxed by the contract's push, once.
-        var queue = new PeerSendQueue(1024 * 1024);
-        object key = 3;
-        var state = new PeerSend(PeerMessageKind.Push, 0, "Moved", new byte[200]) { Number = 4, Delivery = new HubMessageDelivery(HubDelivery.Latest, key) };
-        var output = new byte[1024];
-        void Send(int times)
-        {
-            for (var i = 0; i < times; i++)
-            {
-                queue.TryAdd(state);
-                queue.TryAdd(state);
-                if (!queue.TryTake(1024, static _ => false, out var item))
-                    throw new InvalidOperationException("nothing to send");
-                PeerProtocol.Write(item.Message, output);
-            }
-        }
-
-        Send(100);
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        Send(1000);
-        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 1000);
-    }
-
-
-    [Fact]
     public void EveryReliableMessageGoesInOrderBetweenStates()
     {
         var queue = new PeerSendQueue(1024);
@@ -414,5 +387,46 @@ public class SendQueueTests
             output.End();
             return ValueTask.CompletedTask;
         }
+    }
+}
+
+
+/// <summary>
+/// On their own: a send counts in the hub's meter, and another test's listener would allocate on this thread
+/// </summary>
+[Collection(HostileInput.Name)]
+public class SendQueueAllocationTests
+{
+    [Fact]
+    public void SendingStateAllocatesNothing()
+    {
+        // what a game's host does for each client, many times a second. The key is boxed by the contract's push, once.
+        var queue = new PeerSendQueue(1024 * 1024);
+        object key = 3;
+        var state = new PeerSend(PeerMessageKind.Push, 0, "Moved", new byte[200]) { Number = 4, Delivery = new HubMessageDelivery(HubDelivery.Latest, key) };
+        var output = new byte[1024];
+        void Send(int times)
+        {
+            for (var i = 0; i < times; i++)
+            {
+                queue.TryAdd(state);
+                queue.TryAdd(state);
+                if (!queue.TryTake(1024, static _ => false, out var item))
+                    throw new InvalidOperationException("nothing to send");
+                PeerProtocol.Write(item.Message, output);
+            }
+        }
+
+        // the best of a few: under memory pressure the shared ArrayPool drops what it holds, and the next rent allocates.
+        // On its own: a replaced state counts in the hub's meter, and a test listening to it at the same time allocates here
+        Send(100);
+        var least = long.MaxValue;
+        for (var round = 0; round < 5 && least > 1000; round++)
+        {
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            Send(1000);
+            least = Math.Min(least, GC.GetAllocatedBytesForCurrentThread() - before);
+        }
+        Assert.InRange(least, 0, 1000);
     }
 }

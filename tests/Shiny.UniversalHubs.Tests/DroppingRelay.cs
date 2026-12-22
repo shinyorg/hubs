@@ -10,6 +10,8 @@ sealed class DroppingRelay : IDisposable
 {
     readonly TcpListener listener = new(IPAddress.Loopback, 0);
     readonly List<TcpClient> open = new();
+    readonly List<(TcpClient Near, TcpClient Far)> pairs = new();
+    readonly HashSet<TcpClient> keptOpen = new();
     readonly CancellationTokenSource lifetime = new();
     readonly int target;
     int accepted;
@@ -43,6 +45,27 @@ sealed class DroppingRelay : IDisposable
     }
 
 
+    /// <summary>
+    /// Cuts the client's side only: the host's stays open and hears nothing, so the client notices first
+    /// </summary>
+    public void DropClientSide()
+    {
+        List<(TcpClient Near, TcpClient Far)> cut;
+        lock (this.open)
+        {
+            cut = this.pairs.ToList();
+            this.pairs.Clear();
+            foreach (var (near, far) in cut)
+            {
+                this.open.Remove(near);
+                this.keptOpen.Add(far);
+            }
+        }
+        foreach (var (near, _) in cut)
+            near.Dispose();
+    }
+
+
     async Task Accept()
     {
         try
@@ -54,10 +77,13 @@ sealed class DroppingRelay : IDisposable
                 near.NoDelay = true;
                 await far.ConnectAsync(IPAddress.Loopback, this.target, this.lifetime.Token);
                 lock (this.open)
+                {
                     this.open.AddRange([near, far]);
+                    this.pairs.Add((near, far));
+                }
                 Interlocked.Increment(ref this.accepted);
-                _ = Copy(near, far);
-                _ = Copy(far, near);
+                _ = this.Copy(near, far);
+                _ = this.Copy(far, near);
             }
         }
         catch (Exception ex) when (ex is OperationCanceledException or SocketException or ObjectDisposedException)
@@ -66,7 +92,7 @@ sealed class DroppingRelay : IDisposable
     }
 
 
-    static async Task Copy(TcpClient from, TcpClient to)
+    async Task Copy(TcpClient from, TcpClient to)
     {
         try
         {
@@ -77,8 +103,19 @@ sealed class DroppingRelay : IDisposable
         }
         finally
         {
-            from.Dispose();
-            to.Dispose();
+            bool kept;
+            lock (this.open)
+                kept = this.keptOpen.Contains(from) || this.keptOpen.Contains(to);
+            if (kept)
+            {
+                // only the client's side goes; the host's waits for the relay to be disposed
+                (this.keptOpen.Contains(from) ? to : from).Dispose();
+            }
+            else
+            {
+                from.Dispose();
+                to.Dispose();
+            }
         }
     }
 
@@ -88,5 +125,13 @@ sealed class DroppingRelay : IDisposable
         this.lifetime.Cancel();
         this.listener.Dispose();
         this.Drop();
+        List<TcpClient> kept;
+        lock (this.open)
+        {
+            kept = this.keptOpen.ToList();
+            this.keptOpen.Clear();
+        }
+        foreach (var client in kept)
+            client.Dispose();
     }
 }

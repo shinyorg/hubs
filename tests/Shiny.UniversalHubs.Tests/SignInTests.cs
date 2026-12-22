@@ -31,9 +31,11 @@ public sealed class FakeTokens : IHubAuthenticator
 {
     public ConcurrentQueue<string> Seen { get; } = new();
     public ConcurrentDictionary<string, DateTimeOffset> Expiries { get; } = new();
+    public ConcurrentDictionary<string, DateTimeOffset> FirstSeen { get; } = new();
 
     public async ValueTask<HubSignIn?> Authenticate(string token, CancellationToken cancellationToken)
     {
+        this.FirstSeen.TryAdd(token, DateTimeOffset.UtcNow);
         this.Seen.Enqueue(token);
         await Task.Yield();
         if (token.StartsWith("bad"))
@@ -255,15 +257,17 @@ public class SignInTests : IAsyncLifetime
     [Fact]
     public async Task ATokenIsRenewedBeforeItExpires()
     {
-        this.tokens.Expiries["ann@1"] = DateTimeOffset.UtcNow.AddSeconds(1.5);
+        // from when the host is up: starting it is no part of the token's life
         var (_, url) = await this.Host(h => h.RequireUser());
+        this.tokens.Expiries["ann@1"] = DateTimeOffset.UtcNow.AddSeconds(1.5);
         var number = 0;
         var client = await this.Connect(url, () => $"ann@{++number}");
         Assert.Equal("ann:1", await client.Hub.WhoAmI());
 
         await WaitFor(() => this.tokens.Seen.Contains("ann@2"));
         await WaitFor(() => client.Hub.WhoAmI().Result == "ann:2");
-        Assert.True(DateTimeOffset.UtcNow < this.tokens.Expiries["ann@1"].AddSeconds(1));
+        // asked for before the old one ran out (when the test's polling noticed depends on how busy the machine is)
+        Assert.True(this.tokens.FirstSeen["ann@2"] < this.tokens.Expiries["ann@1"]);
         await Task.Delay(this.tokens.Expiries["ann@1"].AddMilliseconds(300) - DateTimeOffset.UtcNow is { } left && left > TimeSpan.Zero ? left : TimeSpan.Zero, Token);
         Assert.Equal(HubClientStatus.Connected, client.Status);
     }
@@ -275,8 +279,8 @@ public class SignInTests : IAsyncLifetime
     [InlineData("ben")]
     public async Task WithoutANewTokenTheConnectionEnds(string next)
     {
-        this.tokens.Expiries["ann"] = DateTimeOffset.UtcNow.AddSeconds(1);
         var (_, url) = await this.Host();
+        this.tokens.Expiries["ann"] = DateTimeOffset.UtcNow.AddSeconds(1);
         var asked = 0;
         var client = await this.Connect(url, () => asked++ == 0 || next == "the same one" ? "ann" : next == "none" ? null : next);
         var ended = new TaskCompletionSource<HubDisconnect>();

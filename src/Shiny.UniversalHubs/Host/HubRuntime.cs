@@ -482,11 +482,18 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
                     try
                     {
                         await this.DeliverLocked(peer, item, cancellationToken).ConfigureAwait(false);
+                        peer.Delivered();
                     }
                     catch when (peer.TryBuffer(item, this.ResumeBufferSize) is var late && late != HoldBuffer.NotHeld)
                     {
                         // the link died under this send and the client is held now - it gets this on resume
                         overflowed = late == HoldBuffer.Overflow;
+                    }
+                    catch (Exception ex) when (this.ResumeWindow > TimeSpan.Zero && peer.ResumeToken != null && peer.KeepLost(item, this.ResumeBufferSize))
+                    {
+                        // the link is dying and nothing has said so yet (the client can notice first): kept for the hold
+                        // that follows, and replayed on the resume
+                        this.logger?.LogDebug(ex, "{Event} to {Client} is kept for a resume: its link failed", item.Name ?? item.Kind.ToString(), peer.Client);
                     }
                 }
                 else
@@ -665,6 +672,9 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
             this.peers.TryRemove(new KeyValuePair<string, HostPeer>(peer.Id, peer));
             peer.CloseMedia();
             peer.Lanes?.Detach();
+            // what outlives calls (a game's seat) hears the drop it would have heard had the host noticed first, so the
+            // return that follows means something
+            this.Instances?.Dropped(peer);
         }
 
         List<QueuedSend> replay = [];
@@ -1712,11 +1722,62 @@ internal sealed class HostPeer(string id, HubOptions options)
                 return null;
 
             this.state = HoldState.Held;
-            this.held = new();
+            this.TakeLost();
             this.holdReason = reason;
-            this.Overflowed = false;
             return ++this.generation;
         }
+    }
+
+
+    // sends the link didn't take while it was still thought attached - the first of what a hold keeps
+    List<QueuedSend>? lost;
+    bool lostOverflowed;
+
+
+    /// <summary>
+    /// Keeps a send its link failed while the peer is still attached, for the hold that follows. False once it isn't
+    /// attached. Call under the send lock.
+    /// </summary>
+    public bool KeepLost(QueuedSend item, int max)
+    {
+        lock (this.holdGate)
+        {
+            if (this.state != HoldState.Attached)
+                return false;
+
+            this.lost ??= new();
+            if (this.lost.Count < max)
+                this.lost.Add(item);
+            else
+                this.lostOverflowed = true;
+            return true;
+        }
+    }
+
+
+    /// <summary>
+    /// A send went: the link wasn't dying after all, and what it failed before isn't replayed out of order later
+    /// </summary>
+    public void Delivered()
+    {
+        if (Volatile.Read(ref this.lost) == null)
+            return;
+
+        lock (this.holdGate)
+        {
+            this.lost = null;
+            this.lostOverflowed = false;
+        }
+    }
+
+
+    // under the hold gate: a hold starts with what the dying link didn't take
+    void TakeLost()
+    {
+        this.held = this.lost ?? new();
+        this.Overflowed = this.lostOverflowed;
+        this.lost = null;
+        this.lostOverflowed = false;
     }
 
 
@@ -1781,9 +1842,8 @@ internal sealed class HostPeer(string id, HubOptions options)
                 case HoldState.Attached:
                     this.state = HoldState.Resuming;
                     this.windowEnded = false;
-                    this.held = new();
+                    this.TakeLost();
                     this.holdReason = new HubDisconnect(HubDisconnectReason.ClientTimeout);
-                    this.Overflowed = false;
                     return (ResumeClaim.WasAttached, ++this.generation);
 
                 default:

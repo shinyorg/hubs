@@ -297,6 +297,7 @@ public sealed class BleClientTransport : IHubClientTransport
         IPeerConnection? connection = null;
         try
         {
+            await this.connections.Settled(peripheral.Uuid).WaitAsync(cancellationToken).ConfigureAwait(false);
             await peripheral.ConnectAsync(new ConnectionConfig(false), cancellationToken).ConfigureAwait(false);
             var info = await ReadLinkInfo(peripheral, this.serviceUuid, client.Logger, cancellationToken).ConfigureAwait(false);
             if (info is not { } where)
@@ -365,11 +366,13 @@ public sealed class BleClientTransport : IHubClientTransport
     // resume that follows
     void LinkChannelEnded(IPeripheral peripheral, BleLink link, ILogger? logger)
     {
-        var deliberate = !link.IsClosed;
-        if (!this.connections.Release(peripheral.Uuid) || !deliberate)
+        if (link.IsClosed)
+        {
+            this.connections.Release(peripheral.Uuid);
             return;
+        }
 
-        _ = Task.Run(async () =>
+        this.connections.Release(peripheral.Uuid, async () =>
         {
             try
             {
@@ -406,6 +409,7 @@ internal sealed class BleConnectionTracker
     readonly Dictionary<string, int> counts = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<(string Peripheral, ushort Psm), SharedFileChannel> files = new();
     readonly Dictionary<string, Task<BleLink>> links = new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<string, Task> disconnecting = new(StringComparer.OrdinalIgnoreCase);
 
 
     /// <summary>
@@ -468,6 +472,45 @@ internal sealed class BleConnectionTracker
         lock (this.counts)
             this.counts[peripheralId] = this.counts.TryGetValue(peripheralId, out var c) ? c + 1 : 1;
     }
+
+    /// <summary>
+    /// Gives back a use, and when it was the last, lets the connection go with <paramref name="disconnect"/>. A connect to the
+    /// device waits for that (<see cref="Settled"/>): one started at once - a client that leaves and comes straight back -
+    /// would otherwise come up while the disconnect is still on its way, and be cut by it.
+    /// </summary>
+    public void Release(string peripheralId, Func<Task> disconnect)
+    {
+        lock (this.counts)
+        {
+            if (!this.Release(peripheralId))
+                return;
+
+            var running = Task.Run(disconnect);
+            this.disconnecting[peripheralId] = running;
+            _ = running.ContinueWith(
+                _ =>
+                {
+                    lock (this.counts)
+                    {
+                        if (this.disconnecting.TryGetValue(peripheralId, out var current) && ReferenceEquals(current, running))
+                            this.disconnecting.Remove(peripheralId);
+                    }
+                },
+                TaskScheduler.Default
+            );
+        }
+    }
+
+
+    /// <summary>
+    /// Done when no disconnect of the device is on its way
+    /// </summary>
+    public Task Settled(string peripheralId)
+    {
+        lock (this.counts)
+            return this.disconnecting.TryGetValue(peripheralId, out var running) ? running : Task.CompletedTask;
+    }
+
 
     /// <summary>
     /// Returns true when nobody else is using the connection

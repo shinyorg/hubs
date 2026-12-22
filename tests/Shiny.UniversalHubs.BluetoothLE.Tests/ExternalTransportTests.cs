@@ -213,8 +213,8 @@ public class ExternalTransportTests : IAsyncLifetime
         await WaitFor(() => disconnect != null);
         Assert.Equal(new HubDisconnect(HubDisconnectReason.ServerDisconnect, "Go away"), disconnect);
         Assert.Equal(HubClientStatus.Disconnected, client.Status);
-        await WaitFor(() => this.log.Entries.Contains("disconnected:Alice:Go away"));
-        Assert.Contains("reason:Alice:ServerDisconnect", this.log.Entries);
+        // OnDisconnectedAsync writes both, one after the other
+        await WaitFor(() => this.log.Entries.Contains("disconnected:Alice:Go away") && this.log.Entries.Contains("reason:Alice:ServerDisconnect"));
     }
 
 

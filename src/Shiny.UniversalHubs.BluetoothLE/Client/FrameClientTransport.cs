@@ -521,6 +521,8 @@ internal sealed class BleFrameLink(
     public override async Task<int> Open(IFrameReceiver transport, CancellationToken cancellationToken)
     {
         this.DropSubscriptions();
+        // a disconnect of the device still on its way would cut this connection once it lands
+        await connections.Settled(peripheral.Uuid).WaitAsync(cancellationToken).ConfigureAwait(false);
         await peripheral.ConnectAsync(new ConnectionConfig(false), cancellationToken).ConfigureAwait(false);
         var attMtu = await NegotiateMtu(peripheral, logger, cancellationToken).ConfigureAwait(false);
 
@@ -638,18 +640,25 @@ internal sealed class BleFrameLink(
         this.DropSubscriptions();
 
         // several hub clients can share the connection - only the last one out disconnects
-        if (!connections.Release(peripheral.Uuid) || !disconnect)
+        if (!disconnect)
+        {
+            connections.Release(peripheral.Uuid);
             return;
+        }
 
-        try
+        connections.Release(peripheral.Uuid, async () =>
         {
-            await peripheral.DisconnectAsync(timeout: TimeSpan.FromSeconds(5)).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            logger?.LogDebug(ex, "Disconnect did not complete cleanly");
-            peripheral.CancelConnection();
-        }
+            try
+            {
+                await peripheral.DisconnectAsync(timeout: TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                logger?.LogDebug(ex, "Disconnect did not complete cleanly");
+                peripheral.CancelConnection();
+            }
+        });
+        await connections.Settled(peripheral.Uuid).ConfigureAwait(false);
     }
 
 

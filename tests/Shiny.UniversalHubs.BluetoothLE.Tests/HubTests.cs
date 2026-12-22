@@ -49,6 +49,8 @@ public class HubTests : IAsyncLifetime
         {
             Notify = (peer, frame, _) =>
             {
+                if (this.deadLinks.Contains(peer.LinkId))
+                    throw new HubDisconnectedException("The link is gone");
                 Assert.True(frame.Length <= FrameCodec.GetFrameSize(this.mtu));
                 (this.links.TryGetValue(peer.LinkId, out var onLink) ? onLink : this.clients[peer.Id]).ReceiveFrame(frame);
                 return Task.CompletedTask;
@@ -532,6 +534,58 @@ public class HubTests : IAsyncLifetime
 
 
     // ---- resume after a dropped link ----
+
+    readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> deadLinkSet = new();
+    ICollection<string> deadLinks => this.deadLinkSet.Keys;
+
+
+    // the link died and the host hasn't heard yet: what it pushes meanwhile fails on the link, and still arrives on the resume
+    [Fact]
+    public async Task PushesALinkFailedBeforeTheHostNoticedArriveOnTheResume()
+    {
+        this.runtime.ResumeWindow = TimeSpan.FromSeconds(5);
+        var (hub, client, _) = await this.ConnectResumable();
+        var messages = new List<string>();
+        hub.Message += m => { lock (messages) messages.Add(m); };
+        IHubContext<TestHub> context = new HubContext<TestHub>(() => this.runtime);
+
+        this.deadLinkSet["central-1"] = true;
+        await context.Clients.All.Message("lost one");
+        await context.Clients.Group("everyone").Message("lost two");
+
+        this.session.OnPeerGone("central-1", new HubDisconnect(HubDisconnectReason.ClientTimeout, "Unsubscribed"));
+        await context.Clients.All.Message("while held");
+        client.DropLink("out of range");
+
+        await WaitFor(() => client.Status == HubClientStatus.Connected && messages.Count == 3);
+        Assert.Equal(["lost one", "lost two", "while held"], messages);
+    }
+
+
+    // a send that failed once, then others that went: the link wasn't dying, and nothing old turns up on a later resume
+    [Fact]
+    public async Task AFailedPushIsntReplayedAfterLaterOnesWent()
+    {
+        this.runtime.ResumeWindow = TimeSpan.FromSeconds(5);
+        var (hub, client, _) = await this.ConnectResumable();
+        var messages = new List<string>();
+        hub.Message += m => { lock (messages) messages.Add(m); };
+        IHubContext<TestHub> context = new HubContext<TestHub>(() => this.runtime);
+
+        this.deadLinkSet["central-1"] = true;
+        await context.Clients.All.Message("hiccup");
+        this.deadLinkSet.TryRemove("central-1", out _);
+        await context.Clients.All.Message("went");
+        await WaitFor(() => messages.Count == 1);
+
+        this.session.OnPeerGone("central-1", new HubDisconnect(HubDisconnectReason.ClientTimeout, "Unsubscribed"));
+        client.DropLink("out of range");
+        await WaitFor(() => client.Status == HubClientStatus.Connected);
+        await context.Clients.All.Message("after");
+        await WaitFor(() => messages.Count == 2);
+        Assert.Equal(["went", "after"], messages);
+    }
+
 
     sealed class Link(string id)
     {

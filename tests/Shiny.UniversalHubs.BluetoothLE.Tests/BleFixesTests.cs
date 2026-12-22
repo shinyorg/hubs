@@ -248,6 +248,31 @@ public class HubDeviceTests
     }
 
 
+    // a client that leaves and comes straight back: its connect waits for the disconnect still on its way, which would cut it
+    [Fact]
+    public async Task AConnectWaitsForADisconnectOnItsWay()
+    {
+        var connections = new BleConnectionTracker();
+        var disconnecting = new TaskCompletionSource();
+        connections.Acquire("phone");
+        connections.Release("phone", () => disconnecting.Task);
+
+        connections.Acquire("phone");
+        var settled = connections.Settled("phone");
+        Assert.False(settled.IsCompleted);
+
+        disconnecting.SetResult();
+        await settled.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        // another user's leaving, while one stays, disconnects nothing
+        connections.Acquire("phone");
+        var ran = false;
+        connections.Release("phone", () => { ran = true; return Task.CompletedTask; });
+        Assert.False(ran);
+        Assert.True(connections.Settled("phone").IsCompleted);
+    }
+
+
     // Android's L2CAP server names a channel it can't trace to a device "": that is no device, never an error for every hub
     [Fact]
     public void ALinkTheRadioCouldntNameIsNoDevice()

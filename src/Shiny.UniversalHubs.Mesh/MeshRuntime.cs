@@ -36,6 +36,8 @@ internal sealed partial class MeshRuntime : IMesh, IAsyncDisposable
     readonly HashSet<string> dialing = new();
     // neighbours whose link closed while this node was dialing them: their routes go only if that dial doesn't link them
     readonly HashSet<string> forgetAfterDial = new();
+    // what a link closed in favour of one still on its way held, by neighbour - sent on that one when it comes
+    readonly Dictionary<string, List<MeshEnvelope>> stranded = new();
     readonly Dictionary<string, (DateTimeOffset Until, int Failures)> backoff = new();
     // by the host's key (its HostId): discovery says nothing of node ids - a link proves one at Hello
     readonly Dictionary<string, HubHostInfo> sightings = new();
@@ -193,6 +195,7 @@ internal sealed partial class MeshRuntime : IMesh, IAsyncDisposable
             this.sightings.Clear();
             this.dialing.Clear();
             this.forgetAfterDial.Clear();
+            this.stranded.Clear();
         }
         if (cts is null)
             return;
@@ -328,9 +331,13 @@ internal sealed partial class MeshRuntime : IMesh, IAsyncDisposable
 
     // under the gate: the neighbour whose routes waited for this dial, when it didn't link them again
     string? DialEnded(string hostKey)
-        => this.nodeOfHost.TryGetValue(hostKey, out var nodeId) && this.forgetAfterDial.Remove(nodeId) && !this.links.ContainsKey(nodeId)
-            ? nodeId
-            : null;
+    {
+        if (!this.nodeOfHost.TryGetValue(hostKey, out var nodeId) || !this.forgetAfterDial.Remove(nodeId))
+            return null;
+
+        this.stranded.Remove(nodeId);
+        return this.links.ContainsKey(nodeId) ? null : nodeId;
+    }
 
 
     /// <summary>
@@ -433,7 +440,7 @@ internal sealed partial class MeshRuntime : IMesh, IAsyncDisposable
     /// <summary>
     /// Takes a link that has proven both ends - null when it is in, otherwise why not
     /// </summary>
-    string? Register(MeshLink link)
+    internal string? Register(MeshLink link)
     {
         MeshLink? replaced = null;
         string? problem = null;
@@ -476,8 +483,14 @@ internal sealed partial class MeshRuntime : IMesh, IAsyncDisposable
         if (problem is null)
         {
             this.logger?.LogInformation("Linked with {Node} ({Direction})", link.NodeId, link.Dialed ? "dialed" : "joined");
+            link.Undelivered = this.HandOver;
             link.StartPump();
             link.Enqueue(this.HopLocal(MeshKind.Summary, link.NodeId, this.SummaryPayload()));
+            List<MeshEnvelope>? waited;
+            lock (this.gate)
+                this.stranded.Remove(link.NodeId, out waited);
+            foreach (var envelope in waited ?? [])
+                link.Enqueue(envelope);
             this.LinksChanged();
         }
         if (replaced != null)
@@ -485,6 +498,7 @@ internal sealed partial class MeshRuntime : IMesh, IAsyncDisposable
             if (replaced.NodeId != link.NodeId)
                 this.routes.Forget(replaced.NodeId);
             _ = replaced.Close(replaced.NodeId == link.NodeId ? "Linked again" : "Making room for a node with no links");
+            this.HandOver(replaced, replaced.TakeUnsent());
         }
         return problem;
     }
@@ -508,6 +522,7 @@ internal sealed partial class MeshRuntime : IMesh, IAsyncDisposable
             }
         }
         link.StopPump();
+        this.HandOver(link, link.TakeUnsent());
         if (removed)
         {
             this.logger?.LogInformation("Link with {Node} closed", link.NodeId);
@@ -516,6 +531,38 @@ internal sealed partial class MeshRuntime : IMesh, IAsyncDisposable
             this.LinksChanged();
         }
     }
+
+
+    /// <summary>
+    /// What a closed link hadn't got across goes on the one that took its place: two links to one neighbour (both dialed at
+    /// once) settle on one, and what was on its way on the other would be lost - a broadcast for good, until a summary
+    /// shows it missing. Held for the link still on its way; dropped when there is neither.
+    /// </summary>
+    void HandOver(MeshLink from, List<MeshEnvelope> unsent)
+    {
+        if (unsent.Count == 0)
+            return;
+
+        MeshLink? to = null;
+        lock (this.gate)
+        {
+            if (this.links.TryGetValue(from.NodeId, out var current))
+            {
+                to = current == from ? null : current;
+            }
+            else if (this.forgetAfterDial.Contains(from.NodeId))
+            {
+                if (!this.stranded.TryGetValue(from.NodeId, out var held))
+                    this.stranded[from.NodeId] = held = new();
+                held.AddRange(unsent.Take(MeshLink.QueueSize - held.Count));
+            }
+        }
+        foreach (var envelope in to == null ? [] : unsent)
+            to!.Enqueue(envelope);
+    }
+
+
+    void HandOver(MeshLink from, MeshEnvelope envelope) => this.HandOver(from, [envelope]);
 
 
     void LinksChanged()
@@ -706,7 +753,34 @@ internal sealed partial class MeshRuntime : IMesh, IAsyncDisposable
 
             foreach (var e in missing)
                 from.Enqueue(e);
+
+            this.PullWhatIsMissing(has.Values, from);
         }
+    }
+
+
+    /// <summary>
+    /// The neighbour has something newer than this node: it answers with its own summary, and the neighbour sends what it
+    /// lacks. A summary is only sent when a link registers, and a message relayed meanwhile onto a link the other end had
+    /// already replaced (both dialed at once) is lost - this is how it comes back.
+    /// </summary>
+    void PullWhatIsMissing(IEnumerable<MeshSummaryEntry> theirs, MeshLink from)
+    {
+        var mine = this.ordering.Summary()
+            .GroupBy(x => (x.Origin, x.Line))
+            .ToDictionary(x => x.Key, x => x.OrderByDescending(e => e.Epoch).ThenByDescending(e => e.Sequence).First());
+
+        var lacking = String.Join(',', theirs
+            .Where(x => x.Origin != this.me.NodeId)
+            .Where(x => !mine.TryGetValue((x.Origin, x.Line), out var m) || x.Epoch > m.Epoch || (x.Epoch == m.Epoch && x.Sequence > m.Sequence))
+            .Select(x => $"{x.Origin}/{x.Line}/{x.Epoch}/{x.Sequence}")
+            .Order(StringComparer.Ordinal));
+
+        if (lacking.Length == 0 || lacking == from.LastPull)
+            return;
+
+        from.LastPull = lacking;
+        from.Enqueue(this.HopLocal(MeshKind.Summary, from.NodeId, this.SummaryPayload()));
     }
 
 

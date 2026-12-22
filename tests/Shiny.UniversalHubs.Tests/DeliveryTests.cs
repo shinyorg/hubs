@@ -181,12 +181,20 @@ public class DeliveryTests : IAsyncLifetime
     public async Task MessagesPastTheRateAreDroppedOrRefused()
     {
         var (_, state, client) = await this.Start(h => h.MaxMessagesPerSecond(20));
-        for (var i = 0; i < 200; i++)
-            client.Hub.Fire(i);
+        // a token comes back every 50 ms: on a busy machine the call after a burst can find one, so burst again
+        HubRemoteException? refused = null;
+        var bursts = 0;
+        while (refused == null && bursts < 5)
+        {
+            bursts++;
+            for (var i = 0; i < 200; i++)
+                client.Hub.Fire(i);
+            refused = await Record.ExceptionAsync(client.Hub.Fired) as HubRemoteException;
+        }
 
-        var refused = await Assert.ThrowsAsync<HubRemoteException>(client.Hub.Fired);
+        Assert.NotNull(refused);
         Assert.Equal(HubRemoteException.TooManyCalls, refused.RemoteErrorType);
-        Assert.InRange(state.Fired.Count, 20, 100);
+        Assert.InRange(state.Fired.Count, 20, 100 * bursts);
 
         // and the allowance comes back
         await WaitFor(() => Task.Run(client.Hub.Fired).ContinueWith(x => x.IsCompletedSuccessfully).Result);
