@@ -1,6 +1,6 @@
 ---
 name: shiny-universal-hubs
-description: Generate code using Shiny.UniversalHubs - SignalR style hubs between nearby devices over any transport (Bluetooth LE, HTTP over WebSockets or Server-Sent Events + POST with mDNS and tunnels, Apple MultipeerConnectivity, Google Nearby Connections, or your own), with a source generated client proxy, typed pushes, client calls (the host awaits a client's answer), users, groups, streaming, contract export, per hub transports, serializers and BLE services, transport priority and runtime enable/disable, resume, file transfers, media channels (live audio/video packet pipes), dynamic hubs, client factories (several connections to one hub contract), real-time games (Shiny.UniversalHubs.Games - one object per match, ticks, players, join codes, the host's clock, interpolation) and a multi-hop mesh (Shiny.UniversalHubs.Mesh - signed broadcasts with catch-up, acked direct messages, requests, files and media channels across hops)
+description: Generate code using Shiny.UniversalHubs - SignalR style hubs between nearby devices over any transport (Bluetooth LE, HTTP over WebSockets or Server-Sent Events + POST with mDNS and tunnels, Apple MultipeerConnectivity, Google Nearby Connections, or your own), with a source generated client proxy, typed pushes, client calls (the host awaits a client's answer), users, groups, streaming, contract export, per hub transports, serializers and BLE services, transport priority and runtime enable/disable, resume, files and media (HubFile and HubMedia - live audio/video packet pipes - as hub method arguments and results), dynamic hubs, client factories (several connections to one hub contract), real-time games (Shiny.UniversalHubs.Games - one object per match, ticks, players, join codes, the host's clock, interpolation) and a multi-hop mesh (Shiny.UniversalHubs.Mesh - signed broadcasts with catch-up, acked direct messages, requests, files and media channels across hops)
 auto_invoke: true
 triggers:
   - universal hubs
@@ -194,16 +194,7 @@ triggers:
   - Reconnecting
   - ResumeWindow
   - AutomaticReconnect
-  - EnableFileTransfers
-  - AuthorizeFile
-  - UploadFile
-  - DownloadFile
-  - HubFileTransferResult
   - HubTransferProgress
-  - EnableMediaChannels
-  - OpenMediaChannel
-  - IHubMediaChannel
-  - MediaChannelOpened
   - BluetoothLETransportOptions
   - HttpTransportOptions
   - HttpClientTransportOptions
@@ -322,7 +313,7 @@ full API.
 | Package | Adds |
 |---|---|
 | `Shiny.UniversalHubs` | hubs, host, client, transport seams, protocols, source generator (net11.0) |
-| `Shiny.UniversalHubs.BluetoothLE` | `UseBluetoothLE` - GATT characteristics, L2CAP files and media; registers platform BLE stacks |
+| `Shiny.UniversalHubs.BluetoothLE` | `UseBluetoothLE` - GATT characteristics and the L2CAP link; registers platform BLE stacks |
 | `Shiny.UniversalHubs.Http` | `UseHttp` - a WebSocket per hub connection on Shiny.Net.HttpServer, mDNS, tunnels; `UseHttpSse` - the same over Server-Sent Events + POSTs (no WebSockets). Replaces the HttpServer Switchboard |
 | `Shiny.UniversalHubs.Multipeer` | `UseMultipeer` - Apple only (iOS, Mac Catalyst, macOS) |
 | `Shiny.UniversalHubs.Nearby` | `UseNearby` - Android, iOS, macOS |
@@ -407,8 +398,9 @@ IAsyncEnumerable<string> Transcribe(IAsyncEnumerable<byte[]> audio, Cancellation
 - Limits: `hub.Files(maxSize)` (100 MB, null = none), `hub.Media(maxPacketSize, maxOpen)` (64 KB, 4).
 - One file and one stream per call. Not inside other types, not in events or `void` methods (SUH013). Client calls can take
   and return files and media, not streams.
-- Do NOT generate `EnableFileTransfers`, `AuthorizeFile`, `UploadFile`, `DownloadFile`, `EnableMediaChannels`,
-  `OpenMediaChannel`, `MediaChannelOpened`: obsolete in v4.
+- `EnableFileTransfers`, `AuthorizeFile`, `UploadFile`, `DownloadFile`, `EnableMediaChannels`, `OpenMediaChannel`,
+  `MediaChannelOpened` and `IHubMediaChannel` are gone in v4: never generate them. Translate old code to a hub method
+  that takes or returns a `HubFile` / `HubMedia` (refuse a file by throwing `HubException`, where `AuthorizeFile` said no).
 
 ### Client calls (host -> client with an answer)
 
@@ -556,12 +548,11 @@ Rules:
   (`"180D"`, `"ABCD1234"`), a shared service, or `advertise: false`.
 - A stopped hub's service leaves the advertisement unless another running hub shares it.
 - Unadvertised hubs: the client sets `scanFor:` (another advertised service of the host) or uses another transport.
-- `server.BluetoothLE(o => ...)`: `ClientSweepInterval`, `SecureFileTransfers`, `SecureMediaChannels`, `FileTransfer`,
-  `DynamicServiceUuid`, `L2CapLink`, `SecureL2CapLink`. On plain .NET / macOS AppKit register `IBleManager` /
+- `server.BluetoothLE(o => ...)`: `ClientSweepInterval`, `DynamicServiceUuid`, `L2CapLink`, `SecureL2CapLink`. On plain .NET / macOS AppKit register `IBleManager` /
   `IBleHostingManager` yourself.
 - The L2CAP link (3.1+, on by default): every hub client on a device shares ONE L2CAP channel carrying calls, pushes,
   files and media at L2CAP speed; GATT frames are the automatic fallback (old host, no L2CAP, `L2CapLink = false`).
-  Client opt-out: `UseBluetoothLE(svc, chr, o => o.L2CapLink = false)`. An `IBleFileHandler` turns the link off.
+  Client opt-out: `UseBluetoothLE(svc, chr, o => o.L2CapLink = false)`. Over GATT frames files and media go in the frames.
 
 ### HTTP specifics
 
@@ -797,7 +788,7 @@ await client.Hub.Invoke("Answer", [json]);
 | `[BleHubClient]`, `BleHub<T>` | `[UniversalHubContract]`, `UniversalHub<T>` |
 | `AddBleHubServer`, `AddHub<T>(characteristic, mdnsType, o => ...)` | `AddUniversalServer(s => s.AddHub<T>("name", h => h.UseBluetoothLE(svc, chr).UseHttp(type)))` |
 | `AddBleHubClient<T>`, `AddUniversalHubClient<T>(characteristic, mdnsType, ...)` | `AddUniversalHubClient<T>("name", o => o.UseBluetoothLE(svc, chr).UseHttp(type))` |
-| `IBleHubClient<T>`, `IBleHubConnection`, `IBleHubSerializer`, `BleHubException`, `BleHubRemoteException`, `IBleHubMediaChannel`, `BleHubClientStatus` | `IUniversalHubClient<T>`, `IHubConnection`, `IHubSerializer`, `HubException`, `HubRemoteException`, `IHubMediaChannel`, `HubClientStatus` |
+| `IBleHubClient<T>`, `IBleHubConnection`, `IBleHubSerializer`, `BleHubException`, `BleHubRemoteException`, `IBleHubMediaChannel`, `BleHubClientStatus` | `IUniversalHubClient<T>`, `IHubConnection`, `IHubSerializer`, `HubException`, `HubRemoteException`, `HubMedia` (returned by a hub method), `HubClientStatus` |
 | `HubTransports` flags, `Prefer`/`Allowed` | transport types: `Start<T>()`, `Prefer<T>()`, `Allow<T>()`, `Only<T>()` |
 | `HubHostInfo.Ble/.Http/.Multipeer/.Nearby`, `.Rssi`, `HubHostInfo.FromUrl` | `Endpoint<BleHubEndpoint>()`, `IsSeenOver<T>()`, `HttpHubHost.FromUrl` |
 | `connection.Ble/.Http/.Multipeer/.Nearby` | `connection.Peripheral()`, `.HttpContext()`, `.MultipeerPeer()`, `.NearbyPeer()` |

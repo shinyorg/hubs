@@ -612,11 +612,9 @@ public class AcceptTests : IAsyncLifetime
         public event EventHandler<HubConnectedClient>? ClientConnected { add => inner.ClientConnected += value; remove => inner.ClientConnected -= value; }
         public event EventHandler<HubClientDisconnectedEventArgs>? ClientDisconnected { add => inner.ClientDisconnected += value; remove => inner.ClientDisconnected -= value; }
         public event EventHandler<HubClientRenamedEventArgs>? ClientRenamed { add => inner.ClientRenamed += value; remove => inner.ClientRenamed -= value; }
-        public event EventHandler<HubMediaChannelEventArgs>? MediaChannelOpened { add => inner.MediaChannelOpened += value; remove => inner.MediaChannelOpened -= value; }
 
         public Task Disconnect(string connectionId, string? reason = null) => inner.Disconnect(connectionId, reason);
         public Task<int> DisconnectUser(string userId, string? reason = null) => inner.DisconnectUser(userId, reason);
-        public IHubMediaChannel? GetMediaChannel(string connectionId) => inner.GetMediaChannel(connectionId);
         public IHubEndpoint TransportEndpoint => inner.TransportEndpoint;
         public IHubClients<HubPush<TContract>> GetClients<TContract>() where TContract : class => inner.GetClients<TContract>();
     }

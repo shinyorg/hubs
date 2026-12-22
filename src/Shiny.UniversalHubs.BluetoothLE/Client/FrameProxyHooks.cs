@@ -14,11 +14,9 @@ internal static class FrameProxyHooks
         int mtu,
         HubHandshakeOptions? options,
         CancellationToken cancellationToken,
-        Func<ushort, bool, CancellationToken, Task<Shiny.BluetoothLE.L2CapChannel>>? openL2Cap = null,
-        Func<CancellationToken, Task<int>>? relink = null,
-        SharedFileChannel? sharedFiles = null
+        Func<CancellationToken, Task<int>>? relink = null
     ) => proxy.ConnectExternal(
-        events => new FrameClientTransport(proxy.Services.Options, new DelegateFrameLink(write, mtu, openL2Cap, relink, sharedFiles), events, proxy.Logger),
+        events => new FrameClientTransport(proxy.Services.Options, new DelegateFrameLink(write, mtu, relink), events, proxy.Logger),
         options,
         cancellationToken
     );

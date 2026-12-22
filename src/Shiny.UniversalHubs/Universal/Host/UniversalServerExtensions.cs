@@ -133,7 +133,7 @@ public sealed class UniversalServerBuilder
 
 
     /// <summary>
-    /// The server's own settings, shared by every hub and transport: LocalName, HostId, resume, file transfers, media channels
+    /// The server's own settings, shared by every hub and transport: LocalName, HostId, resume, limits
     /// </summary>
     public UniversalServerBuilder Configure(Action<UniversalServerOptions> configure)
     {

@@ -73,13 +73,6 @@ public class ScenarioHub(ScenarioHostState state, UniversalServerOptions server,
         }
     }
 
-    public async Task<HostFileReport> CreateFile(string fileName, long size)
-    {
-        var path = state.PathOf(fileName);
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        await ScenarioFiles.WriteRandom(path, size).ConfigureAwait(false);
-        return await ScenarioFiles.Describe(path).ConfigureAwait(false);
-    }
 
     public async Task<HostFileReport> TakeFile(HubFile file)
     {
@@ -121,10 +114,6 @@ public class ScenarioHub(ScenarioHostState state, UniversalServerOptions server,
         return Task.FromResult(media);
     }
 
-    public Task<HostFileReport> DescribeFile(string fileName) => ScenarioFiles.Describe(state.PathOf(fileName));
-
-    public Task<bool> WaitForTransfer(string fileName, HubTransferDirection direction, int timeoutMs)
-        => state.WaitForTransfer(fileName, direction, TimeSpan.FromMilliseconds(timeoutMs));
 
     public Task<string?> LastDisconnect(string clientName) => Task.FromResult(state.LastDisconnect(clientName));
 
@@ -152,36 +141,14 @@ public class ScenarioHub(ScenarioHostState state, UniversalServerOptions server,
 
 
 /// <summary>
-/// What the scenario host saw - transfers finishing, clients leaving - and the media echo: every packet a client sends
-/// on its media channel comes straight back. Resolve it once at startup (<see cref="ScenarioHostExtensions.StartScenarioHost"/>)
-/// so it is listening before the first client arrives.
+/// What the scenario host saw - clients coming and leaving. Resolve it once at startup
+/// (<see cref="ScenarioHostExtensions.StartScenarioHost"/>) so it is listening before the first client arrives.
 /// </summary>
 public sealed class ScenarioHostState
 {
-    readonly UniversalServerOptions server;
-    readonly ConcurrentDictionary<string, TaskCompletionSource> transfers = new();
     readonly ConcurrentDictionary<string, string> disconnects = new();
     readonly ConcurrentDictionary<string, string> clients = new();
-    readonly ConcurrentDictionary<string, int> progress = new();
     string? activity;
-
-
-    public ScenarioHostState(UniversalServerOptions server, IUniversalHubHost host, IHubContext<ScenarioHub> hub)
-    {
-        this.server = server;
-        host.FileTransferred += (_, e) =>
-        {
-            this.Transfer(e.FileName, e.Direction).TrySetResult();
-            this.progress.TryRemove($"{e.Direction}:{e.FileName}", out int _);
-            this.Activity($"{e.Client?.Name ?? e.PeerIdentifier}: {Verb(e.Direction)} {e.FileName} done ({e.BytesTransferred / 1024} KB in {e.Elapsed.TotalSeconds:0.0}s)");
-        };
-        host.FileTransferProgress += (_, e) => this.OnProgress(e);
-        hub.MediaChannelOpened += (_, e) =>
-        {
-            this.Activity("media channel opened - echoing");
-            _ = Echo(e.Channel);
-        };
-    }
 
 
     /// <summary>
@@ -208,26 +175,6 @@ public sealed class ScenarioHostState
     }
 
 
-    public string FilesDirectory => this.server.FileTransfers?.RootDirectory
-        ?? throw new InvalidOperationException("The scenario host needs file transfers enabled");
-
-    public string PathOf(string fileName) => Path.Combine(this.FilesDirectory, Path.GetFileName(fileName));
-
-
-    public async Task<bool> WaitForTransfer(string fileName, HubTransferDirection direction, TimeSpan timeout)
-    {
-        try
-        {
-            await this.Transfer(fileName, direction).Task.WaitAsync(timeout).ConfigureAwait(false);
-            return true;
-        }
-        catch (TimeoutException)
-        {
-            return false;
-        }
-    }
-
-
     public void OnDisconnected(HubConnection connection, HubDisconnect disconnect)
     {
         if (connection.Client.Name is { } clientName)
@@ -238,47 +185,17 @@ public sealed class ScenarioHostState
     }
 
 
-    void OnProgress(HubFileProgressEventArgs e)
-    {
-        // one report per whole percent per file - progress fires per chunk
-        var percent = (int)Math.Floor((e.Progress.Fraction ?? 0) * 100);
-        var key = $"{e.Direction}:{e.FileName}";
-        var previous = this.progress.GetOrAdd(key, -1);
-        if (previous != percent && this.progress.TryUpdate(key, percent, previous))
-            this.Activity($"{e.Client?.Name ?? e.PeerIdentifier}: {Verb(e.Direction)} {e.FileName} {percent}%");
-    }
-
-
     void Activity(string what)
     {
         Volatile.Write(ref this.activity, $"{DateTimeOffset.Now:HH:mm:ss} {what}");
         this.Changed?.Invoke();
     }
 
-    static string Verb(HubTransferDirection direction) => direction == HubTransferDirection.Upload ? "upload" : "download";
 
     static string TransportName(HubConnection connection)
         => connection.Transport?.GetType().Name.Replace("HostTransport", "") ?? "an external link";
 
     public string? LastDisconnect(string clientName) => this.disconnects.TryGetValue(clientName, out var how) ? how : null;
-
-
-    TaskCompletionSource Transfer(string fileName, HubTransferDirection direction)
-        => this.transfers.GetOrAdd($"{direction}:{fileName}", _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
-
-
-    static async Task Echo(IHubMediaChannel channel)
-    {
-        try
-        {
-            await foreach (var packet in channel.Receive(CancellationToken.None).ConfigureAwait(false))
-                await channel.Send(packet, CancellationToken.None).ConfigureAwait(false);
-        }
-        catch
-        {
-            // the channel closed under us - nothing to echo to
-        }
-    }
 }
 
 
@@ -286,7 +203,7 @@ public static class ScenarioHostExtensions
 {
     /// <summary>
     /// The scenario host's own services. Call beside AddUniversalServer, whose builder adds the hub itself:
-    /// <c>.AddHub&lt;ScenarioHub&gt;(ScenarioConstants.HubName, ...)</c> with file transfers and media channels enabled.
+    /// <c>.AddHub&lt;ScenarioHub&gt;(ScenarioConstants.HubName, ...)</c>.
     /// </summary>
     public static IServiceCollection AddScenarioHost(this IServiceCollection services)
     {
@@ -315,15 +232,6 @@ public static class ScenarioHostExtensions
         ValueTask.FromResult(HubAcceptResult.Accept(new Dictionary<string, string> { [AcceptedBy] = ctx.Transport.DisplayName }))
     );
 
-    /// <summary>
-    /// The server settings the scenarios need: file transfers into <paramref name="filesDirectory"/> (large enough for
-    /// the biggest scenario) and media channels
-    /// </summary>
-    public static void ConfigureForScenarios(this UniversalServerOptions options, string filesDirectory)
-    {
-        options.EnableFileTransfers(filesDirectory, ft => ft.MaxUploadSize = ScenarioConstants.MaxUploadSize);
-        options.EnableMediaChannels(maxPacketSize: ScenarioConstants.MaxMediaPacketSize);
-    }
 }
 
 

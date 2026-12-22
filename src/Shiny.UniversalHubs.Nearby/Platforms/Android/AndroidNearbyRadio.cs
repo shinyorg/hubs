@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using Android.App;
 using Android.Gms.Common;
 using Android.Gms.Extensions;
@@ -26,16 +25,10 @@ namespace Shiny.UniversalHubs;
 /// </summary>
 internal sealed class AndroidNearbyRadio(AndroidPlatform platform, ILogger<AndroidNearbyRadio>? logger = null) : INearbyRadio
 {
-    // Payload.Type and PayloadTransferUpdate.Status
+    // Payload.Type
     const int PayloadBytes = 1;
-    const int PayloadFile = 2;
-    const int TransferSuccess = 1;
-    const int TransferFailure = 2;
-    const int TransferInProgress = 3;
 
     readonly IConnectionsClient client = NearbyClass.GetConnectionsClient(Application.Context);
-    readonly ConcurrentDictionary<long, Payload> incomingFiles = new();
-    readonly ConcurrentDictionary<long, ParcelFileDescriptor> outgoingFiles = new();
     INearbyRadioListener listener = null!;
     Lifecycle lifecycle = null!;
     Discovery discovery = null!;
@@ -80,44 +73,11 @@ internal sealed class AndroidNearbyRadio(AndroidPlatform platform, ILogger<Andro
 
     public void Disconnect(string endpointId) => this.client.DisconnectFromEndpoint(endpointId);
 
-    public void CancelFile(long payloadId) => _ = this.Quietly(this.client.CancelPayload(payloadId), "cancel a file");
-
 
     public void SendBytes(string endpointId, byte[] data)
     {
         // Nearby sends an endpoint's payloads in the order they are handed over - a failure means the connection is going
         _ = this.Quietly(this.client.SendPayload(endpointId, Payload.FromBytes(data)), "send");
-    }
-
-
-    public long SendFile(string endpointId, string path)
-    {
-        var pfd = ParcelFileDescriptor.Open(new Java.IO.File(path), ParcelFileMode.ReadOnly)
-            ?? throw new IOException($"Could not open {path}");
-        var payload = Payload.FromFile(pfd);
-        var id = payload.Id;
-        this.outgoingFiles[id] = pfd;
-        _ = this.SendFilePayload(endpointId, id, payload);
-        return id;
-    }
-
-
-    async Task SendFilePayload(string endpointId, long id, Payload payload)
-    {
-        try
-        {
-            await this.client.SendPayload(endpointId, payload).AsAsync();
-        }
-        catch (Exception ex)
-        {
-            // no transfer update follows a payload Nearby refused - say it failed, or the send waits forever
-            logger?.LogDebug(ex, "Nearby could not send a file");
-            if (this.outgoingFiles.TryRemove(id, out var pfd))
-            {
-                CloseQuietly(pfd);
-                this.listener.FileTransfer(endpointId, id, 0, 0, NearbyTransferStatus.Failure, null);
-            }
-        }
     }
 
 
@@ -145,117 +105,16 @@ internal sealed class AndroidNearbyRadio(AndroidPlatform platform, ILogger<Andro
 
     void Received(string endpointId, Payload payload)
     {
-        switch (payload.PayloadType)
+        if (payload.PayloadType == PayloadBytes)
         {
-            case PayloadBytes:
-                if (payload.AsBytes() is { } bytes)
-                    this.listener.BytesReceived(endpointId, bytes);
-                break;
-
-            case PayloadFile:
-                // it arrives over time - its transfer updates say when it's done
-                this.incomingFiles[payload.Id] = payload;
-                break;
-        }
-    }
-
-
-    void Updated(string endpointId, PayloadTransferUpdate update)
-    {
-        var id = update.PayloadId;
-        var outgoing = this.outgoingFiles.ContainsKey(id);
-        if (!outgoing && !this.incomingFiles.ContainsKey(id))
-            return;   // a BYTES payload
-
-        var status = update.TransferStatus switch
-        {
-            TransferSuccess => NearbyTransferStatus.Success,
-            TransferFailure => NearbyTransferStatus.Failure,
-            TransferInProgress => NearbyTransferStatus.InProgress,
-            _ => NearbyTransferStatus.Canceled
-        };
-
-        var transferred = update.BytesTransferred;
-        var total = update.TotalBytes;
-        if (status == NearbyTransferStatus.InProgress)
-        {
-            this.listener.FileTransfer(endpointId, id, transferred, total, status, null);
-        }
-        else if (outgoing)
-        {
-            if (this.outgoingFiles.TryRemove(id, out var pfd))
-                CloseQuietly(pfd);
-            this.listener.FileTransfer(endpointId, id, transferred, total, status, null);
-        }
-        else if (this.incomingFiles.TryRemove(id, out var payload) && status == NearbyTransferStatus.Success)
-        {
-            // this runs on the main thread - copying a big file here would freeze the app. The link matches a file to its
-            // name by payload id, so the success landing after later messages changes nothing.
-            _ = Task.Run(() =>
-            {
-                var path = this.TakeFile(payload);
-                this.listener.FileTransfer(endpointId, id, transferred, total, path == null ? NearbyTransferStatus.Failure : NearbyTransferStatus.Success, path);
-            });
+            if (payload.AsBytes() is { } bytes)
+                this.listener.BytesReceived(endpointId, bytes);
         }
         else
         {
-            this.listener.FileTransfer(endpointId, id, transferred, total, status == NearbyTransferStatus.Success ? NearbyTransferStatus.Failure : status, null);
+            // a file or stream - hubs send neither
+            _ = this.Quietly(this.client.CancelPayload(payload.Id), "cancel a payload");
         }
-    }
-
-
-    void CloseQuietly(ParcelFileDescriptor pfd)
-    {
-        try
-        {
-            pfd.Close();
-        }
-        catch (Exception ex)
-        {
-            logger?.LogDebug(ex, "Could not close a sent Nearby file");
-        }
-    }
-
-
-    /// <summary>
-    /// Moves a received file out of Nearby's folder into one the link owns
-    /// </summary>
-    string? TakeFile(Payload payload)
-    {
-        var target = Path.Combine(Path.GetTempPath(), "shiny-nearby-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            var file = payload.AsFile();
-            if (file?.AsUri() is { } uri)
-            {
-                var resolver = Application.Context.ContentResolver!;
-                using (var input = resolver.OpenInputStream(uri) ?? throw new IOException("The received file can't be read"))
-                using (var output = File.Create(target))
-                    input.CopyTo(output);
-
-                try
-                {
-                    resolver.Delete(uri, null, null);
-                }
-                catch (Exception ex)
-                {
-                    logger?.LogDebug(ex, "Could not delete Nearby's copy of a received file");
-                }
-                return target;
-            }
-            if (file?.AsParcelFileDescriptor() is { } pfd)
-            {
-                using (var input = new Android.Runtime.InputStreamInvoker(new ParcelFileDescriptor.AutoCloseInputStream(pfd)))
-                using (var output = File.Create(target))
-                    input.CopyTo(output);
-                return target;
-            }
-        }
-        catch (Exception ex)
-        {
-            logger?.LogWarning(ex, "Could not take a received Nearby file");
-        }
-        return null;
     }
 
 
@@ -310,6 +169,9 @@ internal sealed class AndroidNearbyRadio(AndroidPlatform platform, ILogger<Andro
     sealed class Payloads(AndroidNearbyRadio radio) : PayloadCallback
     {
         public override void OnPayloadReceived(string endpointId, Payload payload) => radio.Received(endpointId, payload);
-        public override void OnPayloadTransferUpdate(string endpointId, PayloadTransferUpdate update) => radio.Updated(endpointId, update);
+        public override void OnPayloadTransferUpdate(string endpointId, PayloadTransferUpdate update)
+        {
+            // only BYTES payloads are taken, and they arrive whole
+        }
     }
 }

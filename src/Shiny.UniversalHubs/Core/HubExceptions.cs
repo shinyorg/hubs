@@ -76,8 +76,3 @@ public class HubDisconnectedException(string message, HubDisconnect? disconnect 
     public string? Reason => this.Disconnect?.Description;
 }
 
-
-/// <summary>
-/// The connected host does not serve file transfers (disabled, or L2CAP is unavailable on its platform)
-/// </summary>
-public class HubFileTransferNotSupportedException(string message) : HubException(message);

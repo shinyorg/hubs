@@ -5,7 +5,7 @@ namespace Shiny.UniversalHubs;
 
 /// <summary>
 /// Carries a hub client's calls over a transport other than BLE (Wi-Fi, ...). Created per connection by
-/// <see cref="HubProxy.ConnectExternal"/>; the generated proxy, events and file methods work unchanged on top of it.
+/// <see cref="HubProxy.ConnectExternal"/>; the generated proxy and its events work unchanged on top of it.
 /// </summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
 public interface IHubConnectionTransport
@@ -39,29 +39,9 @@ public interface IHubConnectionTransport
         => throw new NotSupportedException("This transport can't rename a client");
 
     /// <summary>
-    /// Whether this connection can move files
-    /// </summary>
-    bool CanTransferFiles { get; }
-
-    Task<HubFileTransferResult> Upload(Stream source, long length, string remoteFileName, IProgress<HubTransferProgress>? progress, CancellationToken cancellationToken);
-    Task<HubFileTransferResult> Download(string remoteFileName, Stream destination, IProgress<HubTransferProgress>? progress, CancellationToken cancellationToken);
-
-    /// <summary>
     /// The app is leaving - tell the host and close. Not called when the transport reported the close itself.
     /// </summary>
     Task Close(CancellationToken cancellationToken);
-
-    /// <summary>
-    /// Whether this connection can open a media channel
-    /// </summary>
-    bool CanOpenMediaChannel => false;
-
-    /// <summary>
-    /// Opens this connection's media channel. HubProxy serializes the calls, returns an open channel it already has
-    /// instead of calling again, and closes the channel when the connection ends.
-    /// </summary>
-    Task<IHubMediaChannel> OpenMediaChannel(CancellationToken cancellationToken)
-        => throw new NotSupportedException("This transport can't open a media channel");
 
     /// <summary>
     /// Whether a client that pairs (<c>o.Pairing(...)</c>) can use this link: it talks to the host over a secure link only.

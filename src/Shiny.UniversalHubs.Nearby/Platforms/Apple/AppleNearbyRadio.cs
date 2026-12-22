@@ -23,8 +23,7 @@ internal sealed unsafe partial class AppleNearbyRadio : INearbyRadio
         ConnectionInitiated = 4,
         ConnectionResult = 5,
         Disconnected = 6,
-        BytesReceived = 7,
-        FileTransfer = 8
+        BytesReceived = 7
     }
 
     // there is one NearbyConnections client per app, so one radio
@@ -103,8 +102,6 @@ internal sealed unsafe partial class AppleNearbyRadio : INearbyRadio
     }
 
 
-    public long SendFile(string endpointId, string path) => snb_send_file(endpointId, path);
-    public void CancelFile(long payloadId) => snb_cancel(payloadId);
     public void Disconnect(string endpointId) => snb_disconnect(endpointId);
 
 
@@ -158,10 +155,6 @@ internal sealed unsafe partial class AppleNearbyRadio : INearbyRadio
             case Event.BytesReceived:
                 this.listener.BytesReceived(id, data.ToArray());
                 break;
-
-            case Event.FileTransfer:
-                this.listener.FileTransfer(id, a, b, c, (NearbyTransferStatus)status, data.IsEmpty ? null : Encoding.UTF8.GetString(data));
-                break;
         }
     }
 
@@ -212,12 +205,6 @@ internal sealed unsafe partial class AppleNearbyRadio : INearbyRadio
 
     [LibraryImport(Library, StringMarshalling = StringMarshalling.Utf8)]
     private static partial void snb_send_bytes(string endpointId, byte* data, int length);
-
-    [LibraryImport(Library, StringMarshalling = StringMarshalling.Utf8)]
-    private static partial long snb_send_file(string endpointId, string path);
-
-    [LibraryImport(Library)]
-    private static partial void snb_cancel(long payloadId);
 
     [LibraryImport(Library, StringMarshalling = StringMarshalling.Utf8)]
     private static partial void snb_disconnect(string endpointId);

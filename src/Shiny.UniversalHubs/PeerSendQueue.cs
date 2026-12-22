@@ -110,11 +110,6 @@ internal sealed class PeerSendQueue(long maxQueuedBytes)
     /// </summary>
     public bool TryAddEncoded(ReadOnlyMemory<byte> message) => this.TryAdd(new Item(Lane.Messages, default, message, null));
 
-    /// <summary>
-    /// Queues a file's frame - <paramref name="sent"/> completes once it has gone out
-    /// </summary>
-    public bool TryAddFile(ReadOnlyMemory<byte> frame, TaskCompletionSource? sent) => this.TryAdd(new Item(Lane.Files, default, frame, sent));
-
 
     /// <summary>
     /// Queues part of a file or a live packet - <paramref name="sent"/> completes once it has gone out. Its sender waits for

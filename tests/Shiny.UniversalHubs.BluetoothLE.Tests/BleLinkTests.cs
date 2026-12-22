@@ -157,35 +157,22 @@ public class BleLinkTests : IAsyncLifetime
     readonly FakeHostingManager hosting = new();
     readonly HubProtocolOptions options = new() { RequestTimeout = TimeSpan.FromSeconds(5) };
     readonly BleConnectionTracker tracker = new();
-    readonly string files = Path.Combine(Path.GetTempPath(), "uh-ble-link", Guid.NewGuid().ToString("N"));
     ServiceProvider services = null!;
     FakeBlePeripheral peripheral = null!;
 
 
     public ValueTask InitializeAsync() => ValueTask.CompletedTask;
 
-    public async ValueTask DisposeAsync()
-    {
-        await this.services.DisposeAsync();
-        if (Directory.Exists(this.files))
-            Directory.Delete(this.files, true);
-    }
+    public async ValueTask DisposeAsync() => await this.services.DisposeAsync();
 
 
-    async Task Start(bool link = true, bool media = true)
+    async Task Start(bool link = true)
     {
-        Directory.CreateDirectory(this.files);
         this.services = new ServiceCollection()
             .AddSingleton<HubLog>()
             .AddSingleton<IBleHostingManager>(this.hosting)
             .AddUniversalServer(server => server
-                .Configure(o =>
-                {
-                    o.LocalName = "Host";
-                    o.EnableFileTransfers(this.files);
-                    if (media)
-                        o.EnableMediaChannels(64 * 1024);
-                })
+                .Configure(o => o.LocalName = "Host")
                 .Protocol(o => o.RequestTimeout = this.options.RequestTimeout)
                 .BluetoothLE(o =>
                 {
@@ -266,7 +253,7 @@ public class BleLinkTests : IAsyncLifetime
 
 
     [Fact]
-    public async Task LinkCarriesLatencySignalFilesAndMedia()
+    public async Task LinkCarriesLatencyAndSignal()
     {
         await this.Start();
         var client = await this.Connect<ITestHub>(TestChar, TestChar);
@@ -274,29 +261,6 @@ public class BleLinkTests : IAsyncLifetime
         Assert.True(client.CanMeasureLatency);
         Assert.True(await client.MeasureLatency(TestContext.Current.CancellationToken) > TimeSpan.Zero);
         Assert.Equal(-61, await client.ReadSignalStrength(TestContext.Current.CancellationToken));
-
-        var source = Path.Combine(this.files, "source.bin");
-        var bytes = new byte[100_000];
-        Random.Shared.NextBytes(bytes);
-        await File.WriteAllBytesAsync(source, bytes, TestContext.Current.CancellationToken);
-        await client.UploadFile(source, "up.bin", cancellationToken: TestContext.Current.CancellationToken);
-        Assert.Equal(bytes, await File.ReadAllBytesAsync(Path.Combine(this.files, "up.bin"), TestContext.Current.CancellationToken));
-
-        var back = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
-        await client.DownloadFile("up.bin", back, cancellationToken: TestContext.Current.CancellationToken);
-        Assert.Equal(bytes, await File.ReadAllBytesAsync(back, TestContext.Current.CancellationToken));
-        File.Delete(back);
-
-        // media rides the same link - no second L2CAP channel
-        var hub = this.services.GetRequiredService<IHubContext<TestHub>>();
-        var opened = new TaskCompletionSource<IHubMediaChannel>();
-        hub.MediaChannelOpened += (_, e) => opened.TrySetResult(e.Channel);
-        var media = await client.OpenMediaChannel(TestContext.Current.CancellationToken);
-        var hostEnd = await opened.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        await media.Send(new byte[] { 1, 2, 3 }, TestContext.Current.CancellationToken);
-        await using var reader = hostEnd.Receive(TestContext.Current.CancellationToken).GetAsyncEnumerator(TestContext.Current.CancellationToken);
-        Assert.True(await reader.MoveNextAsync());
-        Assert.Equal(new byte[] { 1, 2, 3 }, reader.Current.ToArray());
         Assert.Single(this.peripheral.Links);
     }
 

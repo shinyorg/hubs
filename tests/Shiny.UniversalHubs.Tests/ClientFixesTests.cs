@@ -33,11 +33,31 @@ public class ClientFixesTests : IDisposable
     }
 
 
+    // ---- older hosts ----
+
+    // a 4.0.0 host still sends the fields of the file and media API that is gone: they are read past
+    [Fact]
+    public void RepliesWithTheRetiredFileAndMediaFieldsStillRead()
+    {
+        var peer = System.Text.Json.JsonSerializer.Deserialize(
+            """{"accepted":true,"reason":null,"hostName":"Host","hostId":"host-1","files":true,"mediaMaxPacketSize":65536,"resumeToken":"token","resumeWindowSeconds":30}""",
+            PeerJsonContext.Default.PeerHandshakeReply
+        )!;
+        Assert.Equal(new PeerHandshakeReply(true, null, "Host", "host-1", "token", 30), peer);
+
+        var ble = System.Text.Json.JsonSerializer.Deserialize(
+            """{"Accepted":true,"Reason":null,"HostName":"Host","FileTransferPsm":129,"FileTransferSecure":false,"MediaChannelPsm":131,"MediaChannelSecure":false,"MediaToken":"abc","MediaMaxPacketSize":65536,"ResumeToken":"token","ResumeWindowSeconds":30}""",
+            HubProtocolJsonContext.Default.HandshakeAck
+        )!;
+        Assert.Equal(new HandshakeAck(true, null, "Host", "token", 30), ble);
+    }
+
+
     // ---- resume ----
 
     static byte[] Reply(uint id, bool accepted, string? reason = null) => PeerProtocol.Encode(
         PeerMessageKind.HandshakeReply, id, null,
-        new PeerHandshakeReply(accepted, reason, "Host", "host-1", false, null, "token", 30),
+        new PeerHandshakeReply(accepted, reason, "Host", "host-1", "token", 30),
         PeerJsonContext.Default.PeerHandshakeReply
     );
 
@@ -205,9 +225,6 @@ public class ClientFixesTests : IDisposable
                 this.RaiseReceived(reply);
         }
 
-        public override Task SendFile(string path, string name, Action<double>? progress, CancellationToken cancellationToken)
-            => throw new NotSupportedException();
-
         public void Drop() => this.RaiseClosed();
 
         public override void Dispose()
@@ -265,7 +282,7 @@ public class ClientFixesTests : IDisposable
         {
             if (duringHandshake != null)
                 await duringHandshake();
-            return new HandshakeAck(true, null, "Host", 0, false);
+            return new HandshakeAck(true, null, "Host");
         }
 
         public Task<ReadOnlyMemory<byte>> Invoke(string method, byte[] arguments, CancellationToken cancellationToken)
@@ -273,14 +290,6 @@ public class ClientFixesTests : IDisposable
 
         public IAsyncEnumerable<ReadOnlyMemory<byte>> Stream(string method, byte[] arguments, CancellationToken cancellationToken)
             => System.Linq.AsyncEnumerable.Empty<ReadOnlyMemory<byte>>();
-
-        public bool CanTransferFiles => false;
-
-        public Task<HubFileTransferResult> Upload(Stream source, long length, string remoteFileName, IProgress<HubTransferProgress>? progress, CancellationToken cancellationToken)
-            => throw new NotSupportedException();
-
-        public Task<HubFileTransferResult> Download(string remoteFileName, Stream destination, IProgress<HubTransferProgress>? progress, CancellationToken cancellationToken)
-            => throw new NotSupportedException();
 
         public Task Close(CancellationToken cancellationToken) => Task.CompletedTask;
     }

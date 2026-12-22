@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Reactive.Disposables;
 using System.Reactive.Linq;
 using System.Threading.Channels;
@@ -21,10 +20,6 @@ internal sealed class NearbyLink : INearbyRadioListener
     readonly Dictionary<string, NearbyRemote> remotes = new(StringComparer.Ordinal);
     readonly Dictionary<string, NearbyEndpointInfo> found = new(StringComparer.Ordinal);
     readonly List<IObserver<NearbySighting>> discovering = new();
-    readonly ConcurrentDictionary<long, OutgoingFile> outgoing = new();
-    readonly ConcurrentDictionary<long, IncomingFile> incoming = new();
-    // held while a file starts sending and while a file update is matched, so an early update finds its outgoing file
-    readonly object fileGate = new();
     readonly int maxMessageSize;
     Advertisement? advertisement;
     (string ServiceId, NearbyStrategy Strategy)? service;
@@ -32,26 +27,18 @@ internal sealed class NearbyLink : INearbyRadioListener
 
 
     /// <summary>
-    /// Incoming files a remote may have announced or started without both halves (name and file) arriving yet
-    /// </summary>
-    internal const int MaxPendingFilesPerRemote = 32;
-
-    /// <summary>
-    /// Room for the peer-link framing around the largest payload or media packet
+    /// Room for the peer-link framing around the largest payload
     /// </summary>
     internal const int MessageHeadroom = 64 * 1024;
 
 
-    public NearbyLink(INearbyRadio radio, ILogger<NearbyLink>? logger = null, HubProtocolOptions? protocol = null, UniversalServerOptions? server = null)
+    public NearbyLink(INearbyRadio radio, ILogger<NearbyLink>? logger = null, HubProtocolOptions? protocol = null)
     {
         this.radio = radio;
         this.logger = logger;
 
-        // a message reassembled from Part frames is never bigger than a payload or media packet - past that it's an attack
-        this.maxMessageSize = Math.Max(
-            protocol?.MaxPayloadSize ?? new HubProtocolOptions().MaxPayloadSize,
-            server?.MediaChannels?.MaxPacketSize ?? 0
-        ) + MessageHeadroom;
+        // a message reassembled from Part frames is never bigger than a payload and its framing - past that it's an attack
+        this.maxMessageSize = (protocol?.MaxPayloadSize ?? new HubProtocolOptions().MaxPayloadSize) + MessageHeadroom;
 
         radio.Start(this);
 
@@ -397,79 +384,6 @@ internal sealed class NearbyLink : INearbyRadioListener
     });
 
 
-    public void FileTransfer(string endpointId, long payloadId, long transferred, long total, NearbyTransferStatus status, string? receivedPath) => this.Post(() =>
-    {
-        OutgoingFile? sending;
-        lock (this.fileGate)
-            this.outgoing.TryGetValue(payloadId, out sending);
-
-        if (sending != null)
-        {
-            switch (status)
-            {
-                case NearbyTransferStatus.InProgress:
-                    sending.Progress?.Invoke(total <= 0 ? 0 : (double)transferred / total);
-                    break;
-
-                case NearbyTransferStatus.Success:
-                    sending.Progress?.Invoke(1);
-                    sending.Done.TrySetResult();
-                    break;
-
-                default:
-                    sending.Done.TrySetException(new HubException($"The file transfer {(status == NearbyTransferStatus.Canceled ? "was canceled" : "failed")}"));
-                    break;
-            }
-            return;
-        }
-
-        // an incoming file from a device this link has forgotten (or never knew) - nobody will ever name it
-        NearbyRemote? remote;
-        lock (this.gate)
-            this.remotes.TryGetValue(endpointId, out remote);
-        if (remote == null)
-        {
-            DeleteQuietly(receivedPath);
-            return;
-        }
-
-        // an incoming file: the name frame may come before or after the payload - whichever is second delivers it
-        if (!this.incoming.TryGetValue(payloadId, out var file))
-        {
-            if (this.PendingFiles(remote) >= MaxPendingFilesPerRemote)
-            {
-                this.logger?.LogWarning("Dropping {Endpoint}: too many unfinished Nearby files", endpointId);
-                DeleteQuietly(receivedPath);
-                this.radio.CancelFile(payloadId);
-                this.radio.Disconnect(endpointId);
-                this.Forget(remote, new HubProtocolException("Too many unfinished files"));
-                return;
-            }
-            file = this.incoming.GetOrAdd(payloadId, _ => new IncomingFile());
-        }
-        file.Endpoint = endpointId;
-        switch (status)
-        {
-            case NearbyTransferStatus.InProgress:
-                if (file.Channel != null && file.Name != null && total > 0)
-                    file.Channel.FileProgress(file.Name, (double)transferred / total);
-                break;
-
-            case NearbyTransferStatus.Success:
-                file.Path = receivedPath;
-                file.Done = true;
-                this.TryDeliver(payloadId, file);
-                break;
-
-            default:
-                file.Error = new HubException("The file did not arrive");
-                file.Done = true;
-                this.TryDeliver(payloadId, file);
-                break;
-        }
-    });
-
-
     // ---- channels ----
 
     internal void Send(NearbyChannel channel, byte[] message)
@@ -479,49 +393,6 @@ internal sealed class NearbyLink : INearbyRadioListener
         {
             foreach (var frame in NearbyProtocol.Split(channel.Mine, channel.Id, message))
                 this.Send(channel.Remote, frame);
-        }
-    }
-
-
-    internal async Task SendFile(NearbyChannel channel, string path, string name, Action<double>? progress, CancellationToken cancellationToken)
-    {
-        var file = new OutgoingFile(channel.Remote, progress);
-        long id;
-        lock (channel.SendLock)
-        {
-            // registered before an update for it can be matched - the radio may report on it before SendFile returns
-            lock (this.fileGate)
-            {
-                id = this.radio.SendFile(channel.Remote.EndpointId, path);
-                this.outgoing[id] = file;
-            }
-            try
-            {
-                this.Send(channel.Remote, NearbyProtocol.FileNameFrame(channel.Mine, channel.Id, id, name));
-            }
-            catch
-            {
-                this.outgoing.TryRemove(id, out _);
-                this.radio.CancelFile(id);
-                throw;
-            }
-        }
-
-        // the connection may have gone just before the file was registered - Forget didn't see it then
-        lock (this.gate)
-        {
-            if (!this.remotes.TryGetValue(channel.Remote.EndpointId, out var current) || current != channel.Remote)
-                file.Done.TrySetException(new HubDisconnectedException("The Nearby connection has ended"));
-        }
-
-        try
-        {
-            using var reg = cancellationToken.Register(() => this.radio.CancelFile(id));
-            await file.Done.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            this.outgoing.TryRemove(id, out _);
         }
     }
 
@@ -628,26 +499,6 @@ internal sealed class NearbyLink : INearbyRadioListener
                 this.LingerOrHangUp(remote);
                 break;
 
-            case NearbyFrameKind.FileName:
-                if (body.Length < 8)
-                    return;
-
-                var payloadId = System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(body.Span);
-                if (!this.incoming.TryGetValue(payloadId, out var file))
-                {
-                    if (this.PendingFiles(remote) >= MaxPendingFilesPerRemote)
-                        throw new HubProtocolException("Too many unfinished files");
-                    file = this.incoming.GetOrAdd(payloadId, _ => new IncomingFile());
-                }
-                file.Endpoint = remote.EndpointId;
-                file.Name = System.Text.Encoding.UTF8.GetString(body.Span[8..]);
-
-                // a file for a channel that has already closed is deleted once it arrives
-                file.Channel = channel;
-                file.Discard = channel == null;
-                this.TryDeliver(payloadId, file);
-                break;
-
             default:
                 this.logger?.LogDebug("Ignoring Nearby frame {Kind} from {Endpoint}", kind, remote.EndpointId);
                 break;
@@ -729,25 +580,6 @@ internal sealed class NearbyLink : INearbyRadioListener
     }
 
 
-    void TryDeliver(long payloadId, IncomingFile file)
-    {
-        if (!file.Done || file.Name == null || (file.Channel == null && !file.Discard))
-            return;
-
-        if (!this.incoming.TryRemove(payloadId, out _))
-            return;
-
-        // nobody to hand it to - the file is this link's, so it goes
-        if (file.Channel == null || file.Channel.IsClosed)
-            DeleteQuietly(file.Path);
-        else
-            file.Channel.FileReceived(file.Name, file.Path, file.Error);
-    }
-
-
-    int PendingFiles(NearbyRemote remote) => this.incoming.Values.Count(x => x.Endpoint == remote.EndpointId || x.Channel?.Remote == remote);
-
-
     void GiveUp(NearbyRemote remote, bool requested)
     {
         if (!requested)
@@ -755,22 +587,6 @@ internal sealed class NearbyLink : INearbyRadioListener
 
         this.radio.Disconnect(remote.EndpointId);
         this.Forget(remote, null);
-    }
-
-
-    static void DeleteQuietly(string? path)
-    {
-        if (path == null)
-            return;
-
-        try
-        {
-            File.Delete(path);
-        }
-        catch
-        {
-            // a temp file - nothing more to do
-        }
     }
 
 
@@ -824,20 +640,6 @@ internal sealed class NearbyLink : INearbyRadioListener
 
         foreach (var channel in channels)
             channel.Closed();
-
-        foreach (var (id, file) in this.incoming.Where(x => x.Value.Endpoint == remote.EndpointId || x.Value.Channel?.Remote == remote).ToList())
-        {
-            if (this.incoming.TryRemove(id, out _))
-                DeleteQuietly(file.Path);
-        }
-
-        // files on their way out to it will never hear how they went
-        var ending = error ?? new HubDisconnectedException("The Nearby connection has ended");
-        foreach (var (id, file) in this.outgoing.Where(x => x.Value.Remote == remote).ToList())
-        {
-            this.outgoing.TryRemove(id, out _);
-            file.Done.TrySetException(ending);
-        }
     }
 
 
@@ -881,27 +683,6 @@ internal sealed class NearbyLink : INearbyRadioListener
 
     sealed record Advertisement(Action<IPeerConnection, HubAcceptResult> Accepted, Func<NearbyAcceptRequest, Task<HubAcceptResult>>? Accept);
 
-    sealed class OutgoingFile(NearbyRemote remote, Action<double>? progress)
-    {
-        public NearbyRemote Remote => remote;
-        public Action<double>? Progress => progress;
-        public TaskCompletionSource Done { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    }
-
-    sealed class IncomingFile
-    {
-        public string? Endpoint { get; set; }
-        public NearbyChannel? Channel { get; set; }
-        public string? Name { get; set; }
-        public string? Path { get; set; }
-        public Exception? Error { get; set; }
-        public bool Done { get; set; }
-
-        /// <summary>
-        /// Named for a channel that had already closed - deleted when it arrives
-        /// </summary>
-        public bool Discard { get; set; }
-    }
 }
 
 
@@ -976,20 +757,9 @@ internal sealed class NearbyChannel(NearbyLink link, NearbyRemote remote, bool m
     }
 
 
-    public override Task SendFile(string path, string name, Action<double>? progress, CancellationToken cancellationToken)
-    {
-        if (this.IsClosed)
-            throw new HubDisconnectedException("The Nearby session has ended");
-
-        return link.SendFile(this, path, name, progress, cancellationToken);
-    }
-
-
     public override void Dispose() => link.Close(this);
 
     internal void Deliver(ReadOnlyMemory<byte> message) => this.RaiseReceived(message);
-    internal void FileProgress(string name, double fraction) => this.RaiseFileProgress(name, fraction);
-    internal void FileReceived(string name, string? path, Exception? error) => this.RaiseFileReceived(name, path, error);
     internal void Closed() => this.RaiseClosed();
     internal new bool IsClosed => base.IsClosed;
 }

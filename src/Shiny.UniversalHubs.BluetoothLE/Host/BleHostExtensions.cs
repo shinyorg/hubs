@@ -62,8 +62,8 @@ public static class BleHostExtensions
 
 
     /// <summary>
-    /// Serves this hub over Bluetooth LE: a write+notify characteristic in a GATT service, with files and media channels
-    /// over L2CAP. On Android, iOS and Mac Catalyst it adds the BLE hosting stack (AddBluetoothLeHosting); on plain .NET,
+    /// Serves this hub over Bluetooth LE: a write+notify characteristic in a GATT service, and the L2CAP link for devices
+    /// that can open one. On Android, iOS and Mac Catalyst it adds the BLE hosting stack (AddBluetoothLeHosting); on plain .NET,
     /// register an IBleHostingManager yourself.
     /// </summary>
     /// <param name="serviceUuid">

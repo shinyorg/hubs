@@ -145,7 +145,6 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
     public event EventHandler<HubConnectedClient>? ClientConnected;
     public event EventHandler<HubClientDisconnectedEventArgs>? ClientDisconnected;
     public event EventHandler<HubClientRenamedEventArgs>? ClientRenamed;
-    public event EventHandler<HubMediaChannelEventArgs>? MediaChannelOpened;
 
 
     /// <summary>
@@ -200,7 +199,6 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
 
         // what was under way on the old link can't be answered on it - the transport cancels it, and the client has
         // failed those calls itself
-        peer.CloseMedia();
         peer.Lanes?.Detach();
         this.Instances?.Dropped(peer);
         this.logger?.LogInformation("Holding {Client} on {Hub} for {Window} to resume: {Reason}", peer.Client, this.Name, this.ResumeWindow, disconnect);
@@ -234,7 +232,6 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
         var announced = peer.MarkGone();
         this.peers.TryRemove(new KeyValuePair<string, HostPeer>(peer.Id, peer));
         peer.Abort();
-        peer.CloseMedia();
         peer.Lanes?.Close(new HubDisconnectedException("The client has disconnected", disconnect));
         if (peer.Client == null || !this.RemoveConnection(peer))
             return;
@@ -670,8 +667,7 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
         {
             // the client saw the drop first - its old link is dead even though nothing reported it yet
             this.peers.TryRemove(new KeyValuePair<string, HostPeer>(peer.Id, peer));
-            peer.CloseMedia();
-            peer.Lanes?.Detach();
+                peer.Lanes?.Detach();
             // what outlives calls (a game's seat) hears the drop it would have heard had the host noticed first, so the
             // return that follows means something
             this.Instances?.Dropped(peer);
@@ -982,53 +978,6 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
         var item = new QueuedSend(FrameKind.HostRenamed, null, payload);
         await Task.WhenAll(this.ReadyPeers.ToList().Select(peer => this.Deliver(peer, item, cancellationToken))).ConfigureAwait(false);
     }
-
-
-    // ---- media channels ----
-
-    public IHubMediaChannel? GetMediaChannel(string connectionId)
-        => this.connections.TryGetValue(connectionId, out var peer) && peer.Media is { IsOpen: true } media ? media : null;
-
-
-    /// <summary>
-    /// Gives a connected client its media channel - replacing (and closing) any it had - and raises MediaChannelOpened.
-    /// Returns false when the client isn't connected.
-    /// </summary>
-    public bool AttachMediaChannel(string connectionId, IHubMediaChannel channel)
-    {
-        if (!this.connections.TryGetValue(connectionId, out var peer) || peer.Client is not { } client || peer.IsHeld)
-            return false;
-
-        if (channel is FramedMediaChannel framed)
-            framed.ConnectionId = peer.Id;
-
-        var previous = peer.SetMedia(channel);
-        if (previous != null && !ReferenceEquals(previous, channel))
-            _ = previous.DisposeAsync().AsTask();
-
-        // the client may have left between the lookup and SetMedia - OnPeerGone either saw the channel or we see it gone
-        if (!this.connections.TryGetValue(connectionId, out var current) || !ReferenceEquals(current, peer) || peer.IsHeld)
-        {
-            peer.CloseMedia();
-            return false;
-        }
-
-        _ = channel.Completion.ContinueWith(_ => peer.ClearMedia(channel), TaskScheduler.Default);
-        this.logger?.LogInformation("Client {Client} opened a media channel on {Hub}", client, this.Name);
-        try
-        {
-            this.MediaChannelOpened?.Invoke(this, new HubMediaChannelEventArgs(client, channel));
-        }
-        catch (Exception ex)
-        {
-            this.logger?.LogError(ex, "MediaChannelOpened handler failed for {Client}", client);
-        }
-        return true;
-    }
-
-
-    bool IHubEndpoint.MediaChannelOpened(string connectionId, IHubMediaChannel channel)
-        => this.AttachMediaChannel(connectionId, channel);
 
 
     // ---- IHubEndpoint: clients connected through another transport ----
@@ -1965,17 +1914,6 @@ internal sealed class HostPeer(string id, HubOptions options)
         }
     }
     HubConnectedClient? client;
-
-    IHubMediaChannel? media;
-    public IHubMediaChannel? Media => Volatile.Read(ref this.media);
-    public IHubMediaChannel? SetMedia(IHubMediaChannel channel) => Interlocked.Exchange(ref this.media, channel);
-    public void ClearMedia(IHubMediaChannel channel) => Interlocked.CompareExchange(ref this.media, null, channel);
-
-    public void CloseMedia()
-    {
-        if (Interlocked.Exchange(ref this.media, null) is { } channel)
-            _ = channel.DisposeAsync().AsTask();
-    }
 
     /// <summary>
     /// How the hub reaches the client - set by the transport it is connected through

@@ -534,7 +534,7 @@ public class PairingTests : IAsyncLifetime
     {
         var link = new SecureLink(connection, side, null);
         connection.Start(link);
-        return link.Accept(name, WebSocketFileLimits.Default, Token);
+        return link.Accept(name, Token);
     }
 
 

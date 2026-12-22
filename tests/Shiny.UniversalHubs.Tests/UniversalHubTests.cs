@@ -21,7 +21,6 @@ public class UniversalHubTests : IAsyncLifetime
 
     static UniversalHubTests() => Json.AddContext(TestJsonContext.Default);
 
-    readonly string filesDirectory = Path.Combine(Path.GetTempPath(), "universalhubs-tests", Guid.NewGuid().ToString("N"));
     readonly List<ServiceProvider> clientContainers = new();
     TestHttpServer app = null!;
     IUniversalHubHost host = null!;
@@ -52,21 +51,13 @@ public class UniversalHubTests : IAsyncLifetime
                 server.Http(o => o.BasePath = endpoint);
 
             server
-                .Configure(o =>
-                {
-                    o.LocalName = "TestHost";
-                    o.EnableFileTransfers(this.filesDirectory, ft => ft.MaxUploadSize = 1024);
-                })
+                .Configure(o => o.LocalName = "TestHost")
                 .Http(o =>
                 {
                     o.Advertise = false;
                     o.ManageHttpServer = false;
                 })
-                .Configure(o =>
-                {
-                    o.HostId = "host-1";
-                    o.AuthorizeFile = req => !req.FileName.StartsWith("secret", StringComparison.Ordinal);
-                })
+                .Configure(o => o.HostId = "host-1")
                 .AddHub<TestHub>(CharacteristicUuid, h => h.MaxClients(3).UseBluetoothLE(HubProtocolOptions.DefaultServiceUuid, CharacteristicUuid).UseHttp(MdnsServiceType))
                 .AddHub<OtherHub>(OtherCharacteristicUuid, h => h.UseBluetoothLE(HubProtocolOptions.DefaultServiceUuid, OtherCharacteristicUuid).UseHttp(MdnsServiceType, allowTunnel: true));
         });
@@ -81,8 +72,6 @@ public class UniversalHubTests : IAsyncLifetime
             await c.DisposeAsync();
 
         await this.app.DisposeAsync();
-        if (Directory.Exists(this.filesDirectory))
-            Directory.Delete(this.filesDirectory, true);
     }
 
 
@@ -706,69 +695,6 @@ public class UniversalHubTests : IAsyncLifetime
         var ex = await Assert.ThrowsAnyAsync<Exception>(() => client.Connect(HttpHost("/nowhere"), new HubConnectOptions("Alice"), TestContext.Current.CancellationToken));
         Assert.IsNotType<HubRemoteException>(ex);
         Assert.Equal(HubClientStatus.Disconnected, client.Status);
-    }
-
-
-    [Fact]
-    public async Task FilesMoveOverHttp()
-    {
-        var client = await this.Connect();
-        Assert.True(client.CanTransferFiles);
-
-        var transferred = new List<HubFileTransferredEventArgs>();
-        this.host.FileTransferred += (_, e) =>
-        {
-            lock (transferred)
-                transferred.Add(e);
-        };
-
-        var local = Path.GetTempFileName();
-        var back = local + ".back";
-        try
-        {
-            await File.WriteAllTextAsync(local, "avatar bytes", TestContext.Current.CancellationToken);
-            var up = await client.UploadFile(local, "avatar.jpg", cancellationToken: TestContext.Current.CancellationToken);
-            Assert.Equal(12, up.BytesTransferred);
-            Assert.Equal("avatar bytes", await File.ReadAllTextAsync(Path.Combine(this.filesDirectory, "avatar.jpg"), TestContext.Current.CancellationToken));
-
-            await client.DownloadFile("avatar.jpg", back, cancellationToken: TestContext.Current.CancellationToken);
-            Assert.Equal("avatar bytes", await File.ReadAllTextAsync(back, TestContext.Current.CancellationToken));
-
-            // the host raises the download's event after its last chunk is sent, so the client can finish first
-            await WaitFor(() =>
-            {
-                lock (transferred)
-                    return transferred.Count == 2;
-            });
-            Assert.All(transferred, x => Assert.Equal("Alice", x.Client?.Name));
-        }
-        finally
-        {
-            File.Delete(local);
-            File.Delete(back);
-        }
-    }
-
-
-    [Fact]
-    public async Task FileRulesApply()
-    {
-        var client = await this.Connect();
-
-        // AuthorizeFile
-        using var secret = new MemoryStream("x"u8.ToArray());
-        var refused = await Assert.ThrowsAsync<HubException>(() => client.UploadStream(secret, 1, "secret.txt", cancellationToken: TestContext.Current.CancellationToken));
-        Assert.Contains("403", refused.Message);
-
-        // MaxUploadSize
-        using var big = new MemoryStream(new byte[2048]);
-        var tooBig = await Assert.ThrowsAsync<HubException>(() => client.UploadStream(big, 2048, "big.bin", cancellationToken: TestContext.Current.CancellationToken));
-        Assert.Contains("413", tooBig.Message);
-
-        // path traversal never reaches the disk
-        using var sneaky = new MemoryStream("x"u8.ToArray());
-        await Assert.ThrowsAsync<HubException>(() => client.UploadStream(sneaky, 1, "../escape.txt", cancellationToken: TestContext.Current.CancellationToken));
-        Assert.False(File.Exists(Path.Combine(this.filesDirectory, "..", "escape.txt")));
     }
 
 

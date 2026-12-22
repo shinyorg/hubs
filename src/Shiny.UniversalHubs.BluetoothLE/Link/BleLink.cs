@@ -46,7 +46,7 @@ internal static class BleLinkProtocol
     /// </summary>
     public const int HeaderSize = 4 + 1 + 4;
 
-    // the largest WebSocketPeerConnection frame is a 32 KB file chunk and its name, or a hub message
+    // the largest WebSocketPeerConnection frame is a lane's 32 KB chunk, or a hub message
     public static int MaxFrameSize(HubProtocolOptions options) => Math.Max(options.MaxPayloadSize, WebSocketPeerConnection.FileChunkSize) + 64 * 1024;
 
 

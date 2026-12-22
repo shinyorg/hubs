@@ -146,7 +146,6 @@ sealed class ScenarioTransportFixture : IAsyncDisposable
     const string HostId = "scenario-host";
     bool paired;
 
-    readonly string filesDirectory = Path.Combine(Path.GetTempPath(), "universalhubs-scenarios", Guid.NewGuid().ToString("N"));
     readonly string workDirectory = Path.Combine(Path.GetTempPath(), "universalhubs-scenarios-client", Guid.NewGuid().ToString("N"));
     TestHttpServer app = null!;
     ServiceProvider clientServices = null!;
@@ -392,7 +391,6 @@ sealed class ScenarioTransportFixture : IAsyncDisposable
         {
             o.LocalName = "ScenarioHost";
             o.HostId = HostId;
-            o.ConfigureForScenarios(this.filesDirectory);
         })
         .AcceptForScenarios();
 
@@ -401,7 +399,7 @@ sealed class ScenarioTransportFixture : IAsyncDisposable
     {
         await this.clientServices.DisposeAsync();
         await this.app.DisposeAsync();
-        foreach (var dir in new[] { this.filesDirectory, this.workDirectory }.Where(Directory.Exists))
+        foreach (var dir in new[] { this.workDirectory }.Where(Directory.Exists))
             Directory.Delete(dir, true);
     }
 }

@@ -68,18 +68,6 @@ public interface IHubContext<THub> where THub : class
     }
 
     /// <summary>
-    /// A connected client opened its media channel (<see cref="UniversalServerOptions.EnableMediaChannels"/>), over any
-    /// transport. The channel closes when the client disconnects or the hub stops.
-    /// </summary>
-    [Obsolete("Return a HubMedia from a hub method instead. Goes in the next major version.")]
-    event EventHandler<HubMediaChannelEventArgs>? MediaChannelOpened;
-
-    /// <summary>
-    /// A client's open media channel, null when it has none
-    /// </summary>
-    IHubMediaChannel? GetMediaChannel(string connectionId);
-
-    /// <summary>
     /// The hub as transports reach it
     /// </summary>
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
@@ -142,14 +130,6 @@ internal sealed class HubContext<THub>(Func<HubRuntime> getRuntime, UniversalHub
         ArgumentNullException.ThrowIfNull(predicate);
         return this.Runtime.DisconnectWhere(predicate, new HubDisconnect(HubDisconnectReason.ServerDisconnect, reason));
     }
-
-    public event EventHandler<HubMediaChannelEventArgs>? MediaChannelOpened
-    {
-        add => this.Runtime.MediaChannelOpened += value;
-        remove => this.Runtime.MediaChannelOpened -= value;
-    }
-
-    public IHubMediaChannel? GetMediaChannel(string connectionId) => this.Runtime.GetMediaChannel(connectionId);
 
     public IHubClients<HubPush<TContract>> GetClients<TContract>() where TContract : class
     {

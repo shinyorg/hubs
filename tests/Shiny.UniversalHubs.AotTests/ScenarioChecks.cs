@@ -42,7 +42,6 @@ static class ScenarioChecks
                 {
                     o.LocalName = "ScenarioHost";
                     o.HostId = HostId;
-                    o.ConfigureForScenarios(Path.Combine(root, "host"));
                 })
                 .AcceptForScenarios();
             if (paired)

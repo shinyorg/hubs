@@ -14,7 +14,7 @@ public class HubProtocolOptions
     public const string DefaultServiceUuid = "98ac0390-867f-4c0d-b9f5-4266bdeac29b";
 
     /// <summary>
-    /// Largest payload accepted for a single message. Bigger content belongs in a file transfer.
+    /// Largest payload accepted for a single message. Bigger content belongs in a <see cref="HubFile"/>.
     /// </summary>
     public int MaxPayloadSize { get; set; } = 256 * 1024;
 

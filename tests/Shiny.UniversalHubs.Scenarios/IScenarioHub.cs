@@ -4,8 +4,8 @@ namespace Shiny.UniversalHubs.Scenarios;
 
 /// <summary>
 /// The hub every scenario runs against. Besides plain calls it lets a client ask the host what the host saw (a file's
-/// size and hash, whether its FileTransferred fired, how a client left) - so a scenario checks both sides over the hub
-/// itself, the same way in-process and between two devices.
+/// size and hash, how a client left) - so a scenario checks both sides over the hub itself, the same way in-process and
+/// between two devices.
 /// </summary>
 [UniversalHubContract]
 public interface IScenarioHub
@@ -20,15 +20,6 @@ public interface IScenarioHub
 
     Task PushSequence(int count);
     IAsyncEnumerable<int> Count(int to, CancellationToken cancellationToken);
-
-    /// <summary>Writes a file of random bytes into the host's files, for a client to download</summary>
-    Task<HostFileReport> CreateFile(string fileName, long size);
-
-    /// <summary>What the host holds under that name</summary>
-    Task<HostFileReport> DescribeFile(string fileName);
-
-    /// <summary>Waits (up to timeoutMs) for the host's FileTransferred for that file and direction</summary>
-    Task<bool> WaitForTransfer(string fileName, HubTransferDirection direction, int timeoutMs);
 
     /// <summary>How the last client by that name left, or null while it hasn't</summary>
     Task<string?> LastDisconnect(string clientName);
@@ -83,7 +74,7 @@ public sealed record DeviceReport(bool Known, bool Paired, string[] Hubs);
 
 /// <summary>
 /// A second hub on the same host (and, over Bluetooth, the same GATT service) - for the scenarios where two hub clients
-/// on one device share its connection and L2CAP channels
+/// on one device share its connection and the L2CAP link
 /// </summary>
 [UniversalHubContract]
 public interface IScenarioSideHub
@@ -103,7 +94,6 @@ public class ScenarioSideHub : UniversalHub<IScenarioSideHub>
 [JsonSerializable(typeof(int[]))]
 [JsonSerializable(typeof(long))]
 [JsonSerializable(typeof(bool))]
-[JsonSerializable(typeof(HubTransferDirection))]
 [JsonSerializable(typeof(HostFileReport))]
 [JsonSerializable(typeof(DeviceReport))]
 public partial class ScenarioJsonContext : JsonSerializerContext;
@@ -122,10 +112,6 @@ public static class ScenarioConstants
     public const string MdnsServiceType = "_uhtest._tcp";
     public const string MultipeerServiceType = "uhtest-mc";
     public const string NearbyServiceId = "org.shiny.universalhubs.devicetests";
-
-    // files up to the largest scenario (5 MB) plus headroom
-    public const long MaxUploadSize = 16 * 1024 * 1024;
-    public const int MaxMediaPacketSize = 64 * 1024;
 
     static int registered;
 

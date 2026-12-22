@@ -69,32 +69,21 @@ public class MtuTests
 
 
 /// <summary>
-/// The per-device file channels BleConnectionTracker hands every hub client on a device
+/// How BleConnectionTracker counts the hub clients sharing a device
 /// </summary>
 public class BleConnectionTrackerTests
 {
     [Fact]
-    public async Task OneFileChannelPerDeviceAndPsmClosedByTheLastHubClientOut()
+    public void OnlyTheLastHubClientOutReleasesTheDevice()
     {
         var tracker = new BleConnectionTracker();
-        var chat = tracker.Files("aa-bb", 192);
-        Assert.Same(chat, tracker.Files("AA-BB", 192));     // the same device, however its id is cased
-        Assert.NotSame(chat, tracker.Files("aa-bb", 193));  // another PSM
-        Assert.NotSame(chat, tracker.Files("cc-dd", 192));  // another device
-
-        var link = new FakeL2CapLink(192, "aa-bb", "host");
-        await chat.Use(_ => Task.FromResult(link.Central), (_, _) => Task.FromResult(0), CancellationToken.None);
-        Assert.True(chat.IsOpen);
-
         tracker.Acquire("aa-bb");
         tracker.Acquire("aa-bb");
+        tracker.Acquire("cc-dd");
+
         Assert.False(tracker.Release("aa-bb"));   // another hub client is still on the device
-        Assert.True(chat.IsOpen);
-
         Assert.True(tracker.Release("aa-bb"));    // the last one out
-        Assert.False(chat.IsOpen);
-        Assert.True(link.IsClosed);
-        Assert.NotSame(chat, tracker.Files("aa-bb", 192));   // a later connection starts afresh
+        Assert.True(tracker.Release("cc-dd"));    // another device counts on its own
     }
 }
 

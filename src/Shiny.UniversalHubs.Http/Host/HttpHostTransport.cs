@@ -55,7 +55,7 @@ public static class HttpHostExtensions
 
     /// <summary>
     /// Serves this hub over HTTP: a WebSocket at <c>{BasePath}/{hub name}</c> carrying the hub session (calls, pushes,
-    /// files and media channels), advertised over mDNS
+    /// files, media and streams), advertised over mDNS
     /// </summary>
     /// <param name="mdnsServiceType">
     /// The mDNS service type the hub is advertised under, eg. <c>_unigame._tcp</c> - its clients browse for the same one,
@@ -91,7 +91,7 @@ public static class HttpHostExtensions
     /// Serves this hub over HTTP without WebSockets, for clients behind proxies that strip WebSocket upgrades: Server-Sent
     /// Events down (<c>GET {BasePath}/{hub name}/sse</c>) and plain POSTs up, so every message the client sends goes
     /// through the HttpServer's middleware and authentication. The same hub session as every other transport - calls,
-    /// pushes, files, media channels, resume - advertised over mDNS beside the WebSocket hubs. Shares the HttpServer and
+    /// pushes, files, media, resume - advertised over mDNS beside the WebSocket hubs. Shares the HttpServer and
     /// <see cref="Http"/>'s settings with <see cref="UseHttp(UniversalHubBuilder, string?, bool, bool)"/>.
     /// </summary>
     /// <param name="mdnsServiceType">The mDNS service type the hub is advertised under - null for HttpTransportOptions.ServiceType</param>
@@ -319,19 +319,17 @@ public sealed class HttpHostTransport : IHubTransport, IDynamicHubTransport, IHt
         };
         await using var socket = await ctx.AcceptWebSocketAsync(accept);
         var remote = ctx.Connection.ConnectionId.ToString();
-        PeerHostSession? session = null;
         var connection = new WebSocketPeerConnection(
             remote,
             new ServerFrames(socket),
             this.logger,
-            HttpHubServer.CreateFileLimits(this.serverOptions, () => session),
             HttpHubServer.MaxMessageLength(this.serverOptions, this.protocolOptions),
             this.serverOptions.MaxQueuedBytes
         );
         // the acceptor's, then the app's own (AcceptAsync) over them - copied, so the app changing its dictionary later
         // changes nothing here
         var hostProperties = HubAcceptResult.Merge(accepted.HostProperties, properties is { Count: > 0 } ? new Dictionary<string, string>(properties) : null);
-        session = new PeerHostSession(new SessionTransport(this, hub, ctx, hostProperties), connection);
+        var session = new PeerHostSession(new SessionTransport(this, hub, ctx, hostProperties), connection);
         lock (this.sessions)
             this.sessions.Add(session);
 

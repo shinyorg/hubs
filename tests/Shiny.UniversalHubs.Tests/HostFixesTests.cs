@@ -348,26 +348,6 @@ public class HostFixesTests : IAsyncLifetime
     }
 
 
-    // ---- media channels ----
-
-    [Fact]
-    public async Task MediaInboxDropsOversizedPacketsAndTheOldestWhenFull()
-    {
-        var channel = new PeerMediaChannel((_, _) => { }, "c", maxPacketSize: 4, inboxCapacity: 3);
-
-        channel.Deliver(new byte[5]);
-        for (byte i = 0; i < 6; i++)
-            channel.Deliver(new[] { i });
-        channel.Closed();
-
-        var received = new List<byte>();
-        await foreach (var packet in channel.Receive(TestContext.Current.CancellationToken))
-            received.Add(packet.Span[0]);
-
-        Assert.Equal([3, 4, 5], received);
-    }
-
-
     // ---- harness ----
 
     internal sealed class TestConnection : PeerConnectionBase
@@ -384,7 +364,6 @@ public class HostFixesTests : IAsyncLifetime
             this.Sent.Enqueue(message);
         }
 
-        public override Task SendFile(string path, string name, Action<double>? progress, CancellationToken cancellationToken) => throw new NotSupportedException();
         public override void Dispose() => this.RaiseClosed();
         public void Deliver(byte[] message) => this.RaiseReceived(message);
 
@@ -454,7 +433,6 @@ public class HostFixesTests : IAsyncLifetime
         public Task<string?> Rename(string connectionId, string? name, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task Disconnect(string connectionId, HubDisconnect disconnect) => Task.CompletedTask;
         public HubConnectedClient? FindClient(string connectionId) => null;
-        public bool MediaChannelOpened(string connectionId, IHubMediaChannel channel) => false;
     }
 
 

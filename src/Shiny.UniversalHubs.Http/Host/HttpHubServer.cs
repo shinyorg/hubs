@@ -433,29 +433,11 @@ internal sealed class HttpHubServer(
 
 
     /// <summary>
-    /// The largest message either side sends: a full payload or media packet, with the peer-link framing
+    /// The largest message either side sends: a full payload or a lane's chunk, with the peer-link framing
     /// </summary>
-    public static int MaxMessageLength(UniversalServerOptions serverOptions, HubProtocolOptions protocolOptions) => Math.Max(
-        Math.Max(protocolOptions.MaxPayloadSize, serverOptions.MediaChannels?.MaxPacketSize ?? 0),
-        WebSocketPeerConnection.FileChunkSize
-    ) + 64 * 1024;
+    public static int MaxMessageLength(UniversalServerOptions serverOptions, HubProtocolOptions protocolOptions)
+        => Math.Max(protocolOptions.MaxPayloadSize, WebSocketPeerConnection.FileChunkSize) + 64 * 1024;
 
-
-    /// <summary>
-    /// A client sends files only as uploads: once it has hand-shaken with a hub, to a host that takes uploads, under the
-    /// host's size limit. The session itself then matches each file to the upload it asked for.
-    /// </summary>
-    public static WebSocketFileLimits CreateFileLimits(UniversalServerOptions serverOptions, Func<PeerHostSession?> session)
-    {
-        var ft = serverOptions.FileTransfers;
-        return new WebSocketFileLimits(
-            ft?.MaxUploadSize,
-            WebSocketFileLimits.DefaultMaxOpenFiles,
-            (name, _) => ft is { AllowUploads: true }
-                && session()?.Binding != null
-                && PeerProtocol.ReadFileResourceId(name) != null
-        );
-    }
 }
 
 

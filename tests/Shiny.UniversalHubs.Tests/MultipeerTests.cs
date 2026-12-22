@@ -24,9 +24,7 @@ public class MultipeerTests : IAsyncLifetime
 
     static MultipeerTests() => Json.AddContext(TestJsonContext.Default);
 
-    readonly string filesDirectory = Path.Combine(Path.GetTempPath(), "universalhubs-multipeer-tests", Guid.NewGuid().ToString("N"));
     readonly List<ServiceProvider> clientContainers = new();
-    readonly ConcurrentQueue<HubMediaChannelEventArgs> mediaOpened = new();
     readonly FakeMultipeerNetwork network = new();
     TestHttpServer app = null!;
     IUniversalHubHost host = null!;
@@ -38,7 +36,6 @@ public class MultipeerTests : IAsyncLifetime
         this.app = this.BuildHost(this.network);
         this.host = this.app.Services.GetRequiredService<IUniversalHubHost>();
         this.log = this.app.Services.GetRequiredService<HubLog>();
-        this.app.Services.GetRequiredService<IHubContext<TestHub>>().MediaChannelOpened += (_, e) => this.mediaOpened.Enqueue(e);
 
         // no Bluetooth in tests - Wi-Fi and Multipeer start
         TransportAssert.Equal([typeof(HttpHostTransport), typeof(MultipeerHostTransport)], await this.host.Start());
@@ -56,22 +53,13 @@ public class MultipeerTests : IAsyncLifetime
             builder.Services.AddSingleton(link);
         builder.Services.AddSingleton<HubLog>();
         builder.Services.AddUniversalServer(server => server
-            .Configure(o =>
-            {
-                o.LocalName = "TestHost";
-                o.EnableFileTransfers(this.filesDirectory, ft => ft.MaxUploadSize = 1024);
-                o.EnableMediaChannels(maxPacketSize: 64 * 1024);
-            })
+            .Configure(o => o.LocalName = "TestHost")
             .Http(o =>
             {
                 o.Advertise = false;
                 o.ManageHttpServer = false;
             })
-            .Configure(o =>
-            {
-                o.HostId = "host-1";
-                o.AuthorizeFile = req => !req.FileName.StartsWith("secret", StringComparison.Ordinal);
-            })
+            .Configure(o => o.HostId = "host-1")
             .Multipeer(ServiceType)
             .AllowDynamicHubs()
             .Http(o => o.DynamicServiceTypes.Add(MdnsServiceType))
@@ -89,8 +77,6 @@ public class MultipeerTests : IAsyncLifetime
             await c.DisposeAsync();
 
         await this.app.DisposeAsync();
-        if (Directory.Exists(this.filesDirectory))
-            Directory.Delete(this.filesDirectory, true);
     }
 
 
@@ -570,124 +556,8 @@ public class MultipeerTests : IAsyncLifetime
 
     // ---- files ----
 
-    [Fact]
-    public async Task FilesMoveOverMultipeer()
-    {
-        var client = await this.Connect();
-        Assert.True(client.CanTransferFiles);
-
-        var transferred = new List<HubFileTransferredEventArgs>();
-        this.host.FileTransferred += (_, e) =>
-        {
-            lock (transferred)
-                transferred.Add(e);
-        };
-
-        var local = Path.GetTempFileName();
-        var back = local + ".back";
-        try
-        {
-            await File.WriteAllTextAsync(local, "avatar bytes", TestContext.Current.CancellationToken);
-            var progress = new List<HubTransferProgress>();
-            var up = await client.UploadFile(local, "avatar.jpg", new SyncProgress(progress), TestContext.Current.CancellationToken);
-            Assert.Equal(12, up.BytesTransferred);
-            Assert.Equal(12, progress.Last().BytesTransferred);
-            Assert.Equal("avatar bytes", await File.ReadAllTextAsync(Path.Combine(this.filesDirectory, "avatar.jpg"), TestContext.Current.CancellationToken));
-
-            await client.DownloadFile("avatar.jpg", back, cancellationToken: TestContext.Current.CancellationToken);
-            Assert.Equal("avatar bytes", await File.ReadAllTextAsync(back, TestContext.Current.CancellationToken));
-
-            await WaitFor(() =>
-            {
-                lock (transferred)
-                    return transferred.Count == 2;
-            });
-            Assert.All(transferred, x => Assert.Equal("Alice", x.Client?.Name));
-        }
-        finally
-        {
-            File.Delete(local);
-            File.Delete(back);
-        }
-    }
-
-
-    [Fact]
-    public async Task FileRulesApply()
-    {
-        var client = await this.Connect();
-
-        // AuthorizeFile
-        using var secret = new MemoryStream("x"u8.ToArray());
-        var refused = await Assert.ThrowsAsync<HubException>(() => client.UploadStream(secret, 1, "secret.txt", cancellationToken: TestContext.Current.CancellationToken));
-        Assert.Contains("403", refused.Message);
-
-        // MaxUploadSize
-        using var big = new MemoryStream(new byte[2048]);
-        var tooBig = await Assert.ThrowsAsync<HubException>(() => client.UploadStream(big, 2048, "big.bin", cancellationToken: TestContext.Current.CancellationToken));
-        Assert.Contains("413", tooBig.Message);
-
-        // path traversal never reaches the disk
-        using var sneaky = new MemoryStream("x"u8.ToArray());
-        await Assert.ThrowsAsync<HubException>(() => client.UploadStream(sneaky, 1, "../escape.txt", cancellationToken: TestContext.Current.CancellationToken));
-        Assert.False(File.Exists(Path.Combine(this.filesDirectory, "..", "escape.txt")));
-
-        // missing files
-        var local = Path.GetTempFileName();
-        try
-        {
-            var missing = await Assert.ThrowsAsync<HubException>(() => client.DownloadFile("nope.jpg", local, cancellationToken: TestContext.Current.CancellationToken));
-            Assert.Contains("404", missing.Message);
-        }
-        finally
-        {
-            File.Delete(local);
-        }
-    }
-
 
     // ---- media channels ----
-
-    [Fact]
-    public async Task MediaChannelsCarryPacketsBothWays()
-    {
-        var client = await this.Connect();
-        Assert.True(client.CanOpenMediaChannel);
-
-        var channel = await client.OpenMediaChannel(TestContext.Current.CancellationToken);
-        await WaitFor(() => !this.mediaOpened.IsEmpty);
-        Assert.True(this.mediaOpened.TryDequeue(out var opened));
-        Assert.Equal("Alice", opened.Client.Name);
-        Assert.StartsWith("mc:", opened.Channel.ConnectionId);
-
-        await using var hostReader = opened.Channel.Receive(TestContext.Current.CancellationToken).GetAsyncEnumerator(TestContext.Current.CancellationToken);
-        await channel.Send(new byte[] { 1, 2, 3 }, TestContext.Current.CancellationToken);
-        Assert.True(await hostReader.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
-        Assert.Equal(new byte[] { 1, 2, 3 }, hostReader.Current.ToArray());
-
-        await using var clientReader = channel.Receive(TestContext.Current.CancellationToken).GetAsyncEnumerator(TestContext.Current.CancellationToken);
-        await opened.Channel.Send(new byte[] { 9, 8 }, TestContext.Current.CancellationToken);
-        Assert.True(await clientReader.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
-        Assert.Equal(new byte[] { 9, 8 }, clientReader.Current.ToArray());
-
-        // closing one end closes the other
-        await channel.DisposeAsync();
-        await opened.Channel.Completion.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
-    }
-
-
-    [Fact]
-    public async Task MediaChannelsCloseWithTheConnection()
-    {
-        var client = await this.Connect();
-        var channel = await client.OpenMediaChannel(TestContext.Current.CancellationToken);
-        await WaitFor(() => !this.mediaOpened.IsEmpty);
-        this.mediaOpened.TryDequeue(out var opened);
-
-        await client.Disconnect();
-        await channel.Completion.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
-        await opened!.Channel.Completion.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
-    }
 
 
     // ---- the wire ----
@@ -707,8 +577,6 @@ public class MultipeerTests : IAsyncLifetime
         var reply = (await raw.Next()).Read(PeerJsonContext.Default.PeerHandshakeReply);
         Assert.True(reply.Accepted);
         Assert.Equal("host-1", reply.HostId);
-        Assert.True(reply.Files);
-        Assert.Equal(64 * 1024, reply.MediaMaxPacketSize);
 
         raw.Send(PeerProtocol.Encode(PeerMessageKind.Invoke, 2, "NoSuchMethod", []));
         var error = await raw.Next();
@@ -744,8 +612,6 @@ public class MultipeerTests : IAsyncLifetime
         bytes[0] = 99;
         Assert.Throws<HubProtocolException>(() => PeerProtocol.Decode(bytes));
         Assert.Throws<HubProtocolException>(() => PeerProtocol.Decode(new byte[3]));
-        Assert.Equal(42u, PeerProtocol.ReadFileResourceId(PeerProtocol.FileResourceName(42)));
-        Assert.Null(PeerProtocol.ReadFileResourceId("something-else"));
     }
 
 

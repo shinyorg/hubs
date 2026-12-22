@@ -1,6 +1,4 @@
-using System.Buffers.Binary;
 using System.Diagnostics;
-using System.Text;
 using Microsoft.Extensions.Logging;
 
 namespace Shiny.UniversalHubs;
@@ -29,28 +27,11 @@ internal interface IWebSocketFrames
 
 
 /// <summary>
-/// What a connection takes in as files from the other side
-/// </summary>
-/// <param name="MaxFileSize">The largest file accepted, by its declared size - null for no limit</param>
-/// <param name="MaxOpenFiles">How many files may be arriving at once</param>
-/// <param name="Accept">Whether a file (name, declared size) is wanted at all - null takes any</param>
-internal sealed record WebSocketFileLimits(long? MaxFileSize, int MaxOpenFiles, Func<string, long, bool>? Accept)
-{
-    public const int DefaultMaxOpenFiles = 16;
-
-    public static WebSocketFileLimits Default { get; } = new(null, DefaultMaxOpenFiles, null);
-}
-
-
-/// <summary>
 /// The peer link over one WebSocket: the same hub session as Multipeer and Nearby (<see cref="PeerHostSession"/> on the
-/// host, PeerHubTransport on the client), with files streamed in chunks beside the messages.
+/// host, PeerHubTransport on the client).
 /// <code>
 /// [1][message]                                   a peer-link message
-/// [2][u16 name length][name][i64 size]           a file starts
-/// [3][u16 name length][name][bytes]              the next part of it
-/// [4][u16 name length][name]                     it is complete
-/// [5][u16 name length][name][reason]             the sender gave up on it
+/// [2] - [5]                                      the old file transfers' - never reuse them
 /// [6]([varint length][frame])*                   several frames in one
 /// [7]                                            the answer to a frame that asked for one
 /// [8][lane][bytes]                               part of a large peer-link message
@@ -59,13 +40,11 @@ internal sealed record WebSocketFileLimits(long? MaxFileSize, int MaxOpenFiles, 
 /// A first byte with its top bit set asks the other side to answer as soon as it has read the frame - how a sender knows
 /// what is still on the wire (<see cref="FlightWindow"/>).
 /// <para>
-/// One loop sends, from the lanes of a <see cref="PeerSendQueue"/>. Large messages and files go in parts, so a small message
-/// never waits for a big one of another lane.
+/// One loop sends, from the lanes of a <see cref="PeerSendQueue"/>. Large messages go in parts, so a small message never
+/// waits for a big one of another lane.
 /// </para>
 /// <para>
-/// A frame that can't be read closes the connection. A file that isn't wanted, is larger than allowed, is one too many
-/// at once, or runs past its declared size is refused: its temp file is dropped, the receiving side hears it failed and
-/// the rest of its parts are ignored.
+/// A frame that can't be read closes the connection.
 /// </para>
 /// </summary>
 internal sealed class WebSocketPeerConnection : PeerConnectionBase, IHoldsSends
@@ -87,10 +66,7 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase, IHoldsSends
     internal static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(2);
 
     const byte KindMessage = 1;
-    const byte KindFileStart = 2;
-    const byte KindFileChunk = 3;
-    const byte KindFileEnd = 4;
-    const byte KindFileFailed = 5;
+    // 2 to 5 were the old file transfers: never reuse them (an older peer may still send them, and they are ignored)
     const byte KindBatch = 6;
     const byte KindAnswer = 7;
     const byte KindPart = 8;
@@ -107,12 +83,12 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase, IHoldsSends
 
     readonly IWebSocketFrames socket;
     readonly ILogger? logger;
-    readonly WebSocketFileLimits fileLimits;
     readonly int maxMessageSize;
     readonly PeerSendQueue outgoing;
     // what the frame being sent holds - only the send loop touches these
     readonly PooledBuffer frame = new(MaxFrameSize);
-    readonly List<TaskCompletionSource> frameFiles = new();
+    // told once the frame being sent has gone
+    readonly List<TaskCompletionSource> frameSent = new();
     readonly OutgoingMessage?[] parts = new OutgoingMessage?[(int)PeerSendQueue.Lane.Live + 1];
     readonly Func<PeerSendQueue.Lane, bool> isPartway;
     bool partsNext;
@@ -126,7 +102,6 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase, IHoldsSends
     readonly CancellationTokenSource receiving = new();
     readonly TaskCompletionSource sendStopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
     readonly TaskCompletionSource shutDown = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    readonly Dictionary<string, IncomingFile> incoming = new(StringComparer.Ordinal);
     readonly object roomGate = new();
     TaskCompletionSource room = new(TaskCreationOptions.RunContinuationsAsynchronously);
     bool sendDone;
@@ -139,7 +114,6 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase, IHoldsSends
         string remoteName,
         IWebSocketFrames socket,
         ILogger? logger,
-        WebSocketFileLimits? fileLimits = null,
         int maxMessageSize = DefaultMaxMessageSize,
         long maxQueuedBytes = PeerSendQueue.DefaultMaxQueuedBytes,
         bool isEncrypted = false
@@ -152,7 +126,6 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase, IHoldsSends
         this.RemoteName = remoteName;
         this.socket = socket;
         this.logger = logger;
-        this.fileLimits = fileLimits ?? WebSocketFileLimits.Default;
         HubDiagnostics.Track(this);
         this.Completion = Task.WhenAll(Task.Run(this.SendLoop), Task.Run(this.ReceiveLoop), this.shutDown.Task);
     }
@@ -173,19 +146,6 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase, IHoldsSends
     /// Completes once both directions have stopped and the socket is closed - the host keeps its request open until then
     /// </summary>
     public Task Completion { get; }
-
-    /// <summary>
-    /// Files arriving right now
-    /// </summary>
-    internal int IncomingFileCount
-    {
-        get
-        {
-            lock (this.incoming)
-                return this.incoming.Count;
-        }
-    }
-
 
     public override void Send(byte[] message)
     {
@@ -279,64 +239,6 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase, IHoldsSends
     }
 
 
-    public override async Task SendFile(string path, string name, Action<double>? progress, CancellationToken cancellationToken)
-    {
-        await using var file = File.OpenRead(path);
-        var size = file.Length;
-        var start = Header(KindFileStart, name, 8);
-        BinaryPrimitives.WriteInt64BigEndian(start.AsSpan(start.Length - 8), size);
-
-        try
-        {
-            // inside: a start that is queued when the caller gives up still goes out, so the other side must hear it failed
-            await this.SendAndWait(start, cancellationToken).ConfigureAwait(false);
-
-            var buffer = new byte[FileChunkSize];
-            long sent = 0;
-            int read;
-            while ((read = await file.ReadAsync(buffer.AsMemory(0, this.PartSize(FileChunkSize)), cancellationToken).ConfigureAwait(false)) > 0)
-            {
-                var chunk = Header(KindFileChunk, name, read);
-                buffer.AsSpan(0, read).CopyTo(chunk.AsSpan(chunk.Length - read));
-                await this.SendAndWait(chunk, cancellationToken).ConfigureAwait(false);
-                sent += read;
-                progress?.Invoke(size == 0 ? 1 : (double)sent / size);
-            }
-            await this.SendAndWait(Header(KindFileEnd, name, 0), CancellationToken.None).ConfigureAwait(false);
-            progress?.Invoke(1);
-        }
-        catch (Exception ex) when (!this.IsClosed)
-        {
-            var reason = Encoding.UTF8.GetBytes(ex.Message);
-            var failed = Header(KindFileFailed, name, reason.Length);
-            reason.CopyTo(failed.AsSpan(failed.Length - reason.Length));
-            this.outgoing.TryAddFile(failed, null);
-            throw;
-        }
-    }
-
-
-    async Task SendAndWait(byte[] frame, CancellationToken cancellationToken)
-    {
-        var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (!this.outgoing.TryAddFile(frame, sent))
-            throw new HubDisconnectedException("The connection has closed");
-
-        await sent.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
-    }
-
-
-    static byte[] Header(byte kind, string name, int extra)
-    {
-        var nameBytes = Encoding.UTF8.GetBytes(name);
-        var frame = new byte[1 + 2 + nameBytes.Length + extra];
-        frame[0] = kind;
-        BinaryPrimitives.WriteUInt16BigEndian(frame.AsSpan(1), (ushort)nameBytes.Length);
-        nameBytes.CopyTo(frame, 3);
-        return frame;
-    }
-
-
     async Task SendLoop()
     {
         try
@@ -349,9 +251,9 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase, IHoldsSends
                 if (this.FillFrame(out var frame, out var released))
                 {
                     await this.socket.Send(frame, this.sending.Token).ConfigureAwait(false);
-                    foreach (var sent in this.frameFiles)
+                    foreach (var sent in this.frameSent)
                         sent.TrySetResult();
-                    this.frameFiles.Clear();
+                    this.frameSent.Clear();
                     if (released > 0)
                         this.Drained(released);
                 }
@@ -375,7 +277,7 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase, IHoldsSends
             // anything still waiting will never go out
             this.outgoing.Complete();
             this.outgoing.Clear();
-            foreach (var sent in this.frameFiles.Concat(this.parts.Select(x => x?.Sent)))
+            foreach (var sent in this.frameSent.Concat(this.parts.Select(x => x?.Sent)))
                 sent?.TrySetException(new HubDisconnectedException("The connection has closed"));
             this.frame.Dispose();
 
@@ -489,9 +391,7 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase, IHoldsSends
     bool AppendItem(in PeerSendQueue.Item item, int limit, ref int count, ref int firstAt, ref long released)
     {
         var size = item.Size;
-        // the old file transfers', a whole frame each
-        var isFile = item.Lane == PeerSendQueue.Lane.Files && item.IsRaw;
-        if (!isFile && size > limit)
+        if (size > limit)
         {
             this.parts[(int)item.Lane] = new OutgoingMessage(
                 item.IsRaw ? item.Raw : PeerProtocol.Encode(item.Message),
@@ -504,11 +404,9 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase, IHoldsSends
             return false;
         }
 
-        // a file's frame has its own kind already
-        var at = this.BeginFrame(isFile ? size : size + 1);
+        var at = this.BeginFrame(size + 1);
         firstAt = count++ == 0 ? at : firstAt;
-        if (!isFile)
-            this.Append(KindMessage);
+        this.Append(KindMessage);
 
         var output = this.frame.GetSpan(size)[..size];
         if (item.IsRaw)
@@ -520,7 +418,7 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase, IHoldsSends
         if (item.Lane == PeerSendQueue.Lane.Messages)
             released += size;
         if (item.Sent != null)
-            this.frameFiles.Add(item.Sent);
+            this.frameSent.Add(item.Sent);
         return true;
     }
 
@@ -548,7 +446,7 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase, IHoldsSends
                     this.parts[i] = null;
                     released += message.Queued;
                     if (message.Sent != null)
-                        this.frameFiles.Add(message.Sent);
+                        this.frameSent.Add(message.Sent);
                 }
                 return true;
             }
@@ -669,50 +567,8 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase, IHoldsSends
                 return this.TakePart(data, frame[0] == KindLastPart);
         }
 
-        if (frame.Length < 3)
-            return this.Malformed(frame[0], "is too short for a file name");
-
-        var nameLength = BinaryPrimitives.ReadUInt16BigEndian(frame[1..]);
-        if (frame.Length < 3 + nameLength)
-            return this.Malformed(frame[0], "is shorter than its file name");
-
-        var name = Encoding.UTF8.GetString(frame.Slice(3, nameLength));
-        var body = data[(3 + nameLength)..];
-
-        switch (frame[0])
-        {
-            case KindFileStart:
-                if (body.Length != 8)
-                    return this.Malformed(frame[0], "has no file size");
-
-                var size = BinaryPrimitives.ReadInt64BigEndian(body.Span);
-                if (size < 0)
-                    return this.Malformed(frame[0], "has a negative file size");
-
-                this.StartFile(name, size);
-                return true;
-
-            case KindFileChunk:
-                this.WriteFile(name, body);
-                return true;
-
-            case KindFileEnd:
-                this.EndFile(name);
-                return true;
-
-            case KindFileFailed:
-                IncomingFile? failed;
-                lock (this.incoming)
-                    this.incoming.Remove(name, out failed);
-
-                failed?.Abandon();
-                this.RaiseFileReceived(name, null, new HubException($"The file transfer failed: {Encoding.UTF8.GetString(body.Span)}"));
-                return true;
-
-            default:
-                this.logger?.LogDebug("Ignoring WebSocket frame kind {Kind} from {Peer}", frame[0], this.RemoteName);
-                return true;
-        }
+        this.logger?.LogDebug("Ignoring WebSocket frame kind {Kind} from {Peer}", frame[0], this.RemoteName);
+        return true;
     }
 
 
@@ -723,147 +579,6 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase, IHoldsSends
     }
 
 
-    void StartFile(string name, long size)
-    {
-        string? refusal = null;
-        if (this.fileLimits.Accept is { } accept && !accept(name, size))
-            refusal = "The file was not expected";
-        else if (this.fileLimits.MaxFileSize is { } max && size > max)
-            refusal = $"Files are limited to {max} bytes";
-
-        lock (this.incoming)
-        {
-            // the same name again starts it over
-            if (this.incoming.Remove(name, out var replaced))
-                replaced.Abandon();
-
-            if (refusal == null && this.incoming.Count >= this.fileLimits.MaxOpenFiles)
-                refusal = $"At most {this.fileLimits.MaxOpenFiles} files may arrive at once";
-
-            if (refusal == null)
-                refusal = this.CreateFile(name, size);
-        }
-
-        if (refusal == null)
-        {
-            this.RaiseFileProgress(name, 0);
-        }
-        else
-        {
-            this.logger?.LogInformation("Refused file {Name} ({Size} bytes) from {Peer}: {Reason}", name, size, this.RemoteName, refusal);
-            this.RaiseFileReceived(name, null, new HubException(refusal));
-        }
-    }
-
-
-    // the other side is told this - the details can hold paths, and stay in the log
-    const string NotStored = "The file could not be stored";
-
-
-    // under the incoming lock
-    string? CreateFile(string name, long size)
-    {
-        var path = Path.Combine(Path.GetTempPath(), "uhubs-ws-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            this.incoming[name] = new IncomingFile(path, size, File.Create(path));
-            return null;
-        }
-        catch (Exception ex)
-        {
-            this.logger?.LogWarning(ex, "Could not create a temp file for {Name}", name);
-            return NotStored;
-        }
-    }
-
-
-    void WriteFile(string name, ReadOnlyMemory<byte> body)
-    {
-        IncomingFile? file;
-        lock (this.incoming)
-            this.incoming.TryGetValue(name, out file);
-
-        // refused, failed or finished - its late parts go nowhere
-        if (file == null)
-            return;
-
-        string? refusal = null;
-        if (file.Received + body.Length > file.Size)
-        {
-            refusal = $"The file ran past its declared {file.Size} bytes";
-        }
-        else
-        {
-            try
-            {
-                file.Stream.Write(body.Span);
-                file.Received += body.Length;
-            }
-            catch (Exception ex)
-            {
-                this.logger?.LogWarning(ex, "Could not store {Name}", name);
-                refusal = NotStored;
-            }
-        }
-
-        if (refusal == null)
-        {
-            this.RaiseFileProgress(name, file.Size == 0 ? 1 : (double)file.Received / file.Size);
-            return;
-        }
-
-        this.Drop(name, file, refusal);
-    }
-
-
-    void EndFile(string name)
-    {
-        IncomingFile? done;
-        lock (this.incoming)
-        {
-            this.incoming.TryGetValue(name, out done);
-            if (done != null && done.Received == done.Size)
-                this.incoming.Remove(name);
-        }
-
-        if (done == null)
-            return;
-
-        if (done.Received != done.Size)
-        {
-            this.Drop(name, done, $"Expected {done.Size} bytes but received {done.Received}");
-            return;
-        }
-
-        try
-        {
-            done.Stream.Dispose();
-            this.RaiseFileReceived(name, done.Path, null);
-        }
-        catch (Exception ex)
-        {
-            done.Abandon();
-            this.logger?.LogWarning(ex, "Could not store {Name}", name);
-            this.RaiseFileReceived(name, null, new HubException(NotStored));
-        }
-    }
-
-
-    void Drop(string name, IncomingFile file, string reason)
-    {
-        lock (this.incoming)
-        {
-            // only this transfer - a start under the same name since then is another one
-            if (this.incoming.TryGetValue(name, out var current) && ReferenceEquals(current, file))
-                this.incoming.Remove(name);
-        }
-
-        file.Abandon();
-        this.logger?.LogInformation("Dropped file {Name} from {Peer}: {Reason}", name, this.RemoteName, reason);
-        this.RaiseFileReceived(name, null, new HubException(reason));
-    }
-
-
     public override void Dispose()
     {
         if (Interlocked.Exchange(ref this.disposed, 1) == 1)
@@ -871,15 +586,6 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase, IHoldsSends
 
         // nothing more is queued - what already is still goes out, ahead of the close frame
         this.outgoing.Complete();
-
-        List<IncomingFile> partial;
-        lock (this.incoming)
-        {
-            partial = this.incoming.Values.ToList();
-            this.incoming.Clear();
-        }
-        foreach (var file in partial)
-            file.Abandon();
 
         this.RaiseClosed();
         _ = Task.Run(this.Shutdown);
@@ -912,28 +618,6 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase, IHoldsSends
         {
             this.receiving.Cancel();
             this.shutDown.TrySetResult();
-        }
-    }
-
-
-    sealed class IncomingFile(string path, long size, FileStream stream)
-    {
-        public string Path => path;
-        public long Size => size;
-        public FileStream Stream => stream;
-        public long Received { get; set; }
-
-        public void Abandon()
-        {
-            try
-            {
-                stream.Dispose();
-                File.Delete(path);
-            }
-            catch
-            {
-                // a temp file - nothing more to do
-            }
         }
     }
 }

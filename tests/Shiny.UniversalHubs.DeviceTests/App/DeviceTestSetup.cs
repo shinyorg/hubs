@@ -18,7 +18,6 @@ public static class DeviceTestSetup
         // short enough that flags + the 128-bit service UUID + the name fit one 31-byte advertisement (3 + 18 + 2 + 8): the
         // Mac advertises the name in the packet itself rather than the scan response, and a longer one pushed our UUID out
         var localName = $"u{DeviceTestPlatform.Name[0]}{hostId[..4]}";
-        var filesDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "uht-files");
 
         builder.Logging.SetMinimumLevel(LogLevel.Debug);
         builder.Logging.AddSimpleConsole(o => o.TimestampFormat = "HH:mm:ss.fff ");
@@ -33,7 +32,6 @@ public static class DeviceTestSetup
             {
                 o.LocalName = localName;
                 o.HostId = hostId;
-                o.ConfigureForScenarios(filesDirectory);
             })
             // every transport's accept point, on real radios (Accept.HostProperties)
             .AcceptForScenarios()

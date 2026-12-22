@@ -15,7 +15,6 @@ internal sealed class FakeNearbyNetwork
     readonly List<(FakeNearbyRadio A, FakeNearbyRadio B)> connections = new();
     readonly Dictionary<(FakeNearbyRadio, FakeNearbyRadio), (bool A, bool B)> pending = new();
     int nextId;
-    long nextPayload;
 
 
     /// <summary>
@@ -165,28 +164,6 @@ internal sealed class FakeNearbyNetwork
     }
 
 
-    internal long SendFile(FakeNearbyRadio from, string endpointId, string path)
-    {
-        FakeNearbyRadio to;
-        long id;
-        lock (this.gate)
-        {
-            to = this.radios.First(x => x.EndpointId == endpointId);
-            if (this.Find(from, to) == null)
-                throw new InvalidOperationException("Not connected");
-            id = ++this.nextPayload;
-        }
-
-        var length = new FileInfo(path).Length;
-        var arrived = Path.Combine(Path.GetTempPath(), "fake-nearby-" + Guid.NewGuid().ToString("N"));
-        File.Copy(path, arrived);
-        to.Post(l => l.FileTransfer(from.EndpointId, id, length / 2, length, NearbyTransferStatus.InProgress, null));
-        to.Post(l => l.FileTransfer(from.EndpointId, id, length, length, NearbyTransferStatus.Success, arrived));
-        from.Post(l => l.FileTransfer(to.EndpointId, id, length, length, NearbyTransferStatus.Success, null));
-        return id;
-    }
-
-
     internal void Disconnect(FakeNearbyRadio radio, string endpointId)
     {
         FakeNearbyRadio? other;
@@ -306,8 +283,6 @@ internal sealed class FakeNearbyRadio : INearbyRadio
 
     public void RejectConnection(string endpointId) => this.network.Answer(this, endpointId, false);
     public void SendBytes(string endpointId, byte[] data) => this.network.SendBytes(this, endpointId, data);
-    public long SendFile(string endpointId, string path) => this.network.SendFile(this, endpointId, path);
-    public void CancelFile(long payloadId) { }
     public void Disconnect(string endpointId) => this.network.Disconnect(this, endpointId);
 
     /// <summary>

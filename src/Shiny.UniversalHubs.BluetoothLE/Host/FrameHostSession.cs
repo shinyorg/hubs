@@ -1,6 +1,4 @@
 using System.Collections.Concurrent;
-using System.Security.Cryptography;
-using System.Text;
 using Microsoft.Extensions.Logging;
 using Shiny.BluetoothLE.Hosting;
 using Shiny.UniversalHubs.Protocol;
@@ -68,16 +66,6 @@ internal sealed class FrameHostSession
     public int MaxPendingHandshakes { get; init; } = Int32.MaxValue;
 
     bool Running => this.IsRunning?.Invoke() ?? this.endpoint.IsRunning;
-
-    public ushort FileTransferPsm { get; set; }
-    public bool FileTransferSecure { get; set; }
-
-    /// <summary>
-    /// The BLE media channel listener - 0 when media channels are off or unavailable
-    /// </summary>
-    public ushort MediaChannelPsm { get; set; }
-    public bool MediaChannelSecure { get; set; }
-    public int MediaMaxPacketSize { get; set; }
 
     /// <summary>
     /// Links with a live connection or one still hand-shaking
@@ -258,29 +246,12 @@ internal sealed class FrameHostSession
     }
 
 
-    /// <summary>
-    /// Finds the connected client a media token was issued to
-    /// </summary>
-    public string? FindMediaToken(ReadOnlySpan<byte> token)
-    {
-        foreach (var link in this.links.Values)
-        {
-            if (link.ConnectionId is { } id && link.MediaToken is { } issued && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(issued), token))
-                return id;
-        }
-        return null;
-    }
-
-
     internal void Forget(FrameHostLink link)
     {
         this.links.TryRemove(new KeyValuePair<string, FrameHostLink>(link.LinkId, link));
         link.CancelCalls();
         link.ClientCalls.Close(new HubDisconnectedException("The client was disconnected before it answered"));
     }
-
-
-    public bool AttachMediaChannel(string connectionId, IHubMediaChannel channel) => this.endpoint.AttachMediaChannel(connectionId, channel);
 
 
     async Task Dispatch(FrameHostLink link, HubMessage message, CallSlot? slot)
@@ -447,10 +418,6 @@ internal sealed class FrameHostSession
 
     HandshakeAck CreateAck(FrameHostLink link, string? rejection)
     {
-        var media = rejection == null && this.MediaChannelPsm > 0;
-        if (media)
-            link.MediaToken ??= NewToken();
-
         var window = this.endpoint.ResumeWindow;
         var resume = rejection == null && link.ResumeToken != null && window > TimeSpan.Zero;
         link.CompressFrom = rejection == null && link.ConnectionId is { } connection ? this.endpoint.GetCompression(connection) : null;
@@ -459,12 +426,6 @@ internal sealed class FrameHostSession
             rejection == null,
             rejection,
             this.endpoint.HostName,
-            this.FileTransferPsm,
-            this.FileTransferSecure,
-            media ? this.MediaChannelPsm : (ushort)0,
-            media && this.MediaChannelSecure,
-            media ? link.MediaToken : null,
-            media ? this.MediaMaxPacketSize : 0,
             resume ? link.ResumeToken : null,
             resume ? (int)Math.Ceiling(window.TotalSeconds) : 0
         )
@@ -554,7 +515,7 @@ internal sealed class FrameHostSession
         }
 
         this.logger?.LogInformation("Could not resume {Peer}: {Reason}", link.LinkId, rejection);
-        await this.Send(link, FrameKind.HandshakeAck, message.MessageId, null, ProtocolSerializer.Serialize(new HandshakeAck(false, rejection, this.endpoint.HostName, 0, false)), this.lifetime.Token).ConfigureAwait(false);
+        await this.Send(link, FrameKind.HandshakeAck, message.MessageId, null, ProtocolSerializer.Serialize(new HandshakeAck(false, rejection, this.endpoint.HostName)), this.lifetime.Token).ConfigureAwait(false);
         this.links.TryRemove(new KeyValuePair<string, FrameHostLink>(link.LinkId, link));
     }
 
@@ -688,8 +649,6 @@ internal sealed class FrameHostSession
 
 
     MessageReassembler CreateReassembler() => new(this.OpenPipe == null ? this.options.MaxPayloadSize : Math.Max(this.options.MaxPayloadSize, FramePipe.MinPayloadSize), this.options.ReassemblyTimeout, this.options.MaxPartialMessages);
-
-    static string NewToken() => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
 }
 
 
@@ -774,11 +733,6 @@ internal sealed class FrameHostLink
             return waiting;
         }
     }
-
-    /// <summary>
-    /// Issued in the handshake ack when the host serves BLE media channels - the client's first frame on that channel
-    /// </summary>
-    public string? MediaToken { get; set; }
 
     /// <summary>
     /// How the hub reaches the client on this link

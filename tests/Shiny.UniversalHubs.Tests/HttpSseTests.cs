@@ -25,7 +25,6 @@ public class HttpSseTests : IAsyncLifetime
 
     static HttpSseTests() => Json.AddContext(TestJsonContext.Default);
 
-    readonly string filesDirectory = Path.Combine(Path.GetTempPath(), "universalhubs-sse-tests", Guid.NewGuid().ToString("N"));
     readonly List<ServiceProvider> clientContainers = new();
     TestHttpServer app = null!;
     IUniversalHubHost host = null!;
@@ -44,7 +43,6 @@ public class HttpSseTests : IAsyncLifetime
             {
                 o.LocalName = "SseHost";
                 o.HostId = "sse-host";
-                o.EnableFileTransfers(this.filesDirectory);
             })
             .Http(o =>
             {
@@ -74,8 +72,6 @@ public class HttpSseTests : IAsyncLifetime
             await c.DisposeAsync();
 
         await this.app.DisposeAsync();
-        if (Directory.Exists(this.filesDirectory))
-            Directory.Delete(this.filesDirectory, true);
     }
 
 
@@ -200,34 +196,6 @@ public class HttpSseTests : IAsyncLifetime
         var context = this.app.Services.GetRequiredService<IHubContext<TestHub>>();
         await context.Clients.All.Message("everyone", cancellationToken: TestContext.Current.CancellationToken);
         await WaitFor(() => aliceMessages.Count == 2 && bobMessages.Count == 1);
-    }
-
-
-    [Fact]
-    public async Task FilesMoveOverSse()
-    {
-        var client = await this.Connect();
-        var local = Path.GetTempFileName();
-        var back = local + ".back";
-        try
-        {
-            // several chunks and several POSTs
-            var bytes = new byte[300 * 1024];
-            Random.Shared.NextBytes(bytes);
-            await File.WriteAllBytesAsync(local, bytes, TestContext.Current.CancellationToken);
-
-            var up = await client.UploadFile(local, "big.bin", cancellationToken: TestContext.Current.CancellationToken);
-            Assert.Equal(bytes.Length, up.BytesTransferred);
-            Assert.Equal(bytes, await File.ReadAllBytesAsync(Path.Combine(this.filesDirectory, "big.bin"), TestContext.Current.CancellationToken));
-
-            await client.DownloadFile("big.bin", back, cancellationToken: TestContext.Current.CancellationToken);
-            Assert.Equal(bytes, await File.ReadAllBytesAsync(back, TestContext.Current.CancellationToken));
-        }
-        finally
-        {
-            File.Delete(local);
-            File.Delete(back);
-        }
     }
 
 

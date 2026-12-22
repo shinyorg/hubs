@@ -12,7 +12,7 @@ connected: players on a plane connect over BLE or Nearby, at home over Wi-Fi.
   automatic fallback.
 - Each hub picks its transports, its own serializer, and (over BLE) its own GATT service.
 - Clients find hosts over every transport in one list and connect over the first that works, in an order you choose.
-- Resume after a dropped link, file transfers and media channels (live audio/video packet pipes) on every transport.
+- Resume after a dropped link, and files and live audio/video (`HubFile`, `HubMedia`) beside the calls on every transport.
 - Hubs defined while the app runs (dynamic hubs).
 - A mesh: every device hosts and joins at once, and signed messages hop device to device - broadcasts that catch up after
   a split, and encrypted calls to one device with answers, files and media.
@@ -136,8 +136,6 @@ public Task<HubMedia> JoinCall(string callId) => Task.FromResult(rooms.Get(callI
 - **`HubMedia`**: packets both ways for live audio and video. `Live` drops the oldest when the link is behind, `Reliable`
   keeps them all. `IHubMediaRooms` is a group call: everyone hears everyone else.
 - **`IAsyncEnumerable<T>`** as an argument streams from the client as the host reads it.
-
-`EnableFileTransfers`, `UploadFile`, `EnableMediaChannels` and `OpenMediaChannel` are obsolete and go in the next major version.
 
 ### Client calls
 
@@ -317,7 +315,7 @@ await host.StartHub<GameHub, NearbyHostTransport>();
 
 ```csharp
 hub.UseBluetoothLE(serviceUuid, characteristicUuid, advertise: true);
-server.BluetoothLE(o => { o.SecureFileTransfers = true; o.ClientSweepInterval = TimeSpan.FromSeconds(10); });
+server.BluetoothLE(o => { o.SecureL2CapLink = true; o.ClientSweepInterval = TimeSpan.FromSeconds(10); });
 ```
 
 - **Each hub is a characteristic in a GATT service of its choosing.** Hubs may share a service or have their own.
@@ -335,8 +333,7 @@ server.BluetoothLE(o => { o.SecureFileTransfers = true; o.ClientSweepInterval = 
   host serves it by default, and its PSM is read from a characteristic in each hub service. GATT frames are the fallback,
   used when the host is older or has it off (`o.L2CapLink = false`), when the device can't open L2CAP channels, or when
   the client opts out (`UseBluetoothLE(service, characteristic, o => o.L2CapLink = false)`). Over GATT frames, files and
-  media use their own L2CAP channels, as before. A host that handles files itself (`IBleFileHandler`) keeps its clients
-  on GATT frames.
+  media travel in the frames too, at GATT speed.
 - On plain .NET (and the macOS AppKit head) register `IBleManager` / `IBleHostingManager` yourself.
 
 ### HTTP
@@ -348,7 +345,7 @@ server.HttpServer(http => http.AddQuickTunnel());   // the HttpServer itself: po
 ```
 
 - **Each hub connection is a WebSocket** at `{BasePath}/{hub name}`, carrying the same hub session as Multipeer and Nearby:
-  calls, streams, pushes, resume, files and media channels, all in-band.
+  calls, streams, pushes, resume, files and media, all in-band.
 - **mDNS** advertises each service type once, listing the hubs under it. A TXT record fits about six hub names.
 - **Tunnels:** through a tunnel (the public internet), a hub that doesn't allow it answers 404. Put authentication in front
   of anything you share - `connection.HttpContext()` has the request's user.
@@ -788,7 +785,7 @@ or can't be asked, hosting and joining over HTTP fail with that reason instead o
 | `[BleHubClient]`, `BleHub<T>` | `[UniversalHubContract]`, `UniversalHub<T>` (`OnConnectedAsync(HubConnection)`) |
 | `AddBleHubServer`, `AddHub<THub>(characteristic, mdnsType, o => ...)` | `AddUniversalServer(s => s.AddHub<THub>("name", h => h.UseBluetoothLE(service, characteristic).UseHttp(type)))` |
 | `AddBleHubClient<T>`, `AddUniversalHubClient<T>(characteristic, mdnsType, ...)` | `AddUniversalHubClient<T>("name", o => o.UseBluetoothLE(service, characteristic).UseHttp(type))` |
-| `IBleHubClient<T>`, `IBleHubConnection`, `IBleHubSerializer`, `BleHubException`, `BleHubRemoteException`, `IBleHubMediaChannel` | `IUniversalHubClient<T>`, `IHubConnection`, `IHubSerializer`, `HubException`, `HubRemoteException`, `IHubMediaChannel` |
+| `IBleHubClient<T>`, `IBleHubConnection`, `IBleHubSerializer`, `BleHubException`, `BleHubRemoteException`, `IBleHubMediaChannel` | `IUniversalHubClient<T>`, `IHubConnection`, `IHubSerializer`, `HubException`, `HubRemoteException`, `HubMedia` (returned by a hub method) |
 | `HubTransports` flags | transport types: `host.Start<BleHostTransport>()`, `HubConnectOptions.Prefer<HttpClientTransport>()` |
 | `HubHostInfo.Ble` / `.Http` / `.Multipeer` / `.Nearby` | `host.Endpoint<BleHubEndpoint>()`, `host.IsSeenOver<HttpClientTransport>()` |
 | `connection.Ble` / `.Http` / `.Multipeer` / `.Nearby` | `connection.Peripheral()`, `connection.HttpContext()`, `connection.MultipeerPeer()`, `connection.NearbyPeer()` |

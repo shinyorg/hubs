@@ -5,8 +5,7 @@ namespace Shiny.UniversalHubs;
 
 /// <summary>
 /// What is Multipeer's own: the service type and the advertisement (discoveryInfo) keys. One MCSession per hub
-/// connection carries <see cref="PeerProtocol"/> messages; files ride Multipeer resources named by
-/// <see cref="PeerProtocol.FileResourcePrefix"/>.
+/// connection carries <see cref="PeerProtocol"/> messages.
 /// </summary>
 public static partial class MultipeerProtocol
 {

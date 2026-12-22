@@ -71,15 +71,15 @@ internal sealed class SecureLink(IPeerConnection connection, HubPairingSide side
     {
         var link = new SecureLink(connection, side, logger);
         connection.Start(link);
-        return await link.Open(true, name, mayAsk, null, asking, cancellationToken).ConfigureAwait(false);
+        return await link.Open(true, name, mayAsk, asking, cancellationToken).ConfigureAwait(false);
     }
 
 
     /// <summary>
     /// The host's side. What the client sent goes in through <see cref="Received"/>.
     /// </summary>
-    public Task<IPeerConnection> Accept(string name, WebSocketFileLimits limits, CancellationToken cancellationToken)
-        => this.Open(false, name, true, limits, null, cancellationToken);
+    public Task<IPeerConnection> Accept(string name, CancellationToken cancellationToken)
+        => this.Open(false, name, true, null, cancellationToken);
 
 
     /// <summary>
@@ -89,7 +89,7 @@ internal sealed class SecureLink(IPeerConnection connection, HubPairingSide side
         => connection.Send(new PeerSend(PeerMessageKind.Secure, 0, null, (byte[])[Refused, .. Encoding.UTF8.GetBytes(reason)]));
 
 
-    async Task<IPeerConnection> Open(bool initiator, string name, bool mayAsk, WebSocketFileLimits? limits, Action? asking, CancellationToken cancellationToken)
+    async Task<IPeerConnection> Open(bool initiator, string name, bool mayAsk, Action? asking, CancellationToken cancellationToken)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(StepTimeout);
@@ -102,7 +102,6 @@ internal sealed class SecureLink(IPeerConnection connection, HubPairingSide side
                 connection.RemoteName,
                 this,
                 logger,
-                limits,
                 connection.MaxMessageSize,
                 isEncrypted: true
             );
@@ -401,15 +400,6 @@ internal sealed class SecureLink(IPeerConnection connection, HubPairingSide side
             this.Closed();
             connection.Dispose();
         }
-    }
-
-    void IPeerConnectionHandler.FileProgress(string name, double fraction) { }
-
-    void IPeerConnectionHandler.FileReceived(string name, string? path, Exception? error)
-    {
-        // files travel inside
-        if (path != null)
-            File.Delete(path);
     }
 
     public void Closed()

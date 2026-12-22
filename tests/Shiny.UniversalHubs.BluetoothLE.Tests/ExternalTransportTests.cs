@@ -281,32 +281,6 @@ public class ExternalTransportTests : IAsyncLifetime
     }
 
 
-    [Fact]
-    public async Task FilesGoThroughTheTransport()
-    {
-        var (_, client, transport) = await this.Connect();
-        Assert.True(client.CanTransferFiles);
-
-        var path = Path.GetTempFileName();
-        try
-        {
-            await File.WriteAllTextAsync(path, "avatar bytes");
-            var up = await client.UploadFile(path, "avatar.jpg");
-            Assert.Equal("avatar.jpg", up.FileName);
-            Assert.Equal("avatar bytes", transport.Files["avatar.jpg"]);
-
-            var down = path + ".down";
-            await client.DownloadFile("avatar.jpg", down);
-            Assert.Equal("avatar bytes", await File.ReadAllTextAsync(down));
-            File.Delete(down);
-        }
-        finally
-        {
-            File.Delete(path);
-        }
-    }
-
-
     /// <summary>
     /// Both halves of a transport in one object: the client's IHubConnectionTransport and the hub's IHubPeerChannel
     /// </summary>
@@ -352,72 +326,6 @@ public class ExternalTransportTests : IAsyncLifetime
 
         await WaitFor(() => wifiSaw == "NewHost" && ble.HostName == "NewHost");
         Assert.Equal("NewHost", wifi.HostName);
-    }
-
-
-    [Fact]
-    public async Task ExternalMediaChannelReachesTheHub()
-    {
-        var opened = new List<HubMediaChannelEventArgs>();
-        this.runtime.MediaChannelOpened += (_, e) => opened.Add(e);
-        var (_, client, transport) = await this.Connect();
-
-        Assert.True(client.CanOpenMediaChannel);
-        var clientChannel = await client.OpenMediaChannel();
-        Assert.Same(clientChannel, await client.OpenMediaChannel());
-        Assert.Equal(1, transport.MediaOpens);
-
-        var e = Assert.Single(opened);
-        Assert.Equal("wifi-1", e.Client.Id);
-        Assert.Same(e.Channel, this.runtime.GetMediaChannel("wifi-1"));
-
-        await clientChannel.Send(new byte[] { 1, 2 });
-        await foreach (var packet in e.Channel.Receive())
-        {
-            Assert.Equal(new byte[] { 1, 2 }, packet.ToArray());
-            break;
-        }
-
-        // the client's connection drops - the hub closes the channel it was given
-        transport.Lose("gone");
-        await e.Channel.Completion.WaitAsync(TimeSpan.FromSeconds(5));
-        await clientChannel.Completion.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Null(this.runtime.GetMediaChannel("wifi-1"));
-    }
-
-
-    [Fact]
-    public async Task ExternalMediaChannelClosesWhenTheClientDisconnects()
-    {
-        var (_, client, transport) = await this.Connect();
-        var clientChannel = await client.OpenMediaChannel();
-        var hostChannel = this.runtime.GetMediaChannel("wifi-1")!;
-
-        await client.Disconnect();
-        await hostChannel.Completion.WaitAsync(TimeSpan.FromSeconds(5));
-        await clientChannel.Completion.WaitAsync(TimeSpan.FromSeconds(5));
-    }
-
-
-    [Fact]
-    public async Task MediaChannelForAnUnknownClientIsRefused()
-    {
-        var link = new FakeL2CapLink(0, "x", "host");
-        await using var channel = FramedMediaChannel.Over(link.Host.DataReceived, 100, (b, ct) => Task.CompletedTask, link.Host.Dispose);
-
-        Assert.False(((IHubEndpoint)this.runtime).MediaChannelOpened("nobody", channel));
-        Assert.Null(this.runtime.GetMediaChannel("nobody"));
-    }
-
-
-    [Fact]
-    public async Task TransportsWithoutMediaChannelsSayNo()
-    {
-        var client = this.CreateClient();
-        await client.ConnectExternal(events => new NoMediaTransport(new MemoryTransport(this.runtime, "wifi-9", events)), new HubHandshakeOptions("Old"));
-
-        Assert.False(client.CanOpenMediaChannel);
-        await Assert.ThrowsAsync<NotSupportedException>(() => client.OpenMediaChannel());
     }
 
 
@@ -494,9 +402,6 @@ public class ExternalTransportTests : IAsyncLifetime
         public Task<HandshakeAck> Handshake(HandshakeInfo info, CancellationToken cancellationToken) => inner.Handshake(info, cancellationToken);
         public Task<ReadOnlyMemory<byte>> Invoke(string method, byte[] arguments, CancellationToken cancellationToken) => inner.Invoke(method, arguments, cancellationToken);
         public IAsyncEnumerable<ReadOnlyMemory<byte>> Stream(string method, byte[] arguments, CancellationToken cancellationToken) => inner.Stream(method, arguments, cancellationToken);
-        public bool CanTransferFiles => false;
-        public Task<HubFileTransferResult> Upload(Stream source, long length, string remoteFileName, IProgress<HubTransferProgress>? progress, CancellationToken cancellationToken) => throw new NotSupportedException();
-        public Task<HubFileTransferResult> Download(string remoteFileName, Stream destination, IProgress<HubTransferProgress>? progress, CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public Task Close(CancellationToken cancellationToken)
         {
@@ -516,7 +421,7 @@ public class ExternalTransportTests : IAsyncLifetime
         Assert.Null(System.Text.Json.JsonSerializer.Deserialize("{\"Accepted\":true,\"Files\":false}", PeerJsonContext.Default.PeerHandshakeReply)!.Ping);
 
         var client = this.CreateClient();
-        await client.ConnectExternal(events => new NoMediaTransport(new MemoryTransport(this.runtime, "wifi-old", events)), new HubHandshakeOptions("Old"));
+        await client.ConnectExternal(events => new MinimalTransport(new MemoryTransport(this.runtime, "wifi-old", events)), new HubHandshakeOptions("Old"));
         Assert.False(client.CanMeasureLatency);
         await Assert.ThrowsAsync<NotSupportedException>(() => client.MeasureLatency(TestContext.Current.CancellationToken));
         Assert.Null(await client.ReadSignalStrength(TestContext.Current.CancellationToken));
@@ -524,16 +429,13 @@ public class ExternalTransportTests : IAsyncLifetime
 
 
     /// <summary>
-    /// A transport written before media channels - it relies on the interface's defaults
+    /// A transport that implements only what it must - it relies on the interface's defaults
     /// </summary>
-    sealed class NoMediaTransport(MemoryTransport inner) : IHubConnectionTransport
+    sealed class MinimalTransport(MemoryTransport inner) : IHubConnectionTransport
     {
         public Task<HandshakeAck> Handshake(HandshakeInfo info, CancellationToken cancellationToken) => inner.Handshake(info, cancellationToken);
         public Task<ReadOnlyMemory<byte>> Invoke(string method, byte[] arguments, CancellationToken cancellationToken) => inner.Invoke(method, arguments, cancellationToken);
         public IAsyncEnumerable<ReadOnlyMemory<byte>> Stream(string method, byte[] arguments, CancellationToken cancellationToken) => inner.Stream(method, arguments, cancellationToken);
-        public bool CanTransferFiles => false;
-        public Task<HubFileTransferResult> Upload(Stream source, long length, string remoteFileName, IProgress<HubTransferProgress>? progress, CancellationToken cancellationToken) => throw new NotSupportedException();
-        public Task<HubFileTransferResult> Download(string remoteFileName, Stream destination, IProgress<HubTransferProgress>? progress, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task Close(CancellationToken cancellationToken) => inner.Close(cancellationToken);
     }
 
@@ -542,31 +444,12 @@ public class ExternalTransportTests : IAsyncLifetime
         : IHubConnectionTransport, IHubPeerChannel
     {
         public bool ClosedByApp { get; private set; }
-        public int MediaOpens { get; private set; }
-        public bool CanOpenMediaChannel => true;
-
-        public Task<IHubMediaChannel> OpenMediaChannel(CancellationToken cancellationToken)
-        {
-            this.MediaOpens++;
-            var link = new FakeL2CapLink(0, connectionId, "host");
-            var hostEnd = FramedMediaChannel.Over(link.Host.DataReceived, 1024, (b, _) => link.Host.Write(b).ToTask(), link.Host.Dispose);
-            var clientEnd = FramedMediaChannel.Over(link.Central.DataReceived, 1024, (b, _) => link.Central.Write(b).ToTask(), link.Central.Dispose);
-
-            if (!((IHubEndpoint)runtime).MediaChannelOpened(connectionId, hostEnd))
-            {
-                link.Close();
-                throw new HubException("Unknown client");
-            }
-            return Task.FromResult<IHubMediaChannel>(clientEnd);
-        }
-        public Dictionary<string, string> Files { get; } = new();
-        public bool CanTransferFiles => true;
 
 
         public async Task<HandshakeAck> Handshake(HandshakeInfo info, CancellationToken cancellationToken)
         {
             var rejection = await runtime.Connect(connectionId, info, this, cancellationToken);
-            return new HandshakeAck(rejection == null, rejection, "TestHost", 0, false);
+            return new HandshakeAck(rejection == null, rejection, "TestHost");
         }
 
 
@@ -593,22 +476,6 @@ public class ExternalTransportTests : IAsyncLifetime
         {
             await foreach (var item in runtime.Stream(connectionId, method, arguments, cancellationToken))
                 yield return item;
-        }
-
-
-        public async Task<HubFileTransferResult> Upload(Stream source, long length, string remoteFileName, IProgress<HubTransferProgress>? progress, CancellationToken cancellationToken)
-        {
-            using var reader = new StreamReader(source);
-            this.Files[remoteFileName] = await reader.ReadToEndAsync(cancellationToken);
-            return new HubFileTransferResult(HubTransferDirection.Upload, remoteFileName, length, TimeSpan.Zero);
-        }
-
-
-        public async Task<HubFileTransferResult> Download(string remoteFileName, Stream destination, IProgress<HubTransferProgress>? progress, CancellationToken cancellationToken)
-        {
-            var bytes = System.Text.Encoding.UTF8.GetBytes(this.Files[remoteFileName]);
-            await destination.WriteAsync(bytes, cancellationToken);
-            return new HubFileTransferResult(HubTransferDirection.Download, remoteFileName, bytes.Length, TimeSpan.Zero);
         }
 
 

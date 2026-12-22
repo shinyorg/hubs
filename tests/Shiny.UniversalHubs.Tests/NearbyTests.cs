@@ -23,9 +23,7 @@ public class NearbyTests : IAsyncLifetime
 
     static NearbyTests() => Json.AddContext(TestJsonContext.Default);
 
-    readonly string filesDirectory = Path.Combine(Path.GetTempPath(), "universalhubs-nearby-tests", Guid.NewGuid().ToString("N"));
     readonly List<ServiceProvider> clientContainers = new();
-    readonly ConcurrentQueue<HubMediaChannelEventArgs> mediaOpened = new();
     readonly FakeNearbyNetwork network = new();
     FakeNearbyRadio hostRadio = null!;
     TestHttpServer app = null!;
@@ -39,7 +37,6 @@ public class NearbyTests : IAsyncLifetime
         this.app = this.BuildHost(this.hostRadio);
         this.host = this.app.Services.GetRequiredService<IUniversalHubHost>();
         this.log = this.app.Services.GetRequiredService<HubLog>();
-        this.app.Services.GetRequiredService<IHubContext<TestHub>>().MediaChannelOpened += (_, e) => this.mediaOpened.Enqueue(e);
 
         // no Bluetooth in tests - Wi-Fi and Nearby start
         TransportAssert.Equal([typeof(HttpHostTransport), typeof(NearbyHostTransport)], await this.host.Start());
@@ -59,22 +56,13 @@ public class NearbyTests : IAsyncLifetime
         builder.Services.AddSingleton<IHubKeyStore>(new MemoryKeys());
         builder.Services.AddUniversalServer(server => server
             .Pairing(p => p.Confirm((_, _, _) => Task.FromResult(true)))   // for the clients that pair; nobody has to
-            .Configure(o =>
-            {
-                o.LocalName = "TestHost";
-                o.EnableFileTransfers(this.filesDirectory, ft => ft.MaxUploadSize = 1024 * 1024);
-                o.EnableMediaChannels(maxPacketSize: 64 * 1024);
-            })
+            .Configure(o => o.LocalName = "TestHost")
             .Http(o =>
             {
                 o.Advertise = false;
                 o.ManageHttpServer = false;
             })
-            .Configure(o =>
-            {
-                o.HostId = hostId;
-                o.AuthorizeFile = req => !req.FileName.StartsWith("secret", StringComparison.Ordinal);
-            })
+            .Configure(o => o.HostId = hostId)
             .Nearby(serviceId)
             .AddHub<TestHub>(CharacteristicUuid, h => h.MaxClients(3).UseBluetoothLE(HubProtocolOptions.DefaultServiceUuid, CharacteristicUuid).UseHttp(MdnsServiceType).UseNearby())
             .AddHub<OtherHub>(OtherCharacteristicUuid, h => h.UseBluetoothLE(HubProtocolOptions.DefaultServiceUuid, OtherCharacteristicUuid).UseHttp(MdnsServiceType).UseNearby())
@@ -91,8 +79,6 @@ public class NearbyTests : IAsyncLifetime
             await c.DisposeAsync();
 
         await this.app.DisposeAsync();
-        if (Directory.Exists(this.filesDirectory))
-            Directory.Delete(this.filesDirectory, true);
     }
 
 
@@ -603,87 +589,8 @@ public class NearbyTests : IAsyncLifetime
 
     // ---- files ----
 
-    [Fact]
-    public async Task FilesMoveOverNearby()
-    {
-        var client = await this.Connect();
-        Assert.True(client.CanTransferFiles);
-
-        var local = Path.GetTempFileName();
-        var back = local + ".back";
-        try
-        {
-            // bigger than one BYTES payload - files are file payloads, not messages
-            var bytes = new byte[100_000];
-            Random.Shared.NextBytes(bytes);
-            await File.WriteAllBytesAsync(local, bytes, TestContext.Current.CancellationToken);
-
-            var up = await client.UploadFile(local, "avatar.jpg", cancellationToken: TestContext.Current.CancellationToken);
-            Assert.Equal(bytes.Length, up.BytesTransferred);
-            Assert.Equal(bytes, await File.ReadAllBytesAsync(Path.Combine(this.filesDirectory, "avatar.jpg"), TestContext.Current.CancellationToken));
-
-            await client.DownloadFile("avatar.jpg", back, cancellationToken: TestContext.Current.CancellationToken);
-            Assert.Equal(bytes, await File.ReadAllBytesAsync(back, TestContext.Current.CancellationToken));
-        }
-        finally
-        {
-            File.Delete(local);
-            File.Delete(back);
-        }
-    }
-
-
-    [Fact]
-    public async Task FileRulesApply()
-    {
-        var client = await this.Connect();
-
-        using var secret = new MemoryStream("x"u8.ToArray());
-        var refused = await Assert.ThrowsAsync<HubException>(() => client.UploadStream(secret, 1, "secret.txt", cancellationToken: TestContext.Current.CancellationToken));
-        Assert.Contains("403", refused.Message);
-
-        var local = Path.GetTempFileName();
-        try
-        {
-            var missing = await Assert.ThrowsAsync<HubException>(() => client.DownloadFile("nope.jpg", local, cancellationToken: TestContext.Current.CancellationToken));
-            Assert.Contains("404", missing.Message);
-        }
-        finally
-        {
-            File.Delete(local);
-        }
-    }
-
 
     // ---- media channels ----
-
-    [Fact]
-    public async Task MediaChannelsCarryPacketsBothWays()
-    {
-        var client = await this.Connect();
-        Assert.True(client.CanOpenMediaChannel);
-
-        var channel = await client.OpenMediaChannel(TestContext.Current.CancellationToken);
-        await WaitFor(() => !this.mediaOpened.IsEmpty);
-        Assert.True(this.mediaOpened.TryDequeue(out var opened));
-        Assert.StartsWith("nb:", opened.Channel.ConnectionId);
-
-        await using var hostReader = opened.Channel.Receive(TestContext.Current.CancellationToken).GetAsyncEnumerator(TestContext.Current.CancellationToken);
-        await channel.Send(new byte[] { 1, 2, 3 }, TestContext.Current.CancellationToken);
-        Assert.True(await hostReader.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
-        Assert.Equal(new byte[] { 1, 2, 3 }, hostReader.Current.ToArray());
-
-        // a packet over Nearby's payload limit
-        var big = new byte[60 * 1024];
-        Random.Shared.NextBytes(big);
-        await using var clientReader = channel.Receive(TestContext.Current.CancellationToken).GetAsyncEnumerator(TestContext.Current.CancellationToken);
-        await opened.Channel.Send(big, TestContext.Current.CancellationToken);
-        Assert.True(await clientReader.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
-        Assert.Equal(big, clientReader.Current.ToArray());
-
-        await channel.DisposeAsync();
-        await opened.Channel.Completion.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
-    }
 
 
     // ---- the wire ----

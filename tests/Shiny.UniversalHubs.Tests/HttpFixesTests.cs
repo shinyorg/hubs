@@ -1,22 +1,17 @@
-using System.Buffers.Binary;
 using System.Net.WebSockets;
-using System.Text;
 using System.Threading.Channels;
 
 namespace Shiny.UniversalHubs.Tests;
 
 /// <summary>
-/// The WebSocket peer link on its own: what it takes in as files, malformed frames, how it closes, and the client's
-/// message limit
+/// The WebSocket peer link on its own: malformed frames, how it closes, and the client's message limit
 /// </summary>
 public class HttpFixesTests
 {
     const byte KindMessage = 1;
-    const byte KindFileStart = 2;
-    const byte KindFileChunk = 3;
-    const byte KindFileEnd = 4;
-    const byte KindFileFailed = 5;
+    const byte KindBatch = 6;
     const byte KindAnswer = 7;
+    const byte KindPart = 8;
     const byte AsksForAnswer = 0x80;
 
 
@@ -28,146 +23,38 @@ public class HttpFixesTests
     }
 
 
-    static byte[] Frame(byte kind, string name, ReadOnlySpan<byte> body)
-    {
-        var nameBytes = Encoding.UTF8.GetBytes(name);
-        var frame = new byte[3 + nameBytes.Length + body.Length];
-        frame[0] = kind;
-        BinaryPrimitives.WriteUInt16BigEndian(frame.AsSpan(1), (ushort)nameBytes.Length);
-        nameBytes.CopyTo(frame, 3);
-        body.CopyTo(frame.AsSpan(3 + nameBytes.Length));
-        return frame;
-    }
-
-    static byte[] Start(string name, long size)
-    {
-        var body = new byte[8];
-        BinaryPrimitives.WriteInt64BigEndian(body, size);
-        return Frame(KindFileStart, name, body);
-    }
-
-    static byte[] Chunk(string name, int length) => Frame(KindFileChunk, name, new byte[length]);
-    static byte[] End(string name) => Frame(KindFileEnd, name, ReadOnlySpan<byte>.Empty);
-
-
-    static (WebSocketPeerConnection Connection, FakeFrames Frames, RecordingHandler Handler) Open(WebSocketFileLimits? limits = null)
+    static (WebSocketPeerConnection Connection, FakeFrames Frames, RecordingHandler Handler) Open()
     {
         var frames = new FakeFrames();
-        var connection = new WebSocketPeerConnection("peer", frames, null, limits);
+        var connection = new WebSocketPeerConnection("peer", frames, null);
         var handler = new RecordingHandler();
         connection.Start(handler);
         return (connection, frames, handler);
     }
 
 
+    // an older peer may still send the retired file frames (kinds 2 to 5): they are passed over, not taken for an attack
     [Fact]
-    public async Task FileArrivesWhole()
+    public async Task RetiredFileFramesAreIgnored()
     {
         var (connection, frames, handler) = Open();
-        frames.Deliver(Start("f:1", 10));
-        frames.Deliver(Chunk("f:1", 6));
-        frames.Deliver(Chunk("f:1", 4));
-        frames.Deliver(End("f:1"));
+        frames.Deliver([2, 0, 1, (byte)'f', 0, 0, 0, 0, 0, 0, 0, 10]);
+        frames.Deliver([3, 0, 1, (byte)'f', 1, 2, 3]);
+        frames.Deliver([KindMessage, 42]);
 
-        await WaitFor(() => handler.Files.Count == 1);
-        var (name, path, error) = handler.Files[0];
-        Assert.Equal("f:1", name);
-        Assert.Null(error);
-        Assert.Equal(10, new FileInfo(path!).Length);
-        File.Delete(path!);
-        Assert.Equal(0, connection.IncomingFileCount);
-        connection.Dispose();
-    }
-
-
-    [Fact]
-    public async Task FileRunningPastItsSizeIsDropped()
-    {
-        var (connection, frames, handler) = Open();
-        frames.Deliver(Start("f:1", 4));
-        frames.Deliver(Chunk("f:1", 8));
-        frames.Deliver(End("f:1"));
-
-        await WaitFor(() => handler.Files.Count == 1);
-        Assert.Null(handler.Files[0].Path);
-        Assert.Contains("declared", handler.Files[0].Error!.Message);
-        Assert.Equal(0, connection.IncomingFileCount);
+        await WaitFor(() => handler.Messages.Count == 1);
+        Assert.Equal([42], handler.Messages[0]);
         Assert.False(handler.IsClosed);
         connection.Dispose();
-    }
-
-
-    [Fact]
-    public async Task FileEndingShortOfItsSizeFails()
-    {
-        var (connection, frames, handler) = Open();
-        frames.Deliver(Start("f:1", 10));
-        frames.Deliver(Chunk("f:1", 4));
-        frames.Deliver(End("f:1"));
-
-        await WaitFor(() => handler.Files.Count == 1);
-        Assert.Null(handler.Files[0].Path);
-        Assert.Contains("Expected 10 bytes but received 4", handler.Files[0].Error!.Message);
-        Assert.Equal(0, connection.IncomingFileCount);
-        connection.Dispose();
-    }
-
-
-    [Fact]
-    public async Task FileOverTheLimitIsRefused()
-    {
-        var (connection, frames, handler) = Open(new WebSocketFileLimits(100, 4, null));
-        frames.Deliver(Start("f:1", 101));
-        frames.Deliver(Chunk("f:1", 101));
-
-        await WaitFor(() => handler.Files.Count == 1);
-        Assert.Contains("limited to 100 bytes", handler.Files[0].Error!.Message);
-        Assert.Equal(0, connection.IncomingFileCount);
-        Assert.False(handler.IsClosed);
-        connection.Dispose();
-    }
-
-
-    [Fact]
-    public async Task UnwantedFileIsRefused()
-    {
-        var (connection, frames, handler) = Open(new WebSocketFileLimits(null, 4, (_, _) => false));
-        frames.Deliver(Start("f:1", 10));
-        frames.Deliver(Chunk("f:1", 10));
-        frames.Deliver(End("f:1"));
-
-        await WaitFor(() => handler.Files.Count == 1);
-        Assert.Contains("not expected", handler.Files[0].Error!.Message);
-        Assert.Equal(0, connection.IncomingFileCount);
-        connection.Dispose();
-    }
-
-
-    [Fact]
-    public async Task OneFileTooManyAtOnceIsRefused()
-    {
-        var (connection, frames, handler) = Open(new WebSocketFileLimits(null, 2, null));
-        frames.Deliver(Start("f:1", 10));
-        frames.Deliver(Start("f:2", 10));
-        frames.Deliver(Start("f:3", 10));
-
-        await WaitFor(() => handler.Files.Count == 1);
-        Assert.Equal("f:3", handler.Files[0].Name);
-        Assert.Contains("At most 2", handler.Files[0].Error!.Message);
-        Assert.Equal(2, connection.IncomingFileCount);
-
-        // the open ones go when the connection does
-        connection.Dispose();
-        Assert.Equal(0, connection.IncomingFileCount);
     }
 
 
     public static TheoryData<byte[]> MalformedFrames => new()
     {
-        new byte[] { KindFileStart },
-        new byte[] { KindFileChunk, 0, 10, (byte)'a' },
-        new byte[] { KindFileStart, 0, 1, (byte)'a', 0, 0, 0, 1 },
-        Start("f:1", -1)
+        new byte[] { KindBatch, 10, KindMessage },     // a length past the end
+        new byte[] { KindBatch, 2, KindBatch, 0 },     // a batch in a batch
+        new byte[] { KindPart },                       // no lane
+        new byte[] { KindPart, 255, 1 }                // a lane that doesn't exist
     };
 
 
@@ -180,8 +67,7 @@ public class HttpFixesTests
 
         await WaitFor(() => handler.IsClosed);
         await connection.Completion.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
-        Assert.Empty(handler.Files);
-        Assert.Equal(0, connection.IncomingFileCount);
+        Assert.Empty(handler.Messages);
     }
 
 
@@ -252,34 +138,6 @@ public class HttpFixesTests
 
 
     [Fact]
-    public async Task FileGivenUpWhileItsStartIsQueuedStillFails()
-    {
-        var (connection, frames, _) = Open();
-        var path = Path.GetTempFileName();
-        await File.WriteAllBytesAsync(path, new byte[10], TestContext.Current.CancellationToken);
-        try
-        {
-            frames.SendGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            using var cts = new CancellationTokenSource();
-            var sending = connection.SendFile(path, "f:1", null, cts.Token);
-            await WaitFor(() => frames.Waiting > 0);
-            cts.Cancel();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sending);
-
-            frames.SendGate.SetResult();
-            await WaitFor(() => frames.Sent.Count == 2);
-            Assert.Equal(KindFileStart, frames.Sent[0][0]);
-            Assert.Equal(KindFileFailed, frames.Sent[1][0]);
-        }
-        finally
-        {
-            connection.Dispose();
-            File.Delete(path);
-        }
-    }
-
-
-    [Fact]
     public async Task ClientClosesOnAMessageOverTheLimit()
     {
         var socket = new FloodingWebSocket();
@@ -309,27 +167,24 @@ public class HttpFixesTests
 
     sealed class RecordingHandler : IPeerConnectionHandler
     {
-        readonly List<(string Name, string? Path, Exception? Error)> files = new();
+        readonly List<byte[]> messages = new();
         volatile bool closed;
 
-        public List<(string Name, string? Path, Exception? Error)> Files
+        public List<byte[]> Messages
         {
             get
             {
-                lock (this.files)
-                    return this.files.ToList();
+                lock (this.messages)
+                    return this.messages.ToList();
             }
         }
 
         public bool IsClosed => this.closed;
 
-        public void Received(ReadOnlyMemory<byte> message) { }
-        public void FileProgress(string name, double fraction) { }
-
-        public void FileReceived(string name, string? path, Exception? error)
+        public void Received(ReadOnlyMemory<byte> message)
         {
-            lock (this.files)
-                this.files.Add((name, path, error));
+            lock (this.messages)
+                this.messages.Add(message.ToArray());
         }
 
         public void Closed() => this.closed = true;

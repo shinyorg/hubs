@@ -5,7 +5,7 @@ HTTP (a WebSocket per hub connection, mDNS, tunnels), Apple's MultipeerConnectiv
 transport someone writes. Every client shares the hub's groups and pushes, whichever way it connected.
 
 Shiny.BluetoothLE.Hubs (the BLE-only product, once a separate repo - its history is in `~/Desktop/dev/blehubs`) no longer
-exists on its own: its hubs, generator, files and media channels are the core here, and BLE is one transport package.
+exists on its own: its hubs, generator, files and media are the core here, and BLE is one transport package.
 
 - **Related repos:** httpserver (`~/Desktop/dev/httpserver`), consumed from NuGet. Versions are in
   `Directory.Packages.props`.
@@ -26,14 +26,15 @@ exists on its own: its hubs, generator, files and media channels are the core he
     runs it for the transports with its timeout).
   - `Universal/Client/`: `UniversalHubClient`, `IHubClientTransport`, priority / prefer / allow, runtime enable/disable,
     dynamic hub clients, `PeerHubTransport`.
-  - Root: `PeerProtocol`, `PeerLink` (`IPeerConnection`), `PeerMediaChannel`, `UniversalHubProtocol`,
-    `WebSocketPeerConnection` (the peer link over any message pipe: a WebSocket, or a channel of the Bluetooth L2CAP link;
-    files chunked in-band).
+  - Root: `PeerProtocol`, `PeerLink` (`IPeerConnection`), `UniversalHubProtocol`, `WebSocketPeerConnection` (the peer
+    link over any message pipe: a WebSocket, or a channel of the Bluetooth L2CAP link).
   - `Lanes/`: files (`HubFile`), media (`HubMedia`, rooms in `HubMediaRooms.cs`) and client streams (`HubStreamLane`) beside
     the calls. `HubLanes` is a connection's lanes, `HubLane` one of them: credit, resume, and calls that outlive the link
     (`HubLaneMessageKind.Call` / `Reply`). All of it is transport-free: a transport passes `HubLaneMessage`s on
     (`Lanes` / `SendLane` / `LaneReceived`), peer links as `PeerMessageKind` 0x71-0x77, GATT as `FrameKind.Lane`.
-    `EnableFileTransfers` and `EnableMediaChannels` are the obsolete API before it.
+    The API before it (`EnableFileTransfers`, `UploadFile`, `EnableMediaChannels`, `OpenMediaChannel`) is gone in v4; its
+    wire values stay reserved: `PeerMessageKind` 0x50-0x52 and 0x60-0x63, `WebSocketPeerConnection` kinds 2-5,
+    `NearbyFrameKind` 0x20, the Nearby bridge's event 8.
   - `HubDiagnostics.cs`: the Meter and ActivitySource (tags: hub, method, transport - never a connection or user).
     `Host/CallGate.cs`: each client's place in line for calls and streams; a transport that runs calls in the background
     takes the slot in arrival order first (`HubRuntime.QueueCall`).
@@ -43,7 +44,7 @@ exists on its own: its hubs, generator, files and media channels are the core he
 - `src/Shiny.UniversalHubs.MessagePack` (net11.0): `MessagePackHubSerializer`, on MessagePack's `DefaultAot` options only.
 - `src/Shiny.UniversalHubs.SourceGenerators` (netstandard2.0, not packed on its own): proxies, dispatchers, pushes.
 - `src/Shiny.UniversalHubs.BluetoothLE` (`PlatformTargetFrameworks`): `BleHostTransport` (a GATT service per service
-  UUID, advertising, the L2CAP link, and L2CAP files and media for GATT-frame clients), `FrameHostSession`,
+  UUID, advertising, the L2CAP link), `FrameHostSession`,
   `BleClientTransport` / `FrameClientTransport` (scanning, GATT link), `Link/BleLink.cs` (the L2CAP link: one L2CAP channel
   per device, a logical channel per hub connection, each a `WebSocketPeerConnection` carrying the peer-link session),
   `BleUuid` / `BleAdvertisement` (short UUIDs, the 31-byte budget), the platform `#if` registrations.
@@ -58,7 +59,7 @@ exists on its own: its hubs, generator, files and media channels are the core he
   The WebSocket client falls back to SSE with `FallbackToServerSentEvents`. This replaces the HttpServer Switchboard.
 - `src/Shiny.UniversalHubs.Multipeer`: Multipeer, host and client. Everything but `Platforms/Apple/AppleMultipeerLink.cs`
   is plain .NET behind `IMultipeerLink`.
-- `src/Shiny.UniversalHubs.Nearby`: Nearby. `NearbyLink` (channels, framing, files) is plain .NET behind `INearbyRadio`;
+- `src/Shiny.UniversalHubs.Nearby`: Nearby. `NearbyLink` (channels, framing) is plain .NET behind `INearbyRadio`;
   the radios are `Platforms/Android` (Google Play services) and `Platforms/Apple` (`[LibraryImport]` into the bridge).
 - `src/Shiny.UniversalHubs.Mesh` (net11.0, no platform code): the mesh on top of the hubs. `server.Mesh<TContract, TNode>(name, ...)`
   adds the link hub (`MeshLinkHub` over the internal `IMeshLink` contract, its own binary `MeshHubSerializer`) and registers

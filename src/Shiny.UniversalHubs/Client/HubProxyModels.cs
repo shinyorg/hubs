@@ -83,13 +83,6 @@ public interface IHubConnection
     /// </summary>
     string? ClientName { get; }
 
-    /// <summary>
-    /// Whether this connection can move files: the host serves them, and the transport can carry them (over BLE: this
-    /// device supports L2CAP)
-    /// </summary>
-    [Obsolete("Take or return a HubFile in a hub method instead. Goes in the next major version.")]
-    bool CanTransferFiles { get; }
-
     event EventHandler<HubStatusChangedEventArgs>? StatusChanged;
     event EventHandler? Connected;
 
@@ -114,29 +107,6 @@ public interface IHubConnection
     /// A later Connect uses the name in its own options.
     /// </summary>
     Task Rename(string? name, CancellationToken cancellationToken = default);
-
-    [Obsolete("Take or return a HubFile in a hub method instead. Goes in the next major version.")]
-    Task<HubFileTransferResult> UploadFile(string localFilePath, string? remoteFileName = null, IProgress<HubTransferProgress>? progress = null, CancellationToken cancellationToken = default);
-    [Obsolete("Take or return a HubFile in a hub method instead. Goes in the next major version.")]
-    Task<HubFileTransferResult> UploadStream(Stream source, long length, string remoteFileName, IProgress<HubTransferProgress>? progress = null, CancellationToken cancellationToken = default);
-    [Obsolete("Take or return a HubFile in a hub method instead. Goes in the next major version.")]
-    Task<HubFileTransferResult> DownloadFile(string remoteFileName, string localFilePath, IProgress<HubTransferProgress>? progress = null, CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Whether <see cref="OpenMediaChannel"/> can work: connected, and the host serves media channels (over BLE: it
-    /// enabled them and this device supports L2CAP)
-    /// </summary>
-    [Obsolete("Return a HubMedia from a hub method instead. Goes in the next major version.")]
-    bool CanOpenMediaChannel { get; }
-
-    /// <summary>
-    /// Opens this connection's media channel - an ordered packet pipe beside the hub, for live audio and video. Returns
-    /// the channel already open when there is one. It closes when the connection ends. Throws
-    /// <see cref="NotSupportedException"/> when the host or the device can't, and <see cref="HubException"/> when the
-    /// host refuses it.
-    /// </summary>
-    [Obsolete("Return a HubMedia from a hub method instead. Goes in the next major version.")]
-    Task<IHubMediaChannel> OpenMediaChannel(CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Whether <see cref="MeasureLatency"/> works on this connection - the host and its transport answer pings

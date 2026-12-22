@@ -92,10 +92,8 @@ internal sealed class PeerHostSession(
     volatile bool pairing;
     readonly object sendLock = new();
     readonly ConcurrentDictionary<uint, CancellationTokenSource> calls = new();
-    readonly ConcurrentDictionary<uint, PendingUpload> uploads = new();
     readonly CancellationTokenSource lifetime = new();
     readonly PendingClientCalls clientCalls = new();
-    PeerMediaChannel? media;
     HubDisconnect? ending;
     int handshaking;
     int closed;
@@ -274,28 +272,12 @@ internal sealed class PeerHostSession(
                 this.Close();
                 break;
 
-            case PeerMessageKind.FileRequest:
-                _ = this.FileRequest(message);
-                break;
-
-            case PeerMessageKind.MediaOpen:
-                this.OpenMedia(message);
-                break;
-
             case PeerMessageKind.ClientCallResult:
                 this.clientCalls.Complete(message.Id, message.Payload);
                 break;
 
             case PeerMessageKind.ClientCallError:
                 this.clientCalls.Fail(message.Id, this.ReadClientError(message));
-                break;
-
-            case PeerMessageKind.MediaPacket:
-                Volatile.Read(ref this.media)?.Deliver(message.Payload);
-                break;
-
-            case PeerMessageKind.MediaClose:
-                Interlocked.Exchange(ref this.media, null)?.Closed();
                 break;
 
             default:
@@ -342,7 +324,7 @@ internal sealed class PeerHostSession(
         try
         {
             var name = transport.ServerOptions.LocalName ?? Environment.MachineName;
-            var secured = await link.Accept(name, this.CreateFileLimits(), this.lifetime.Token).ConfigureAwait(false);
+            var secured = await link.Accept(name, this.lifetime.Token).ConfigureAwait(false);
             connection = secured;
             this.pairing = false;
             // paired or recognized: now the hub's handshake has its time to arrive
@@ -354,18 +336,6 @@ internal sealed class PeerHostSession(
             // it closed the link, which ends this session
             this.Logger?.LogDebug(ex, "No secure link with {Peer}", this.outer.RemoteName);
         }
-    }
-
-
-    // uploads arrive inside: only to a hub's session, named as one it asked for, within the host's size limit
-    WebSocketFileLimits CreateFileLimits()
-    {
-        var files = transport.ServerOptions.FileTransfers;
-        return new WebSocketFileLimits(
-            files?.MaxUploadSize,
-            WebSocketFileLimits.DefaultMaxOpenFiles,
-            (name, _) => files is { AllowUploads: true } && this.Binding != null && PeerProtocol.ReadFileResourceId(name) != null
-        );
     }
 
 
@@ -384,8 +354,6 @@ internal sealed class PeerHostSession(
     sealed class Inside(PeerHostSession session) : IPeerConnectionHandler
     {
         public void Received(ReadOnlyMemory<byte> message) => session.Received(message, true);
-        public void FileProgress(string name, double fraction) => session.FileProgress(name, fraction);
-        public void FileReceived(string name, string? path, Exception? error) => session.FileReceived(name, path, error);
         public void Closed() => session.outer.Dispose();
     }
 
@@ -436,24 +404,6 @@ internal sealed class PeerHostSession(
     }
 
 
-    public void FileProgress(string name, double fraction)
-    {
-        // the client reports its own upload progress
-    }
-
-
-    public void FileReceived(string name, string? path, Exception? error)
-    {
-        var id = PeerProtocol.ReadFileResourceId(name);
-        if (id == null || !this.uploads.TryRemove(id.Value, out var upload))
-        {
-            DeleteQuietly(path);
-            return;
-        }
-        _ = Task.Run(() => this.Store(id.Value, upload, path, error));
-    }
-
-
     public void Closed()
     {
         if (Interlocked.Exchange(ref this.closed, 1) == 1)
@@ -466,8 +416,6 @@ internal sealed class PeerHostSession(
         TryCancel(this.lifetime);
         foreach (var call in this.calls.Values)
             TryCancel(call);
-        Interlocked.Exchange(ref this.media, null)?.Closed();
-        this.uploads.Clear();
         this.clientCalls.Close(new HubDisconnectedException("The client's link closed before it answered"));
 
         // the hub forgets clients it disconnected itself - this only matters when the client left or the link dropped.
@@ -790,8 +738,6 @@ internal sealed class PeerHostSession(
                     rejection,
                     host.HostName,
                     host.HostId,
-                    rejection == null && host.FilesEnabled,
-                    rejection == null ? host.MediaMaxPacketSize : null,
                     window > 0 ? resumeToken : null,
                     window > 0 ? window : null
                 )
@@ -972,207 +918,6 @@ internal sealed class PeerHostSession(
     }
 
 
-    // ---- files ----
-
-    async Task FileRequest(PeerMessage message)
-    {
-        PeerFileRequest request;
-        try
-        {
-            request = message.Read(PeerJsonContext.Default.PeerFileRequest);
-        }
-        catch (Exception ex)
-        {
-            this.Logger?.LogDebug(ex, "Malformed file request from {Peer}", connection.RemoteName);
-            this.ReplyFile(message.Id, 400, "Malformed file request", null);
-            return;
-        }
-
-        var ft = transport.ServerOptions.FileTransfers;
-        var client = this.Binding is { } hub ? hub.Endpoint.FindClient(this.ConnectionId) : null;
-        if (client == null)
-        {
-            this.ReplyFile(message.Id, 401, "Handshake required", null);
-            return;
-        }
-        if (ft == null || !transport.Host.FilesEnabled)
-        {
-            this.ReplyFile(message.Id, 404, "This host does not serve files", null);
-            return;
-        }
-
-        var path = HubFilePaths.Resolve(ft, request.Name);
-        var refusal = path == null ? (400, "Invalid file name") : request.Upload ? this.CheckUpload(ft, request, path, client) : this.CheckDownload(ft, request, path, client);
-        if (refusal is { } r)
-        {
-            this.ReplyFile(message.Id, r.Status, r.Message, null);
-            return;
-        }
-
-        if (request.Upload)
-        {
-            // the resource follows the reply
-            this.uploads[message.Id] = new PendingUpload(request.Name, path!, request.Size!.Value, client, ft, Stopwatch.StartNew());
-            this.ReplyFile(message.Id, 200, null, request.Size);
-            return;
-        }
-
-        var sw = Stopwatch.StartNew();
-        var length = new FileInfo(path!).Length;
-        this.ReplyFile(message.Id, 200, null, length);
-        try
-        {
-            await connection.SendFile(path!, PeerProtocol.FileResourceName(message.Id), null, this.lifetime.Token).ConfigureAwait(false);
-            this.Raise(client, HubTransferDirection.Download, request.Name, path!, length, sw.Elapsed);
-        }
-        catch (Exception ex)
-        {
-            this.Logger?.LogInformation(ex, "Sending {File} to {Peer} failed", request.Name, connection.RemoteName);
-        }
-    }
-
-
-    (int Status, string Message)? CheckUpload(HubFileTransferOptions ft, PeerFileRequest request, string path, HubConnectedClient client)
-    {
-        if (!ft.AllowUploads)
-            return (403, "Uploads are not allowed");
-        if (request.Size == null)
-            return (411, "A size is required");
-        if (ft.MaxUploadSize is { } max && request.Size > max)
-            return (413, $"Uploads are limited to {max} bytes");
-        if (!ft.OverwriteExistingUploads && File.Exists(path))
-            return (409, "The file already exists");
-        var upload = new UniversalHubFileRequest(HubTransferDirection.Upload, request.Name, request.Size, client);
-#pragma warning disable CS0618   // served until it goes
-        if (transport.ServerOptions.AuthorizeFile?.Invoke(upload) == false)
-#pragma warning restore CS0618
-            return (403, "The host refused the transfer");
-
-        return null;
-    }
-
-
-    (int Status, string Message)? CheckDownload(HubFileTransferOptions ft, PeerFileRequest request, string path, HubConnectedClient client)
-    {
-        if (!ft.AllowDownloads)
-            return (403, "Downloads are not allowed");
-        if (!File.Exists(path))
-            return (404, "No such file");
-        var download = new UniversalHubFileRequest(HubTransferDirection.Download, request.Name, null, client);
-#pragma warning disable CS0618   // served until it goes
-        if (transport.ServerOptions.AuthorizeFile?.Invoke(download) == false)
-#pragma warning restore CS0618
-            return (403, "The host refused the transfer");
-
-        return null;
-    }
-
-
-    void Store(uint id, PendingUpload upload, string? received, Exception? error)
-    {
-        PeerFileDone done;
-        try
-        {
-            if (error != null || received == null)
-            {
-                done = new PeerFileDone(false, error?.Message ?? "The file did not arrive", 0);
-            }
-            else
-            {
-                var bytes = new FileInfo(received).Length;
-                if (bytes != upload.Size)
-                {
-                    done = new PeerFileDone(false, $"Expected {upload.Size} bytes but received {bytes}", bytes);
-                }
-                else if (!upload.Options.OverwriteExistingUploads && File.Exists(upload.Path))
-                {
-                    done = new PeerFileDone(false, "The file already exists", bytes);
-                }
-                else
-                {
-                    Directory.CreateDirectory(upload.Options.RootDirectory);
-                    File.Move(received, upload.Path, true);
-                    received = null;
-                    done = new PeerFileDone(true, null, bytes);
-                    this.Raise(upload.Client, HubTransferDirection.Upload, upload.Name, upload.Path, bytes, upload.Elapsed.Elapsed);
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            this.Logger?.LogWarning(ex, "Storing {File} from {Peer} failed", upload.Name, connection.RemoteName);
-            done = new PeerFileDone(false, Relayable(ex), 0);
-        }
-        finally
-        {
-            DeleteQuietly(received);
-        }
-
-        try
-        {
-            this.Send(PeerProtocol.Encode(PeerMessageKind.FileDone, id, null, done, PeerJsonContext.Default.PeerFileDone));
-        }
-        catch (Exception ex)
-        {
-            this.Logger?.LogDebug(ex, "Could not tell {Peer} how its upload went", connection.RemoteName);
-        }
-    }
-
-
-    void Raise(HubConnectedClient client, HubTransferDirection type, string name, string path, long bytes, TimeSpan elapsed)
-    {
-        try
-        {
-            transport.Host.OnFileTransferred(new HubFileTransferredEventArgs(client, client.Id, type, name, path, bytes, elapsed));
-        }
-        catch (Exception ex)
-        {
-            this.Logger?.LogWarning(ex, "FileTransferred handler failed");
-        }
-    }
-
-
-    void ReplyFile(uint id, int status, string? message, long? length)
-    {
-        try
-        {
-            this.Send(PeerProtocol.Encode(PeerMessageKind.FileReply, id, null, new PeerFileReply(status, message, length), PeerJsonContext.Default.PeerFileReply));
-        }
-        catch (Exception ex)
-        {
-            this.Logger?.LogDebug(ex, "Could not answer {Peer}'s file request", connection.RemoteName);
-        }
-    }
-
-
-    // ---- media ----
-
-    void OpenMedia(PeerMessage message)
-    {
-        if (this.Binding is not { } hub)
-        {
-            this.SendError(message.Id, nameof(HubProtocolException), "Handshake required");
-            return;
-        }
-        if (transport.Host.MediaMaxPacketSize is not { } max)
-        {
-            this.SendError(message.Id, nameof(HubException), "This host has no media channels");
-            return;
-        }
-
-        var channel = new PeerMediaChannel((kind, packet) => this.Send(kind, 0, null, packet.ToArray()), this.ConnectionId, max);
-        Interlocked.Exchange(ref this.media, channel)?.Closed();
-        if (!hub.Endpoint.MediaChannelOpened(this.ConnectionId, channel))
-        {
-            Interlocked.CompareExchange(ref this.media, null, channel);
-            channel.Closed();
-            this.SendError(message.Id, nameof(HubException), "Not connected");
-            return;
-        }
-        this.Send(PeerMessageKind.MediaOpened, message.Id, null, default);
-    }
-
-
     // ---- sending ----
 
     void Send(PeerMessageKind kind, uint id, string? name, ReadOnlyMemory<byte> payload)
@@ -1241,23 +986,4 @@ internal sealed class PeerHostSession(
             this.Logger?.LogDebug(ex, "Could not send an error to {Peer}", connection.RemoteName);
         }
     }
-
-
-    static void DeleteQuietly(string? path)
-    {
-        if (path == null)
-            return;
-
-        try
-        {
-            File.Delete(path);
-        }
-        catch
-        {
-            // a temp file - the OS cleans up
-        }
-    }
-
-
-    sealed record PendingUpload(string Name, string Path, long Size, HubConnectedClient Client, HubFileTransferOptions Options, Stopwatch Elapsed);
 }

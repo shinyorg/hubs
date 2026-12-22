@@ -75,7 +75,7 @@ public class ClientCoreFixesTests
         var ex = await Assert.ThrowsAsync<HubDisconnectedException>(() => Connect(client, t =>
         {
             t.Events.Closed(new HubDisconnect(HubDisconnectReason.ClientTimeout, "link lost"));
-            return Task.FromResult(new HandshakeAck(true, null, "Host", 0, false));
+            return Task.FromResult(new HandshakeAck(true, null, "Host"));
         }));
 
         Assert.Equal(HubDisconnectReason.ClientTimeout, ex.Disconnect?.Reason);
@@ -108,7 +108,7 @@ public class ClientCoreFixesTests
         var ex = await Assert.ThrowsAsync<HubDisconnectedException>(() => client.ConnectExternal(events => transport = new ScriptedTransport(events, async _ =>
         {
             await client.Disconnect();
-            return new HandshakeAck(true, null, "Host", 0, false);
+            return new HandshakeAck(true, null, "Host");
         })));
 
         Assert.Equal(HubDisconnectReason.ClientDisconnect, ex.Disconnect?.Reason);
@@ -221,26 +221,6 @@ public class ClientCoreFixesTests
     }
 
 
-    [Fact]
-    public async Task UnreadMediaPacketsAreBoundedKeepingTheNewest()
-    {
-        var channel = new FramedMediaChannel(16, (_, _) => Task.CompletedTask, null);
-        const int sent = FramedMediaChannel.InboundCapacity * 4;
-        for (var i = 0; i < sent; i++)
-        {
-            foreach (var write in MediaFrameCodec.Encode(BitConverter.GetBytes(i)))
-                channel.OnData(write);
-        }
-        channel.Close();
-
-        var received = new List<int>();
-        await foreach (var packet in channel.Receive(TestContext.Current.CancellationToken))
-            received.Add(BitConverter.ToInt32(packet.Span));
-
-        Assert.Equal(Enumerable.Range(sent - FramedMediaChannel.InboundCapacity, FramedMediaChannel.InboundCapacity), received);
-    }
-
-
     sealed class ScriptedTransport(IHubConnectionTransportEvents events, Func<ScriptedTransport, Task<HandshakeAck>>? handshake = null) : IHubConnectionTransport
     {
         public IHubConnectionTransportEvents Events => events;
@@ -251,7 +231,7 @@ public class ClientCoreFixesTests
             => events.Pushed("Message", new HubArgumentWriter(serializer).Write(message).ToArray());
 
         public Task<HandshakeAck> Handshake(HandshakeInfo info, CancellationToken cancellationToken)
-            => handshake?.Invoke(this) ?? Task.FromResult(new HandshakeAck(true, null, "Host", 0, false));
+            => handshake?.Invoke(this) ?? Task.FromResult(new HandshakeAck(true, null, "Host"));
 
         public Task<ReadOnlyMemory<byte>> Invoke(string method, byte[] arguments, CancellationToken cancellationToken)
         {
@@ -265,14 +245,6 @@ public class ClientCoreFixesTests
             await Task.CompletedTask;
             yield break;
         }
-
-        public bool CanTransferFiles => false;
-
-        public Task<HubFileTransferResult> Upload(Stream source, long length, string remoteFileName, IProgress<HubTransferProgress>? progress, CancellationToken cancellationToken)
-            => throw new NotSupportedException();
-
-        public Task<HubFileTransferResult> Download(string remoteFileName, Stream destination, IProgress<HubTransferProgress>? progress, CancellationToken cancellationToken)
-            => throw new NotSupportedException();
 
         public Task Close(CancellationToken cancellationToken)
         {

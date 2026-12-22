@@ -501,7 +501,6 @@ public class HostileInputTests : IAsyncLifetime
         public void ConnectionResult(string endpointId, bool connected, string? error) => this.Connected.TrySetResult();
         public void Disconnected(string endpointId) { }
         public void BytesReceived(string endpointId, byte[] data) { }
-        public void FileTransfer(string endpointId, long payloadId, long transferred, long total, NearbyTransferStatus status, string? receivedPath) { }
     }
 
 

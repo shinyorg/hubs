@@ -40,8 +40,8 @@ to devicectl's console the app isn't seen over Bluetooth), so the app keeps its 
 lines) and the runner fetches it through the agent (`GET /log?since=n`) once the app is reached, after every cell and
 at the end.
 
-A scenario checks both sides over the hub itself - `DescribeFile` returns the host's size and SHA-256 of an upload,
-`WaitForTransfer` whether the host raised `FileTransferred`, `LastDisconnect` how the host saw a client leave.
+A scenario checks both sides over the hub itself - `TakeFile` returns the host's size and SHA-256 of a file it was sent,
+`LastDisconnect` how the host saw a client leave.
 
 ## The matrix
 
@@ -74,7 +74,7 @@ tests/device-tests.sh --junit artifacts/device-tests.xml
 
 # narrowed on purpose
 tests/device-tests.sh --devices ios,macos --transports Http,Multipeer
-tests/device-tests.sh --pairs android-macos --filter Files
+tests/device-tests.sh --pairs android-macos --filter Lanes
 
 # what would run
 tests/device-tests.sh --list
@@ -83,7 +83,7 @@ tests/device-tests.sh --list
 tests/device-tests.sh --build-arg -p:SomeProperty=value
 ```
 
-`--filter` is a comma-separated, case-insensitive prefix of `Area` or `Area.Check` (`Files`, `Calls.Echo`).
+`--filter` is a comma-separated, case-insensitive prefix of `Area` or `Area.Check` (`Lanes`, `Calls.Echo`).
 `tests/device-tests.sh --help` lists every option.
 
 ### Devices

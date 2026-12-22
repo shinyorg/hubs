@@ -19,13 +19,7 @@ private let evConnectionInitiated: Int32 = 4  // data = info + verification code
 private let evConnectionResult: Int32 = 5   // status = 1 when connected, data = error
 private let evDisconnected: Int32 = 6
 private let evBytesReceived: Int32 = 7      // data = the payload
-private let evFileTransfer: Int32 = 8       // a = payload id, b = transferred, c = total, status, data = path (incoming, done)
-
-// file transfer status - NearbyTransferStatus
-private let tsInProgress: Int32 = 0
-private let tsSuccess: Int32 = 1
-private let tsFailure: Int32 = 2
-private let tsCanceled: Int32 = 3
+// 8 was the old file transfers' - never reuse it
 
 
 private final class Bridge: NSObject, ConnectionManagerDelegate, AdvertiserDelegate, DiscovererDelegate {
@@ -41,9 +35,6 @@ private final class Bridge: NSObject, ConnectionManagerDelegate, AdvertiserDeleg
   // connections waiting for .NET to accept or reject them (snb_accept / snb_reject) - answered at verification
   var pendingVerifications: [EndpointID: (Bool) -> Void] = [:]
   var connected: Set<EndpointID> = []
-  var incomingFiles: [PayloadID: URL] = [:]
-  var outgoingFiles: Set<PayloadID> = []
-  var sending: [PayloadID: CancellationToken] = [:]
 
   // ---- to .NET ----
 
@@ -143,46 +134,15 @@ private final class Bridge: NSObject, ConnectionManagerDelegate, AdvertiserDeleg
     from endpointID: EndpointID, at localURL: URL, withName name: String,
     cancellationToken token: CancellationToken
   ) {
-    incomingFiles[payloadID] = localURL
+    // nor files
+    token.cancel()
   }
 
   func connectionManager(
     _ connectionManager: ConnectionManager, didReceiveTransferUpdate update: TransferUpdate,
     from endpointID: EndpointID, forPayload payloadID: PayloadID
   ) {
-    let outgoing = outgoingFiles.contains(payloadID)
-    guard outgoing || incomingFiles[payloadID] != nil else { return }  // a BYTES payload
-
-    switch update {
-    case .progress(let progress):
-      emit(evFileTransfer, endpointID, a: payloadID, b: progress.completedUnitCount, c: progress.totalUnitCount, status: tsInProgress)
-
-    case .success:
-      if outgoing {
-        outgoingFiles.remove(payloadID)
-        sending.removeValue(forKey: payloadID)
-        emit(evFileTransfer, endpointID, a: payloadID, status: tsSuccess)
-      } else if let url = incomingFiles.removeValue(forKey: payloadID) {
-        // hand over a file the link owns
-        let target = FileManager.default.temporaryDirectory.appendingPathComponent("shiny-nearby-" + UUID().uuidString)
-        do {
-          try FileManager.default.moveItem(at: url, to: target)
-          emit(evFileTransfer, endpointID, Data(target.path.utf8), a: payloadID, status: tsSuccess)
-        } catch {
-          emit(evFileTransfer, endpointID, a: payloadID, status: tsFailure)
-        }
-      }
-
-    case .canceled, .failure:
-      outgoingFiles.remove(payloadID)
-      sending.removeValue(forKey: payloadID)
-      incomingFiles.removeValue(forKey: payloadID)
-      if case .canceled = update {
-        emit(evFileTransfer, endpointID, a: payloadID, status: tsCanceled)
-      } else {
-        emit(evFileTransfer, endpointID, a: payloadID, status: tsFailure)
-      }
-    }
+    // only BYTES payloads are taken, and they arrive whole
   }
 
   func connectionManager(
@@ -322,37 +282,6 @@ public func snb_send_bytes(_ endpointId: UnsafePointer<CChar>?, _ bytes: UnsafeP
   // on the bridge's queue, so payloads leave in the order they were sent
   bridge.queue.async {
     _ = bridge.manager?.send(payload, to: [endpoint])
-  }
-}
-
-@_cdecl("snb_send_file")
-public func snb_send_file(_ endpointId: UnsafePointer<CChar>?, _ path: UnsafePointer<CChar>?) -> Int64 {
-  let endpoint = string(endpointId)
-  let url = URL(fileURLWithPath: string(path))
-  let id = PayloadID.unique()
-  let bridge = Bridge.shared
-  bridge.queue.async {
-    bridge.outgoingFiles.insert(id)
-    bridge.sending[id] = bridge.manager?.sendResource(at: url, withName: url.lastPathComponent, to: [endpoint], id: id) { error in
-      if error != nil {
-        bridge.queue.async {
-          bridge.sending.removeValue(forKey: id)
-          if bridge.outgoingFiles.remove(id) != nil {
-            bridge.emit(evFileTransfer, endpoint, a: id, status: tsFailure)
-          }
-        }
-      }
-    }
-  }
-  return id
-}
-
-@_cdecl("snb_cancel")
-public func snb_cancel(_ payloadId: Int64) {
-  // through the token sendResource returned - the transfer then reports as canceled
-  let bridge = Bridge.shared
-  bridge.queue.async {
-    bridge.sending[payloadId]?.cancel()
   }
 }
 

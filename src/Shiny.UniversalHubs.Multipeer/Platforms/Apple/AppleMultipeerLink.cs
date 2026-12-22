@@ -303,7 +303,6 @@ internal sealed class AppleMultipeerConnection : PeerConnectionBase
     readonly ILogger? logger;
     readonly SessionDelegate handler;
     readonly TaskCompletionSource connected = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    readonly ConcurrentDictionary<string, NSProgress> receiving = new(StringComparer.Ordinal);
     int disposed;
 
 
@@ -345,31 +344,6 @@ internal sealed class AppleMultipeerConnection : PeerConnectionBase
     }
 
 
-    public override async Task SendFile(string path, string name, Action<double>? progress, CancellationToken cancellationToken)
-    {
-        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var sending = this.session.SendResource(NSUrl.FromFilename(path), name, this.remote, error =>
-        {
-            if (error == null)
-                done.TrySetResult();
-            else
-                done.TrySetException(new HubException($"Multipeer file transfer failed: {error.LocalizedDescription}"));
-        });
-        if (sending == null)
-            throw new HubException("Multipeer would not send the file");
-
-        using var cancel = cancellationToken.Register(() => sending.Cancel());
-        while (!done.Task.IsCompleted)
-        {
-            progress?.Invoke(sending.FractionCompleted);
-            await Task.WhenAny(done.Task, Task.Delay(250, CancellationToken.None)).ConfigureAwait(false);
-        }
-        cancellationToken.ThrowIfCancellationRequested();
-        await done.Task.ConfigureAwait(false);
-        progress?.Invoke(1);
-    }
-
-
     public override void Dispose()
     {
         if (Interlocked.Exchange(ref this.disposed, 1) == 1)
@@ -383,9 +357,6 @@ internal sealed class AppleMultipeerConnection : PeerConnectionBase
     void Gone()
     {
         this.connected.TrySetException(new HubException("The peer did not connect"));
-        foreach (var progress in this.receiving.Values)
-            progress.Cancel();
-        this.receiving.Clear();
         this.RaiseClosed();
     }
 
@@ -452,43 +423,6 @@ internal sealed class AppleMultipeerConnection : PeerConnectionBase
     }
 
 
-    void ResourceStarted(string name, NSProgress progress)
-    {
-        this.receiving[name] = progress;
-        _ = Task.Run(async () =>
-        {
-            while (this.receiving.ContainsKey(name))
-            {
-                this.RaiseFileProgress(name, progress.FractionCompleted);
-                await Task.Delay(250).ConfigureAwait(false);
-            }
-        });
-    }
-
-
-    void ResourceFinished(string name, NSUrl? localUrl, NSError? error)
-    {
-        this.receiving.TryRemove(name, out _);
-        if (error != null || localUrl?.Path is not { } source)
-        {
-            this.RaiseFileReceived(name, null, new HubException(error?.LocalizedDescription ?? "The file did not arrive"));
-            return;
-        }
-
-        // Multipeer deletes its copy as soon as this callback returns
-        try
-        {
-            var path = Path.Combine(Path.GetTempPath(), "shiny-multipeer-" + Guid.NewGuid().ToString("N"));
-            File.Copy(source, path);
-            this.RaiseFileReceived(name, path, null);
-        }
-        catch (Exception ex)
-        {
-            this.RaiseFileReceived(name, null, ex);
-        }
-    }
-
-
     sealed class SessionDelegate(AppleMultipeerConnection connection) : MCSessionDelegate
     {
         public override void DidChangeState(MCSession session, MCPeerID peerID, MCSessionState state)
@@ -501,10 +435,11 @@ internal sealed class AppleMultipeerConnection : PeerConnectionBase
             => stream.Close();   // hubs don't use Multipeer streams
 
         public override void DidStartReceivingResource(MCSession session, string resourceName, MCPeerID fromPeer, NSProgress progress)
-            => connection.ResourceStarted(resourceName, progress);
+            => progress.Cancel();   // nor resources
 
         public override void DidFinishReceivingResource(MCSession session, string resourceName, MCPeerID fromPeer, NSUrl? localUrl, NSError? error)
-            => connection.ResourceFinished(resourceName, localUrl, error);
+        {
+        }
 
         // the host's acceptor decides here when it verifies certificates; every other session accepts the peer's, as
         // Multipeer does with no handler. The answer goes through the handler - the binding's bool return (the native

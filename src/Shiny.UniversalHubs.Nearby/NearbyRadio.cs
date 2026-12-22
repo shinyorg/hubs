@@ -38,12 +38,6 @@ internal interface INearbyRadio
     /// </summary>
     void SendBytes(string endpointId, byte[] data);
 
-    /// <summary>
-    /// Starts sending a file payload and returns its id. How it goes comes through <see cref="INearbyRadioListener.FileTransfer"/>.
-    /// </summary>
-    long SendFile(string endpointId, string path);
-
-    void CancelFile(long payloadId);
     void Disconnect(string endpointId);
 }
 
@@ -67,21 +61,6 @@ internal interface INearbyRadioListener
     void ConnectionResult(string endpointId, bool connected, string? error);
     void Disconnected(string endpointId);
     void BytesReceived(string endpointId, byte[] data);
-
-    /// <summary>
-    /// A file payload, either way. <paramref name="receivedPath"/> is set once an incoming file is complete: a file the
-    /// listener now owns.
-    /// </summary>
-    void FileTransfer(string endpointId, long payloadId, long transferred, long total, NearbyTransferStatus status, string? receivedPath);
-}
-
-
-internal enum NearbyTransferStatus
-{
-    InProgress,
-    Success,
-    Failure,
-    Canceled
 }
 
 
@@ -121,7 +100,5 @@ internal sealed class UnsupportedNearbyRadio : INearbyRadio
     public Task AcceptConnection(string endpointId) => throw new PlatformNotSupportedException(Message);
     public void RejectConnection(string endpointId) { }
     public void SendBytes(string endpointId, byte[] data) => throw new PlatformNotSupportedException(Message);
-    public long SendFile(string endpointId, string path) => throw new PlatformNotSupportedException(Message);
-    public void CancelFile(long payloadId) { }
     public void Disconnect(string endpointId) { }
 }

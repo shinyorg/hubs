@@ -394,8 +394,8 @@ public sealed class BleClientOptions
 {
     /// <summary>
     /// Use the host's L2CAP link when it serves one (the default): every hub client on a device shares one L2CAP channel -
-    /// calls, pushes, files and media at L2CAP speed - instead of GATT frames and separate file and media channels. Off,
-    /// or with a host that doesn't serve it, or a device that can't open L2CAP channels, GATT frames are used.
+    /// calls, pushes, files and media at L2CAP speed - instead of GATT frames. Off, or with a host that doesn't serve it,
+    /// or a device that can't open L2CAP channels, GATT frames are used.
     /// </summary>
     public bool L2CapLink { get; set; } = true;
 }
@@ -407,7 +407,6 @@ public sealed class BleClientOptions
 internal sealed class BleConnectionTracker
 {
     readonly Dictionary<string, int> counts = new(StringComparer.OrdinalIgnoreCase);
-    readonly Dictionary<(string Peripheral, ushort Psm), SharedFileChannel> files = new();
     readonly Dictionary<string, Task<BleLink>> links = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, Task> disconnecting = new(StringComparer.OrdinalIgnoreCase);
 
@@ -452,20 +451,6 @@ internal sealed class BleConnectionTracker
         }
     }
 
-
-    /// <summary>
-    /// The file channel to a device's PSM, shared by every hub client on the device
-    /// </summary>
-    public SharedFileChannel Files(string peripheralId, ushort psm)
-    {
-        lock (this.counts)
-        {
-            var key = (peripheralId.ToUpperInvariant(), psm);
-            if (!this.files.TryGetValue(key, out var shared))
-                this.files[key] = shared = new SharedFileChannel();
-            return shared;
-        }
-    }
 
     public void Acquire(string peripheralId)
     {
@@ -523,13 +508,7 @@ internal sealed class BleConnectionTracker
             {
                 this.counts.Remove(peripheralId);
 
-                // the last hub client on the device is leaving - its file channels and L2CAP link go with it
-                var id = peripheralId.ToUpperInvariant();
-                foreach (var key in this.files.Keys.Where(x => x.Peripheral == id).ToList())
-                {
-                    this.files[key].Drop();
-                    this.files.Remove(key);
-                }
+                // the last hub client on the device is leaving - its L2CAP link goes with it
                 if (this.links.Remove(peripheralId, out var link) && link.IsCompletedSuccessfully)
                     link.Result.Dispose();
 

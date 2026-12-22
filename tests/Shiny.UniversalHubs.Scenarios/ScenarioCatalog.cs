@@ -39,16 +39,6 @@ public static class ScenarioCatalog
 
         new("Accept.HostProperties", Short, AcceptedHostProperties),
 
-        new("Files.Upload10KB", Short, c => Upload(c, 10 * 1024)),
-        new("Files.Upload1MB", Long, c => Upload(c, 1024 * 1024)),
-        new("Files.Upload5MB", Long, c => Upload(c, 5 * 1024 * 1024)),
-        new("Files.Download10KB", Short, c => Download(c, 10 * 1024)),
-        new("Files.Download1MB", Long, c => Download(c, 1024 * 1024)),
-        new("Files.Download5MB", Long, c => Download(c, 5 * 1024 * 1024)),
-
-        new("Media.Echo", Short, MediaEcho),
-        new("Media.AlongsideFileTransfer", Long, MediaAlongsideFile),
-
         new("Lanes.FileArgument", Long, c => FileArgument(c, 256 * 1024)),
         new("Lanes.FileResult", Long, c => FileResult(c, 256 * 1024)),
         new("Lanes.ClientStream", Short, ClientStream),
@@ -273,111 +263,6 @@ public static class ScenarioCatalog
     }
 
 
-    // ---- files ----
-
-    static async Task Upload(ScenarioContext c, long size)
-    {
-        await c.Connected();
-        Check(c.Client.CanTransferFiles, "file transfers aren't available on this connection");
-
-        var name = $"up-{Guid.NewGuid():N}.bin";
-        var local = c.WorkFile(name);
-        await ScenarioFiles.WriteRandom(local, size);
-        var expected = await ScenarioFiles.Describe(local);
-
-        var progress = new ProgressLog(c, "uploading");
-        var timer = Stopwatch.StartNew();
-        var result = await c.Client.UploadFile(local, name, progress, c.CancellationToken);
-        c.Metric("bytesPerSecond", size / Math.Max(timer.Elapsed.TotalSeconds, 0.001));
-
-        Check(result.BytesTransferred == size, $"uploaded {result.BytesTransferred} of {size} bytes");
-        Check(await c.Hub.WaitForTransfer(name, HubTransferDirection.Upload, (int)c.Timeout(Short).TotalMilliseconds), "the host never raised FileTransferred for the upload");
-
-        var held = await c.Hub.DescribeFile(name);
-        Check(held.Exists && held.Length == size, $"the host holds {held.Length} of {size} bytes");
-        Check(held.Sha256 == expected.Sha256, "the host's copy differs from what was sent");
-        Check(progress.Last is { } last && last >= 1.0, $"progress ended at {progress.Last:P0}");
-        File.Delete(local);
-    }
-
-
-    static async Task Download(ScenarioContext c, long size)
-    {
-        await c.Connected();
-        Check(c.Client.CanTransferFiles, "file transfers aren't available on this connection");
-
-        var name = $"down-{Guid.NewGuid():N}.bin";
-        var created = await c.Hub.CreateFile(name, size);
-        var local = c.WorkFile(name);
-
-        var progress = new ProgressLog(c, "downloading");
-        var timer = Stopwatch.StartNew();
-        var result = await c.Client.DownloadFile(name, local, progress, c.CancellationToken);
-        c.Metric("bytesPerSecond", size / Math.Max(timer.Elapsed.TotalSeconds, 0.001));
-
-        Check(result.BytesTransferred == size, $"downloaded {result.BytesTransferred} of {size} bytes");
-        var got = await ScenarioFiles.Describe(local);
-        Check(got.Sha256 == created.Sha256, "the downloaded copy differs from the host's");
-        Check(await c.Hub.WaitForTransfer(name, HubTransferDirection.Download, (int)c.Timeout(Short).TotalMilliseconds), "the host never raised FileTransferred for the download");
-        Check(progress.Last is { } last && last >= 1.0, $"progress ended at {progress.Last:P0}");
-        File.Delete(local);
-    }
-
-
-    // ---- media ----
-
-    static async Task MediaEcho(ScenarioContext c)
-    {
-        await c.Connected();
-        await EchoPackets(c, 100, 1024);
-    }
-
-
-    // a media channel and a file transfer at once - on Apple hosts both are L2CAP servers on one peripheral manager
-    static async Task MediaAlongsideFile(ScenarioContext c)
-    {
-        await c.Connected();
-        var upload = Upload(c, 1024 * 1024);
-        var media = EchoPackets(c, 50, 512);
-        await Task.WhenAll(upload, media);
-    }
-
-
-    static async Task EchoPackets(ScenarioContext c, int count, int size)
-    {
-        Check(c.Client.CanOpenMediaChannel, "media channels aren't available on this connection");
-        var channel = await c.Client.OpenMediaChannel(c.CancellationToken);
-        Check(channel.MaxPacketSize >= size, $"the channel's max packet is {channel.MaxPacketSize}, below {size}");
-
-        // a late packet cancels the receive (re-armed per packet) rather than abandoning a pending read: disposing a reader
-        // mid-read throws NotSupportedException, which hid the timeout it came from
-        using var late = CancellationTokenSource.CreateLinkedTokenSource(c.CancellationToken);
-        await using var reader = channel.Receive(late.Token).GetAsyncEnumerator(late.Token);
-        var timer = Stopwatch.StartNew();
-        for (var i = 0; i < count; i++)
-        {
-            var packet = new byte[size];
-            Random.Shared.NextBytes(packet);
-            BitConverter.TryWriteBytes(packet, i);
-            await channel.Send(packet, c.CancellationToken);
-
-            late.CancelAfter(c.Timeout(TimeSpan.FromSeconds(10)));
-            bool arrived;
-            try
-            {
-                arrived = await reader.MoveNextAsync();
-            }
-            catch (OperationCanceledException) when (late.IsCancellationRequested && !c.CancellationToken.IsCancellationRequested)
-            {
-                throw new ScenarioException($"packet {i} didn't come back within {c.Timeout(TimeSpan.FromSeconds(10))}");
-            }
-            Check(arrived, $"the channel closed after {i} packets");
-            Check(reader.Current.Span.SequenceEqual(packet), $"packet {i} came back different (lost, reordered or cut)");
-        }
-        c.Metric("roundTripMs", timer.Elapsed.TotalMilliseconds / count);
-    }
-
-
     // ---- files, media and streams as arguments and results ----
 
     static async Task FileArgument(ScenarioContext c, int size)
@@ -470,8 +355,8 @@ public static class ScenarioCatalog
 
     // ---- two hubs on one device ----
 
-    // two hub clients in one app on the same host: over Bluetooth they share the device's one connection and its file
-    // channel (a central can't hold two channels to one PSM) - one after the other, at once, and after one leaves
+    // two hub clients in one app on the same host: over Bluetooth and Nearby they share the device's one link. A file on
+    // one hub doesn't hold the other up, and keeps working after the other leaves
     static async Task TwoHubsFiles(ScenarioContext c)
     {
         if (c.SideClient == null)
@@ -482,30 +367,26 @@ public static class ScenarioCatalog
 
         await c.Connected();
         await c.SideConnected();
-        Check(await c.SideClient.Hub.Ping() == "pong", "the side hub didn't answer");
 
         var size = 64 * 1024;
         var local = c.WorkFile($"two-{Guid.NewGuid():N}.bin");
         await ScenarioFiles.WriteRandom(local, size);
         var expected = await ScenarioFiles.Describe(local);
 
-        async Task Send(IHubConnection client, string name)
+        async Task Send()
         {
-            await client.UploadFile(local, name, null, c.CancellationToken);
-            // sent isn't stored: the host has it once it says so
-            Check(await c.Hub.WaitForTransfer(name, HubTransferDirection.Upload, (int)c.Timeout(Short).TotalMilliseconds), $"the host never raised FileTransferred for {name}");
-            var held = await c.Hub.DescribeFile(name);
-            Check(held.Sha256 == expected.Sha256, $"{name} arrived different");
+            var held = await c.Hub.TakeFile(HubFile.FromPath(local));
+            Check(held.Sha256 == expected.Sha256, "the file arrived different");
         }
 
-        // one after the other, then both at once
-        await Send(c.Client, $"main-{Guid.NewGuid():N}.bin");
-        await Send(c.SideClient, $"side-{Guid.NewGuid():N}.bin");
-        await Task.WhenAll(Send(c.Client, $"main-{Guid.NewGuid():N}.bin"), Send(c.SideClient, $"side-{Guid.NewGuid():N}.bin"));
+        // the side hub answers while a file is under way on the main one
+        var sending = Send();
+        Check(await c.SideClient.Hub.Ping() == "pong", "the side hub didn't answer");
+        await sending;
 
-        // one hub client leaving leaves the other's transfers working
+        // one hub client leaving leaves the other's files working
         await c.SideClient.Disconnect();
-        await Send(c.Client, $"after-{Guid.NewGuid():N}.bin");
+        await Send();
         File.Delete(local);
     }
 
@@ -705,33 +586,5 @@ public static class ScenarioCatalog
     {
         if (!condition)
             throw new ScenarioException(failure);
-    }
-
-
-    /// <summary>
-    /// Keeps the last fraction for the checks, and reports each new whole percent as the scenario's step
-    /// </summary>
-    sealed class ProgressLog(ScenarioContext context, string verb) : IProgress<HubTransferProgress>
-    {
-        int reported = -1;
-
-        public double? Last { get; private set; }
-
-        public void Report(HubTransferProgress value)
-        {
-            this.Last = value.Fraction;
-            var percent = (int)Math.Floor((value.Fraction ?? 0) * 100);
-            if (Interlocked.Exchange(ref this.reported, percent) != percent)
-                context.Report(Describe(verb, percent, value));
-        }
-
-        static string Describe(string verb, int percent, HubTransferProgress value)
-        {
-            var size = value.BytesToTransfer is { } total ? $" of {Megabytes(total)}" : "";
-            var rate = value.BytesPerSecond > 0 ? $", {value.BytesPerSecond / 1024.0:0} KB/s" : "";
-            return $"{verb} {percent}% ({Megabytes(value.BytesTransferred)}{size}{rate})";
-        }
-
-        static string Megabytes(long bytes) => $"{bytes / (1024.0 * 1024.0):0.0} MB";
     }
 }

@@ -17,7 +17,6 @@ public abstract class HubProxy : IHubConnection, IDisposable
     readonly HubClientServices services;
     readonly ILogger? logger;
     readonly SemaphoreSlim connectLock = new(1, 1);
-    readonly SemaphoreSlim mediaLock = new(1, 1);
     // guards the connection / status pair, so a teardown and a handshake reply can't interleave
     readonly object stateGate = new();
     Connection? connection;
@@ -43,12 +42,6 @@ public abstract class HubProxy : IHubConnection, IDisposable
     public HubClientStatus Status { get; private set; } = HubClientStatus.Disconnected;
     public string? HostName => this.connection?.HostName;
     public string? ClientName => this.connection?.ClientName;
-
-    public bool CanTransferFiles =>
-        this.Status == HubClientStatus.Connected && this.connection?.External?.CanTransferFiles == true;
-
-    public bool CanOpenMediaChannel =>
-        this.Status == HubClientStatus.Connected && this.connection?.External?.CanOpenMediaChannel == true;
 
     /// <summary>
     /// The link carrying this connection, null while disconnected
@@ -190,22 +183,6 @@ public abstract class HubProxy : IHubConnection, IDisposable
     }
 
 
-    async Task CloseMedia(Connection conn)
-    {
-        if (conn.TakeMedia() is not { } media)
-            return;
-
-        try
-        {
-            await media.DisposeAsync().ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            this.logger?.LogDebug(ex, "Media channel did not close cleanly");
-        }
-    }
-
-
     // the transport tells its host it is leaving when it closes
     public async Task Disconnect()
     {
@@ -238,82 +215,6 @@ public abstract class HubProxy : IHubConnection, IDisposable
             }
         }
         conn.ClientName = name;
-    }
-
-
-    public async Task<HubFileTransferResult> UploadFile(string localFilePath, string? remoteFileName = null, IProgress<HubTransferProgress>? progress = null, CancellationToken cancellationToken = default)
-    {
-        var external = this.AssertFiles();
-        await using var file = File.OpenRead(localFilePath);
-        return await external.Upload(file, file.Length, remoteFileName ?? Path.GetFileName(localFilePath), progress, cancellationToken).ConfigureAwait(false);
-    }
-
-
-    public Task<HubFileTransferResult> UploadStream(Stream source, long length, string remoteFileName, IProgress<HubTransferProgress>? progress = null, CancellationToken cancellationToken = default)
-        => this.AssertFiles().Upload(source, length, remoteFileName, progress, cancellationToken);
-
-
-    public async Task<HubFileTransferResult> DownloadFile(string remoteFileName, string localFilePath, IProgress<HubTransferProgress>? progress = null, CancellationToken cancellationToken = default)
-    {
-        var external = this.AssertFiles();
-        var temp = localFilePath + ".part";
-        try
-        {
-            HubFileTransferResult result;
-            await using (var file = File.Create(temp))
-                result = await external.Download(remoteFileName, file, progress, cancellationToken).ConfigureAwait(false);
-
-            File.Move(temp, localFilePath, true);
-            return result;
-        }
-        finally
-        {
-            if (File.Exists(temp))
-                File.Delete(temp);
-        }
-    }
-
-
-    public async Task<IHubMediaChannel> OpenMediaChannel(CancellationToken cancellationToken = default)
-    {
-        this.AssertConnected();
-        var conn = this.connection ?? throw new HubDisconnectedException("Not connected to a host");
-
-        await this.mediaLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            if (conn.Media is { IsOpen: true } open)
-                return open;
-
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, conn.Lifetime.Token);
-            IHubMediaChannel media;
-            try
-            {
-                var external = conn.External ?? throw new HubDisconnectedException("Not connected to a host");
-                if (!external.CanOpenMediaChannel)
-                    throw new NotSupportedException("The host does not serve media channels");
-
-                media = await external.OpenMediaChannel(cts.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-            {
-                throw new HubDisconnectedException("The connection to the host was closed", conn.CloseReason);
-            }
-
-            conn.Media = media;
-            // Teardown cancels the lifetime and then closes conn.Media - one of us sees the other
-            if (conn.Lifetime.IsCancellationRequested)
-            {
-                await media.DisposeAsync().ConfigureAwait(false);
-                throw new HubDisconnectedException("The connection to the host was closed", conn.CloseReason);
-            }
-            this.logger?.LogInformation("Media channel open (max packet {Size} bytes)", media.MaxPacketSize);
-            return media;
-        }
-        finally
-        {
-            this.mediaLock.Release();
-        }
     }
 
 
@@ -788,7 +689,6 @@ public abstract class HubProxy : IHubConnection, IDisposable
             conn.FormatKnown.TrySetResult();
             conn.Lifetime.Cancel();
             conn.Lanes.Close(new HubDisconnectedException("The connection to the host was closed", disconnect));
-            await this.CloseMedia(conn).ConfigureAwait(false);
 
             if (conn.External != null && cancelConnection)
             {
@@ -825,17 +725,6 @@ public abstract class HubProxy : IHubConnection, IDisposable
     {
         if (this.Status != HubClientStatus.Connected)
             throw new HubDisconnectedException($"Client is {this.Status}, not Connected");
-    }
-
-
-    IHubConnectionTransport AssertFiles()
-    {
-        this.AssertConnected();
-        var external = this.Transport;
-        if (!external.CanTransferFiles)
-            throw new HubFileTransferNotSupportedException("The host does not serve file transfers");
-
-        return external;
     }
 
 
@@ -921,7 +810,6 @@ public abstract class HubProxy : IHubConnection, IDisposable
             }
             conn.Lanes.Detach();
             client.logger?.LogInformation("Link to '{Host}' dropped ({Reason}) - resuming", conn.HostName, drop);
-            _ = client.CloseMedia(conn);
         }
 
         public void Reconnected()
@@ -987,13 +875,6 @@ public abstract class HubProxy : IHubConnection, IDisposable
         public IHubConnectionTransport? External { get; set; }
         public TimeSpan? Latency { get; set; }
 
-        IHubMediaChannel? media;
-        public IHubMediaChannel? Media
-        {
-            get => Volatile.Read(ref this.media);
-            set => Interlocked.Exchange(ref this.media, value);
-        }
-        public IHubMediaChannel? TakeMedia() => Interlocked.Exchange(ref this.media, null);
         public CancellationTokenSource Lifetime { get; } = new();
         public HubDisconnect? CloseReason { get; set; }
         public TaskCompletionSource TornDown { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);

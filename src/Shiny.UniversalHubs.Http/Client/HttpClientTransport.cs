@@ -115,8 +115,8 @@ public sealed class HttpClientTransportOptions
     public Func<HttpMessageHandler>? MessageHandlerFactory { get; set; }
 
     /// <summary>
-    /// The largest message taken from a host - it must hold the host's largest payload (its MaxPayloadSize) and media
-    /// packet, with some framing. A larger message closes the connection. Never less than the client's own MaxPayloadSize
+    /// The largest message taken from a host - it must hold the host's largest payload (its MaxPayloadSize)
+    /// with some framing. A larger message closes the connection. Never less than the client's own MaxPayloadSize
     /// plus 64 KB.
     /// </summary>
     public int MaxMessageSize { get; set; } = 4 * 1024 * 1024;

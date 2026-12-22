@@ -365,9 +365,6 @@ internal sealed class UniversalHubClient<TContract> : IUniversalHubClient<TContr
     public HubClientStatus Status => this.inner.Status;
     public string? HostName => this.inner.HostName;
     public string? ClientName => this.inner.ClientName;
-#pragma warning disable CS0618   // served until it goes
-    public bool CanTransferFiles => this.inner.CanTransferFiles;
-#pragma warning restore CS0618
 
     public event EventHandler<HubStatusChangedEventArgs>? StatusChanged
     {
@@ -397,12 +394,6 @@ internal sealed class UniversalHubClient<TContract> : IUniversalHubClient<TContr
 
     public Task Rename(string? name, CancellationToken cancellationToken = default) => this.inner.Rename(name, cancellationToken);
 
-#pragma warning disable CS0618   // served until it goes
-    public bool CanOpenMediaChannel => this.inner.CanOpenMediaChannel;
-
-    public Task<IHubMediaChannel> OpenMediaChannel(CancellationToken cancellationToken = default) => this.inner.OpenMediaChannel(cancellationToken);
-#pragma warning restore CS0618
-
     public bool CanMeasureLatency => this.inner.CanMeasureLatency;
     public TimeSpan? Latency => this.inner.Latency;
     public event EventHandler<TimeSpan>? LatencyChanged
@@ -412,15 +403,4 @@ internal sealed class UniversalHubClient<TContract> : IUniversalHubClient<TContr
     }
     public Task<TimeSpan> MeasureLatency(CancellationToken cancellationToken = default) => this.inner.MeasureLatency(cancellationToken);
     public Task<int?> ReadSignalStrength(CancellationToken cancellationToken = default) => this.inner.ReadSignalStrength(cancellationToken);
-
-#pragma warning disable CS0618   // served until it goes
-    public Task<HubFileTransferResult> UploadFile(string localFilePath, string? remoteFileName = null, IProgress<HubTransferProgress>? progress = null, CancellationToken cancellationToken = default)
-        => this.inner.UploadFile(localFilePath, remoteFileName, progress, cancellationToken);
-
-    public Task<HubFileTransferResult> UploadStream(Stream source, long length, string remoteFileName, IProgress<HubTransferProgress>? progress = null, CancellationToken cancellationToken = default)
-        => this.inner.UploadStream(source, length, remoteFileName, progress, cancellationToken);
-
-    public Task<HubFileTransferResult> DownloadFile(string remoteFileName, string localFilePath, IProgress<HubTransferProgress>? progress = null, CancellationToken cancellationToken = default)
-        => this.inner.DownloadFile(remoteFileName, localFilePath, progress, cancellationToken);
 }
-#pragma warning restore CS0618

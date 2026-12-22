@@ -102,18 +102,6 @@ public interface IUniversalHubHost
     /// </summary>
     Task<HubAcceptResult> Accept(HubAcceptContext context, CancellationToken cancellationToken = default)
         => Task.FromResult(HubAcceptResult.Accepted);
-
-    /// <summary>
-    /// A file finished moving, over any transport
-    /// </summary>
-    [Obsolete("Take or return a HubFile in a hub method, and await its Completion instead. Goes in the next major version.")]
-    event EventHandler<HubFileTransferredEventArgs>? FileTransferred;
-
-    /// <summary>
-    /// Progress of a file moving over L2CAP
-    /// </summary>
-    [Obsolete("Take or return a HubFile in a hub method, and use its Progress instead. Goes in the next major version.")]
-    event EventHandler<HubFileProgressEventArgs>? FileTransferProgress;
 }
 
 
@@ -232,12 +220,6 @@ internal sealed class UniversalHubHost : IUniversalHubHost
         return this.Acceptance.Accept(context, cancellationToken);
     }
     public bool HasAuthorizer => this.services.GetService<IHubAuthorizer>() != null;
-    public bool FilesEnabled => this.options.FileTransfers != null;
-
-    /// <summary>
-    /// The media channels' packet limit, null when they're off (<see cref="UniversalServerOptions.EnableMediaChannels"/>)
-    /// </summary>
-    public int? MediaMaxPacketSize => this.options.MediaChannels?.MaxPacketSize;
     public string? HostName => this.options.LocalName;
     public string HostId => this.options.HostId;
 
@@ -263,14 +245,7 @@ internal sealed class UniversalHubHost : IUniversalHubHost
 
     public IReadOnlyList<string> ListenUrls => this.Transports.OfType<IListeningTransport>().FirstOrDefault()?.ListenUrls ?? [];
 
-    public event EventHandler<HubFileTransferredEventArgs>? FileTransferred;
-    public event EventHandler<HubFileProgressEventArgs>? FileTransferProgress;
     public event EventHandler? RunningChanged;
-
-    /// <summary>
-    /// A client left its hub, on any transport - transports drop what they issued it (file and media tokens)
-    /// </summary>
-    public event Action<string>? ClientGone;
 
 
     public HubEntry Get(Type hubType)
@@ -544,8 +519,6 @@ internal sealed class UniversalHubHost : IUniversalHubHost
 
     // ---- what the transports report ----
 
-    internal void OnFileTransferred(HubFileTransferredEventArgs args) => this.FileTransferred?.Invoke(this, args);
-    internal void OnFileProgress(HubFileProgressEventArgs args) => this.FileTransferProgress?.Invoke(this, args);
 
 
     JsonHubSerializer Json() => this.serializer as JsonHubSerializer ?? new JsonHubSerializer(this.services.GetService<ISerializer>());
@@ -598,10 +571,6 @@ internal sealed class UniversalHubHost : IUniversalHubHost
             ClientCallTimeout = this.options.ClientCallTimeout
         };
         runtime.Instances = registration.Options.CreateInstances?.Invoke(runtime, this.services);
-        runtime.ClientDisconnected += (_, e) =>
-        {
-            this.ClientGone?.Invoke(e.Client.Id);
-        };
         return runtime;
     }
 }

@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Reactive.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Shiny.BluetoothLE;
@@ -33,22 +32,6 @@ public sealed class BluetoothLETransportOptions
     public TimeSpan ClientSweepInterval { get; set; } = TimeSpan.FromSeconds(10);
 
     /// <summary>
-    /// Listen for secure (encrypted) L2CAP channels for file transfers. Android listens on secure and insecure channels
-    /// separately; Apple ignores it.
-    /// </summary>
-    public bool SecureFileTransfers { get; set; }
-
-    /// <summary>
-    /// Listen for secure (encrypted) L2CAP channels for media channels
-    /// </summary>
-    public bool SecureMediaChannels { get; set; }
-
-    /// <summary>
-    /// L2CAP transfer tuning (chunk sizes, timeouts) - Shiny's defaults unless set
-    /// </summary>
-    public L2CapTransferOptions? FileTransfer { get; set; }
-
-    /// <summary>
     /// The GATT service dynamic hubs are characteristics in - the compiled hubs' service unless set
     /// </summary>
     public string? DynamicServiceUuid { get; set; }
@@ -56,50 +39,21 @@ public sealed class BluetoothLETransportOptions
     /// <summary>
     /// Serve the L2CAP link (the default): clients that can open L2CAP channels carry every hub connection to this device
     /// over one channel - calls, pushes, files and media multiplexed, at L2CAP speed - and use GATT frames only when they
-    /// can't. Off, every client uses GATT frames and the separate file and media channels. It is off by itself when the
-    /// app handles file requests (<see cref="IBleFileHandler"/>), which only the GATT path's file server calls.
+    /// can't. Off, every client uses GATT frames.
     /// </summary>
     public bool L2CapLink { get; set; } = true;
 
     /// <summary>
-    /// Listen for secure (encrypted) L2CAP channels for the link
+    /// Listen for secure (encrypted) L2CAP channels for the link. Android listens on secure and insecure channels separately;
+    /// Apple ignores it.
     /// </summary>
     public bool SecureL2CapLink { get; set; }
 }
 
 
 /// <summary>
-/// A file transfer request over L2CAP, for an <see cref="IBleFileHandler"/>. <see cref="Client"/> is the hub client on
-/// the same device, when the L2CAP peer could be matched.
-/// </summary>
-public sealed record BleFileRequest(L2CapFileRequest Request, HubConnectedClient? Client);
-
-
-/// <summary>
-/// Register to take over BLE file transfers entirely (serve from a database, generate content, route per client...).
-/// Every request must be answered with an Accept* or Reject call.
-/// </summary>
-public interface IBleFileHandler
-{
-    Task Handle(BleFileRequest request, CancellationToken cancellationToken);
-}
-
-
-internal static class BleFileTypes
-{
-    public static HubTransferDirection ToHub(this L2CapTransferType type) => type == L2CapTransferType.Upload ? HubTransferDirection.Upload : HubTransferDirection.Download;
-
-    public static HubFileTransferResult ToHub(this L2CapTransferResult result)
-        => new(result.Type.ToHub(), result.FileName, result.BytesTransferred, result.Elapsed);
-
-    public static HubTransferProgress ToHub(this TransferProgress progress)
-        => new(progress.BytesPerSecond, progress.BytesToTransfer, progress.BytesTransferred);
-}
-
-
-/// <summary>
 /// Serves hubs over BLE: every hub set up with UseBluetoothLE is a write+notify characteristic in its GATT service, its
-/// frames run through a frame session, and files and media channels go over L2CAP. Added with <c>hub.UseBluetoothLE(...)</c>.
+/// frames run through a frame session, and clients that can open L2CAP channels share one L2CAP link. Added with <c>hub.UseBluetoothLE(...)</c>.
 /// </summary>
 public sealed class BleHostTransport : IDynamicHubTransport, IPeerHostTransport, IDisposable
 {
@@ -120,8 +74,6 @@ public sealed class BleHostTransport : IDynamicHubTransport, IPeerHostTransport,
     readonly Dictionary<string, List<IHubBinding>> gattServices = new(StringComparer.OrdinalIgnoreCase);
     readonly HashSet<IHubBinding> warnedUnadvertised = new();
     IReadOnlyList<string> advertised = [];
-    L2CapInstance? fileServer;
-    L2CapInstance? mediaServer;
     L2CapInstance? linkServer;
     ushort linkPsm;
     // the clients on the L2CAP link, and the links themselves - keyed by the session: one that resumes takes a held id
@@ -129,11 +81,6 @@ public sealed class BleHostTransport : IDynamicHubTransport, IPeerHostTransport,
     readonly ConcurrentDictionary<BleLink, byte> links = new();
     Timer? sweepTimer;
     bool infrastructureRunning;
-    bool fileTransferSecure;
-    ushort fileTransferPsm;
-    ushort mediaPsm;
-    bool mediaSecure;
-    int mediaMaxPacketSize;
 
 
     internal BleHostTransport(
@@ -175,11 +122,6 @@ public sealed class BleHostTransport : IDynamicHubTransport, IPeerHostTransport,
         var runtime = (HubRuntime)h.Endpoint;
         var session = new FrameHostSession(runtime, this.protocolOptions, this.loggerFactory?.CreateLogger($"{typeof(FrameHostSession).FullName}.{h.Name}"))
         {
-            FileTransferPsm = this.fileTransferPsm,
-            FileTransferSecure = this.fileTransferSecure,
-            MediaChannelPsm = this.mediaPsm,
-            MediaChannelSecure = this.mediaSecure,
-            MediaMaxPacketSize = this.mediaMaxPacketSize,
             IsRunning = () => this.running.ContainsKey(h),
             HandshakeTimeout = this.serverOptions.HandshakeTimeout,
             MaxPendingHandshakes = this.serverOptions.MaxPendingHandshakes,
@@ -249,8 +191,6 @@ public sealed class BleHostTransport : IDynamicHubTransport, IPeerHostTransport,
                     if (access != AccessState.Available)
                         throw new HubException($"Bluetooth hosting is not available ({access})");
 
-                    await this.StartFileServer().ConfigureAwait(false);
-                    await this.StartMediaServer().ConfigureAwait(false);
                     await this.StartLinkServer().ConfigureAwait(false);
                     this.sweepTimer = new Timer(_ => this.Sweep(), null, this.options.ClientSweepInterval, this.options.ClientSweepInterval);
                     this.infrastructureRunning = true;
@@ -520,14 +460,6 @@ public sealed class BleHostTransport : IDynamicHubTransport, IPeerHostTransport,
         this.sweepTimer?.Dispose();
         this.sweepTimer = null;
 
-        this.fileServer?.Dispose();
-        this.fileServer = null;
-        this.SetFileTransfer(0, false);
-
-        this.mediaServer?.Dispose();
-        this.mediaServer = null;
-        this.SetMediaChannels(0, false, 0);
-
         this.linkServer?.Dispose();
         this.linkServer = null;
         this.linkPsm = 0;
@@ -611,183 +543,12 @@ public sealed class BleHostTransport : IDynamicHubTransport, IPeerHostTransport,
     }
 
 
-    // an L2CAP channel names the central it came from - the link, which a resumed client's connection id isn't
-    HubConnectedClient? FindClient(string peerId) => this.sessions.Values
-        .Select(x => x.FindClientOnLink(peerId))
-        .FirstOrDefault(x => x != null);
-
-
-    void SetFileTransfer(ushort psm, bool secure)
-    {
-        this.fileTransferPsm = psm;
-        this.fileTransferSecure = secure;
-        foreach (var session in this.sessions.Values)
-        {
-            session.FileTransferPsm = psm;
-            session.FileTransferSecure = secure;
-        }
-    }
-
-
-    async Task StartFileServer()
-    {
-        var ft = this.serverOptions.FileTransfers;
-        if (ft == null)
-            return;
-
-        try
-        {
-            var handler = this.services.GetService<IBleFileHandler>();
-            if (handler != null)
-            {
-                this.fileServer = await this.hosting.HandleL2CapRequests(
-                    this.options.SecureFileTransfers,
-                    (req, ct) => handler.Handle(new BleFileRequest(req, this.FindClient(req.PeerIdentifier)), ct),
-                    this.options.FileTransfer,
-                    (req, ex) => this.logger?.LogWarning(ex, "File transfer {File} failed", req?.FileName)
-                ).ConfigureAwait(false);
-            }
-            else
-            {
-                Directory.CreateDirectory(ft.RootDirectory);
-                var serverOptions = new L2CapFileServerOptions(ft.RootDirectory)
-                {
-                    Secure = this.options.SecureFileTransfers,
-                    AllowUploads = ft.AllowUploads,
-                    AllowDownloads = ft.AllowDownloads,
-                    OverwriteExistingUploads = ft.OverwriteExistingUploads,
-                    MaxUploadSize = ft.MaxUploadSize,
-#pragma warning disable CS0618   // served until it goes
-                    Authorize = this.serverOptions.AuthorizeFile is not { } authorize
-#pragma warning restore CS0618
-                        ? null
-                        : req => authorize(new UniversalHubFileRequest(req.Type.ToHub(), req.FileName, null, this.FindClient(req.PeerIdentifier))),
-                    OnProgress = e => this.Host.OnFileProgress(new HubFileProgressEventArgs(
-                        this.FindClient(e.PeerIdentifier), e.PeerIdentifier, e.Type.ToHub(), e.FileName, e.Progress.ToHub()
-                    )),
-                    OnCompleted = r => this.Host.OnFileTransferred(new HubFileTransferredEventArgs(
-                        this.FindClient(r.PeerIdentifier), r.PeerIdentifier, r.Result.Type.ToHub(), r.Result.FileName, r.LocalFilePath, r.Result.BytesTransferred, r.Result.Elapsed
-                    )),
-                    OnError = (req, ex) => this.logger?.LogWarning(ex, "File transfer {File} failed", req?.FileName)
-                };
-                if (this.options.FileTransfer != null)
-                    serverOptions.Transfer = this.options.FileTransfer;
-
-                this.fileServer = await this.hosting.OpenL2CapFileServer(serverOptions).ConfigureAwait(false);
-            }
-            this.SetFileTransfer(this.fileServer.Value.Psm, this.options.SecureFileTransfers);
-            this.logger?.LogInformation("File transfers served on PSM {Psm}", this.fileTransferPsm);
-        }
-        catch (Exception ex)
-        {
-            // L2CAP needs iOS 11+/Android 10+ - the hubs still work without it
-            this.logger?.LogWarning(ex, "File transfers are unavailable on this device");
-            this.SetFileTransfer(0, false);
-        }
-    }
-
-
-    /// <summary>
-    /// How long a new media channel has to present its token
-    /// </summary>
-    internal static readonly TimeSpan MediaHandshakeTimeout = TimeSpan.FromSeconds(10);
-
-
-    void SetMediaChannels(ushort psm, bool secure, int maxPacketSize)
-    {
-        this.mediaPsm = psm;
-        this.mediaSecure = secure;
-        this.mediaMaxPacketSize = maxPacketSize;
-        foreach (var session in this.sessions.Values)
-        {
-            session.MediaChannelPsm = psm;
-            session.MediaChannelSecure = secure;
-            session.MediaMaxPacketSize = maxPacketSize;
-        }
-    }
-
-
-    async Task StartMediaServer()
-    {
-        var media = this.serverOptions.MediaChannels;
-        if (media == null)
-            return;
-
-        try
-        {
-            this.mediaServer = await this.hosting.OpenL2Cap(this.options.SecureMediaChannels, ch => this.OnMediaChannel(ch, media.MaxPacketSize)).ConfigureAwait(false);
-            this.SetMediaChannels(this.mediaServer.Value.Psm, this.options.SecureMediaChannels, media.MaxPacketSize);
-            this.logger?.LogInformation("Media channels served on PSM {Psm}", this.mediaServer.Value.Psm);
-        }
-        catch (Exception ex)
-        {
-            // L2CAP needs iOS 11+/Android 10+ - the hubs still work without it
-            this.logger?.LogWarning(ex, "Media channels are unavailable on this device");
-            this.SetMediaChannels(0, false, 0);
-        }
-    }
-
-
-    void OnMediaChannel(L2CapChannel l2cap, int maxPacketSize)
-    {
-        // subscribed before anything else, so the token can't be missed
-        var channel = FramedMediaChannel.Over(
-            l2cap.DataReceived,
-            maxPacketSize,
-            (bytes, ct) => l2cap.Write(bytes).ToTask(ct),
-            l2cap.Dispose,
-            this.logger
-        );
-        _ = this.AcceptMediaChannel(channel, l2cap.Identifier);
-    }
-
-
-    /// <summary>
-    /// The first frame is the token from a client's handshake ack: answer Accepted and hand the channel to that client's
-    /// hub, or close it
-    /// </summary>
-    internal async Task AcceptMediaChannel(FramedMediaChannel channel, string peerIdentifier)
-    {
-        try
-        {
-            var token = await channel.ReadControl(MediaHandshakeTimeout, CancellationToken.None).ConfigureAwait(false);
-            var match = this.sessions.Values
-                .Select(x => (Session: x, ConnectionId: x.FindMediaToken(token)))
-                .FirstOrDefault(x => x.ConnectionId != null);
-
-            if (match.ConnectionId is { } connectionId)
-            {
-                // answered before the hub hears of it, so nothing the hub sends can get ahead of the answer
-                using var cts = new CancellationTokenSource(MediaHandshakeTimeout);
-                await channel.SendControl(new[] { MediaFrameCodec.Accepted }, cts.Token).ConfigureAwait(false);
-                if (!match.Session.AttachMediaChannel(connectionId, channel))
-                    await channel.DisposeAsync().ConfigureAwait(false);
-
-                return;
-            }
-            this.logger?.LogWarning("Refused a media channel from {Peer}: unknown token", peerIdentifier);
-        }
-        catch (Exception ex)
-        {
-            this.logger?.LogInformation(ex, "Media channel from {Peer} did not open", peerIdentifier);
-        }
-        await channel.DisposeAsync().ConfigureAwait(false);
-    }
-
-
     // ---- the L2CAP link ----
 
     async Task StartLinkServer()
     {
         if (!this.options.L2CapLink)
             return;
-
-        // an app's own file handler is called by the GATT path's file server only - its clients stay on that path
-        if (this.services.GetService<IBleFileHandler>() != null)
-        {
-            this.logger?.LogInformation("The L2CAP link is off: an IBleFileHandler handles file requests, which only GATT clients make");
-            return;
-        }
 
         try
         {
@@ -822,17 +583,15 @@ public sealed class BleHostTransport : IDynamicHubTransport, IPeerHostTransport,
 
     void AcceptLinkChannel(BleLink link, BleLinkChannel channel)
     {
-        PeerHostSession? session = null;
         var connection = new WebSocketPeerConnection(
             link.RemoteName,
             channel,
             this.logger,
-            this.CreateLinkFileLimits(() => session),
             BleLinkProtocol.MaxFrameSize(this.protocolOptions),
             this.serverOptions.MaxQueuedBytes
         );
         // the link carries every hub, so the acceptor is asked at each session's handshake, once its hub is known
-        session = new PeerHostSession(
+        var session = new PeerHostSession(
             this,
             connection,
             accept: (hub, properties, ct) => this.Decide(hub, link.RemoteName, new LinkCentral(link.RemoteName), true, properties, ct)
@@ -864,20 +623,6 @@ public sealed class BleHostTransport : IDynamicHubTransport, IPeerHostTransport,
         this.linkSessions[session] = 0;
         session.Start();
         return pipe;
-    }
-
-
-    // uploads arrive in-band: only to a hub's session, named as an upload it asked for, within the host's size limit
-    WebSocketFileLimits CreateLinkFileLimits(Func<PeerHostSession?> session)
-    {
-        var ft = this.serverOptions.FileTransfers;
-        return new WebSocketFileLimits(
-            ft?.MaxUploadSize,
-            WebSocketFileLimits.DefaultMaxOpenFiles,
-            (name, _) => ft is { AllowUploads: true }
-                && session()?.Binding != null
-                && PeerProtocol.ReadFileResourceId(name) != null
-        );
     }
 
 

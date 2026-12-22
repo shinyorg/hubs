@@ -29,11 +29,6 @@ internal interface IPeerConnection : IDisposable
     void Abandon() { }
 
     /// <summary>
-    /// Sends a file as a resource named <paramref name="name"/>, reporting the fraction sent
-    /// </summary>
-    Task SendFile(string path, string name, Action<double>? progress, CancellationToken cancellationToken);
-
-    /// <summary>
     /// Waits while the connection holds more than a little that it hasn't sent yet. A producer that can outrun the link
     /// (a hub stream) calls it before each message: without it a fast stream over Bluetooth queued seconds of items, and
     /// after a cancel the next call's reply waited behind all of them. Completes at once on a link that doesn't queue.
@@ -80,16 +75,6 @@ internal interface IPeerConnectionHandler
     void Received(ReadOnlyMemory<byte> message);
 
     /// <summary>
-    /// A resource is arriving
-    /// </summary>
-    void FileProgress(string name, double fraction);
-
-    /// <summary>
-    /// A resource arrived - <paramref name="path"/> is a file the handler now owns (and deletes) - or failed
-    /// </summary>
-    void FileReceived(string name, string? path, Exception? error);
-
-    /// <summary>
     /// The session ended, whoever ended it. Called once.
     /// </summary>
     void Closed();
@@ -118,7 +103,6 @@ internal abstract class PeerConnectionBase : IPeerConnection
     public abstract void Send(byte[] message);
     public virtual void Send(in PeerSend message) => this.Send(PeerProtocol.Encode(message));
     public virtual void Abandon() { }
-    public abstract Task SendFile(string path, string name, Action<double>? progress, CancellationToken cancellationToken);
     public abstract void Dispose();
     public virtual ValueTask WaitForRoom(CancellationToken cancellationToken) => ValueTask.CompletedTask;
     public virtual bool IsEncrypted => false;
@@ -147,8 +131,6 @@ internal abstract class PeerConnectionBase : IPeerConnection
 
 
     protected void RaiseReceived(ReadOnlyMemory<byte> message) => this.Raise(new Report(ReportKind.Received) { Message = message });
-    protected void RaiseFileProgress(string name, double fraction) => this.Raise(new Report(ReportKind.FileProgress) { Name = name, Fraction = fraction });
-    protected void RaiseFileReceived(string name, string? path, Exception? error) => this.Raise(new Report(ReportKind.FileReceived) { Name = name, Path = path, Error = error });
 
     protected void RaiseClosed()
     {
@@ -229,8 +211,6 @@ internal abstract class PeerConnectionBase : IPeerConnection
     enum ReportKind
     {
         Received,
-        FileProgress,
-        FileReceived,
         Closed
     }
 
@@ -241,10 +221,6 @@ internal abstract class PeerConnectionBase : IPeerConnection
     readonly record struct Report(ReportKind Kind)
     {
         public ReadOnlyMemory<byte> Message { get; init; }
-        public string? Name { get; init; }
-        public string? Path { get; init; }
-        public double Fraction { get; init; }
-        public Exception? Error { get; init; }
 
         public void Tell(IPeerConnectionHandler handler)
         {
@@ -252,14 +228,6 @@ internal abstract class PeerConnectionBase : IPeerConnection
             {
                 case ReportKind.Received:
                     handler.Received(this.Message);
-                    break;
-
-                case ReportKind.FileProgress:
-                    handler.FileProgress(this.Name!, this.Fraction);
-                    break;
-
-                case ReportKind.FileReceived:
-                    handler.FileReceived(this.Name!, this.Path, this.Error);
                     break;
 
                 case ReportKind.Closed:

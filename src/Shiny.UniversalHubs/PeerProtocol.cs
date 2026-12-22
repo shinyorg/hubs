@@ -18,8 +18,7 @@ namespace Shiny.UniversalHubs;
 /// </code>
 /// The host numbers its hub's methods and events in the handshake reply (<see cref="PeerHandshakeReply.Names"/>), from 1.
 /// Names are what a contract is matched by: a name without a number is sent as text.
-/// Values are never re-framed, so any IHubSerializer works. Files travel as the link's own file transfers (radio resources,
-/// or chunks on the WebSocket), named <see cref="FileResourcePrefix"/> + the request's message id.
+/// Values are never re-framed, so any IHubSerializer works. Files, media and streams travel in lane messages (0x71-0x77).
 /// </summary>
 public static class PeerProtocol
 {
@@ -28,11 +27,6 @@ public static class PeerProtocol
     /// advertises it so clients skip hosts they can't talk to.
     /// </summary>
     public const int Version = 3;
-
-    /// <summary>
-    /// File transfers are named with the file request's message id
-    /// </summary>
-    public const string FileResourcePrefix = "hubfile-";
 
     // the smallest message: version, kind, id 0, no name
     const int MinSize = 4;
@@ -181,16 +175,12 @@ public static class PeerProtocol
 
     internal static T Read<T>(this PeerMessage message, JsonTypeInfo<T> type)
         => JsonSerializer.Deserialize(message.Payload.Span, type) ?? throw new HubProtocolException($"{message.Kind} has no body");
-
-    internal static string FileResourceName(uint id) => FileResourcePrefix + id;
-
-    internal static uint? ReadFileResourceId(string resourceName)
-        => resourceName.StartsWith(FileResourcePrefix, StringComparison.Ordinal) && UInt32.TryParse(resourceName.AsSpan(FileResourcePrefix.Length), out var id) ? id : null;
 }
 
 
 /// <summary>
-/// What a peer-link message is. Values travel on the wire - never renumber.
+/// What a peer-link message is. Values travel on the wire - never renumber. 0x50-0x52 and 0x60-0x63 were the old file
+/// transfers and media channels: never reuse them.
 /// </summary>
 public enum PeerMessageKind : byte
 {
@@ -201,8 +191,6 @@ public enum PeerMessageKind : byte
     Cancel = 0x12,              // id = the call to cancel
     Rename = 0x13,              // payload = PeerRename
     Resume = 0x14,              // name = characteristic UUID, payload = PeerResume - a dropped client back on a new session; answered with a HandshakeReply
-    FileRequest = 0x50,         // payload = PeerFileRequest
-    MediaOpen = 0x60,
     Ping = 0x15,                // a latency probe, empty; answered with a Pong of the same id - only to a host whose reply says Ping
     ClientCallResult = 0x16,    // the answer to a ClientCall - id = the call's, payload = the result (empty for Task)
     ClientCallError = 0x17,     // the client's handler failed - id = the call's, payload = PeerError
@@ -224,15 +212,10 @@ public enum PeerMessageKind : byte
     HostRenamed = 0x31,         // payload = PeerRename
     ClientCall = 0x32,          // name = the call, payload = arguments - only to a client whose handshake says ClientCalls
     ClientCallCancel = 0x33,    // id = the ClientCall the host stopped waiting for
-    FileReply = 0x51,           // payload = PeerFileReply - id = the request's
-    FileDone = 0x52,            // payload = PeerFileDone - id = the request's
-    MediaOpened = 0x61,
     Pong = 0x24,                // the answer to a Ping, payload = the host's clock (i64 little endian, microseconds)
 
     // both ways
     Disconnect = 0x40,          // payload = HubHangUp. Host: the hub ended the session. Client: it is leaving.
-    MediaPacket = 0x62,         // payload = one packet
-    MediaClose = 0x63,
 
     // both ways: files, media and streams of the contract - id = the lane, payload as HubLaneMessageKind says
     LaneData = 0x71,
@@ -255,11 +238,9 @@ internal readonly record struct PeerMessage(PeerMessageKind Kind, uint Id, strin
 /// <param name="Reason">Why it was refused</param>
 /// <param name="HostName">The host's name - the same local name it advertises over BLE</param>
 /// <param name="HostId">Identifies the host across transports</param>
-/// <param name="Files">Whether the host serves file transfers</param>
-/// <param name="MediaMaxPacketSize">The largest media packet, null when the host has no media channels</param>
 /// <param name="ResumeToken">Secret proof of this connection, sent back in a <see cref="PeerResume"/> after the session drops. Null when the host won't hold the client (it doesn't hold dropped clients, or the client didn't say it could resume). Absent from hosts older than peer-link resume.</param>
 /// <param name="ResumeWindowSeconds">How long the host holds a dropped client</param>
-public sealed record PeerHandshakeReply(bool Accepted, string? Reason, string? HostName, string? HostId, bool Files, int? MediaMaxPacketSize, string? ResumeToken = null, int? ResumeWindowSeconds = null)
+public sealed record PeerHandshakeReply(bool Accepted, string? Reason, string? HostName, string? HostId, string? ResumeToken = null, int? ResumeWindowSeconds = null)
 {
     /// <summary>
     /// The host answers <see cref="PeerMessageKind.Ping"/> - an older host ignores it, so a client only pings a host that
@@ -309,22 +290,6 @@ public sealed record PeerError(string Type, string Message);
 /// </summary>
 public sealed record PeerRename(string? Name);
 
-/// <summary>
-/// The client wants to move a file. Uploads follow as a file (a Multipeer resource, a Nearby file payload) once the host accepts.
-/// </summary>
-public sealed record PeerFileRequest(bool Upload, string Name, long? Size);
-
-/// <summary>
-/// The host's answer to a file request. <paramref name="Status"/> uses HTTP's status codes:
-/// 200 accepted, 400 bad name, 403 refused, 404 missing or no files, 409 exists, 413 too big.
-/// </summary>
-public sealed record PeerFileReply(int Status, string? Message, long? Length);
-
-/// <summary>
-/// An upload finished on the host - stored, or why not
-/// </summary>
-public sealed record PeerFileDone(bool Succeeded, string? Message, long Bytes);
-
 
 [JsonSerializable(typeof(HubHandshake))]
 [JsonSerializable(typeof(HubHangUp))]
@@ -332,8 +297,5 @@ public sealed record PeerFileDone(bool Succeeded, string? Message, long Bytes);
 [JsonSerializable(typeof(PeerError))]
 [JsonSerializable(typeof(PeerRename))]
 [JsonSerializable(typeof(PeerResume))]
-[JsonSerializable(typeof(PeerFileRequest))]
-[JsonSerializable(typeof(PeerFileReply))]
-[JsonSerializable(typeof(PeerFileDone))]
 [JsonSourceGenerationOptions(JsonSerializerDefaults.Web)]
 internal partial class PeerJsonContext : JsonSerializerContext;

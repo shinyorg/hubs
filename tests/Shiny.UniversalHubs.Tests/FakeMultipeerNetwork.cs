@@ -195,20 +195,6 @@ internal sealed class FakeMultipeerConnection : PeerConnectionBase
     }
 
 
-    public override Task SendFile(string path, string name, Action<double>? progress, CancellationToken cancellationToken)
-    {
-        if (this.IsClosed)
-            throw new HubDisconnectedException("The fake session has ended");
-
-        var arrived = Path.Combine(Path.GetTempPath(), "fake-multipeer-" + Guid.NewGuid().ToString("N"));
-        File.Copy(path, arrived);
-        progress?.Invoke(1);
-        this.Other.Post(() => this.Other.RaiseFileProgress(name, 0.5));
-        this.Other.Post(() => this.Other.RaiseFileReceived(name, arrived, null));
-        return Task.CompletedTask;
-    }
-
-
     public override void Dispose() => this.Drop();
 
 

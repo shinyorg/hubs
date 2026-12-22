@@ -18,7 +18,6 @@ public class NearbyLinkFixesTests : IAsyncDisposable
     static NearbyLinkFixesTests() => Json.AddContext(TestJsonContext.Default);
 
     readonly FakeNearbyNetwork network = new();
-    readonly List<string> tempFiles = new();
     TestHttpServer? app;
 
 
@@ -26,9 +25,6 @@ public class NearbyLinkFixesTests : IAsyncDisposable
     {
         if (this.app != null)
             await this.app.DisposeAsync();
-
-        foreach (var file in this.tempFiles.Where(File.Exists))
-            File.Delete(file);
     }
 
 
@@ -37,15 +33,6 @@ public class NearbyLinkFixesTests : IAsyncDisposable
         for (var i = 0; i < timeoutMs / 20 && !condition(); i++)
             await Task.Delay(20);
         Assert.True(condition(), "condition not met in time");
-    }
-
-
-    string TempFile(int length = 1000)
-    {
-        var path = Path.Combine(Path.GetTempPath(), "nearby-fixes-" + Guid.NewGuid().ToString("N"));
-        File.WriteAllBytes(path, new byte[length]);
-        this.tempFiles.Add(path);
-        return path;
     }
 
 
@@ -99,25 +86,23 @@ public class NearbyLinkFixesTests : IAsyncDisposable
     }
 
 
+    // an older device may still name a file (the retired frame kind 0x20): it is passed over, and the channel carries on
     [Fact]
-    public async Task TooManyUnfinishedFilesDropTheSender()
+    public async Task ARetiredFileFrameIsIgnored()
     {
         var hostRadio = this.network.CreateDevice();
         var clientRadio = this.network.CreateDevice();
         var (_, accepted) = await Host(hostRadio);
-        var (_, _, handler) = await Client(clientRadio, hostRadio.EndpointId);
+        var (_, channel, handler) = await Client(clientRadio, hostRadio.EndpointId);
         await WaitFor(() => { lock (accepted) return accepted.Count == 1; });
 
-        // file names for files that never come, straight onto the client's first channel (opener, id 1)
-        for (var i = 0; i < NearbyLink.MaxPendingFilesPerRemote; i++)
-            clientRadio.SendBytes(hostRadio.EndpointId, NearbyProtocol.FileNameFrame(true, 1, 1000 + i, "f" + i));
+        clientRadio.SendBytes(hostRadio.EndpointId, NearbyProtocol.Frame((NearbyFrameKind)0x20, true, 1, new byte[12]));
+        channel.Send([42]);
 
-        await Task.Delay(100, TestContext.Current.CancellationToken);
+        await WaitFor(() => accepted[0].Messages.Count == 1);
+        Assert.Equal([42], accepted[0].Messages[0]);
+        Assert.False(handler.IsClosed);
         Assert.Single(this.network.Connections);
-
-        clientRadio.SendBytes(hostRadio.EndpointId, NearbyProtocol.FileNameFrame(true, 1, 5000, "one too many"));
-        await WaitFor(() => handler.IsClosed && accepted[0].IsClosed);
-        Assert.Empty(this.network.Connections);
     }
 
 
@@ -157,104 +142,6 @@ public class NearbyLinkFixesTests : IAsyncDisposable
         await WaitFor(() => this.network.Connections.Count == 0 && hostRadio.Results > 0);
         await Task.Delay(100, TestContext.Current.CancellationToken);
         Assert.Empty(this.network.Connections);
-    }
-
-
-    // ---- files ----
-
-    [Fact]
-    public async Task AFileThatNeverReportsBackFailsWhenTheConnectionGoes()
-    {
-        var hostRadio = this.network.CreateDevice();
-        var clientRadio = new ScriptedRadio(this.network.CreateDevice()) { SilentFiles = true };
-        await Host(hostRadio);
-        var (_, channel, _) = await Client(clientRadio, hostRadio.EndpointId);
-
-        var sending = channel.SendFile(this.TempFile(), "lost.bin", null, TestContext.Current.CancellationToken);
-        await Task.Delay(50, TestContext.Current.CancellationToken);
-        Assert.False(sending.IsCompleted);
-
-        hostRadio.DropAll();
-        await Assert.ThrowsAsync<HubDisconnectedException>(() => sending.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
-    }
-
-
-    [Fact]
-    public async Task AnUpdateBeforeSendFileReturnsStillFindsTheFile()
-    {
-        var hostRadio = this.network.CreateDevice();
-        var clientRadio = new ScriptedRadio(this.network.CreateDevice()) { ReportBeforeReturning = true };
-        await Host(hostRadio);
-        var (_, channel, _) = await Client(clientRadio, hostRadio.EndpointId);
-
-        // the radio says the file went before handing back its id - it must still complete the send
-        await channel.SendFile(this.TempFile(), "early.bin", null, TestContext.Current.CancellationToken)
-            .WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
-    }
-
-
-    [Fact]
-    public async Task AFileFromAnUnknownDeviceIsDeleted()
-    {
-        var (link, _) = await Host(this.network.CreateDevice());
-        var path = this.TempFile();
-
-        link.FileTransfer("EP99", 42, 1000, 1000, NearbyTransferStatus.Success, path);
-        await WaitFor(() => !File.Exists(path));
-    }
-
-
-    [Fact]
-    public async Task AFileNamedForAClosedChannelIsDeleted()
-    {
-        var hostRadio = this.network.CreateDevice();
-        var clientRadio = this.network.CreateDevice();
-        var (link, _) = await Host(hostRadio);
-        await Client(clientRadio, hostRadio.EndpointId);
-
-        // channel 77 was never open
-        clientRadio.SendBytes(hostRadio.EndpointId, NearbyProtocol.FileNameFrame(true, 77, 42, "orphan.bin"));
-        var path = this.TempFile();
-        link.FileTransfer(clientRadio.EndpointId, 42, 1000, 1000, NearbyTransferStatus.Success, path);
-        await WaitFor(() => !File.Exists(path));
-    }
-
-
-    [Fact]
-    public async Task AFileWhoseChannelClosedBeforeItArrivedIsDeleted()
-    {
-        var hostRadio = this.network.CreateDevice();
-        var clientRadio = this.network.CreateDevice();
-        var (link, accepted) = await Host(hostRadio);
-        var (_, channel, _) = await Client(clientRadio, hostRadio.EndpointId);
-        await WaitFor(() => { lock (accepted) return accepted.Count == 1; });
-
-        clientRadio.SendBytes(hostRadio.EndpointId, NearbyProtocol.FileNameFrame(true, 1, 42, "late.bin"));
-        channel.Dispose();
-        await WaitFor(() => accepted[0].IsClosed);
-
-        var path = this.TempFile();
-        link.FileTransfer(clientRadio.EndpointId, 42, 1000, 1000, NearbyTransferStatus.Success, path);
-        await WaitFor(() => !File.Exists(path));
-        Assert.Empty(accepted[0].Files);
-    }
-
-
-    [Fact]
-    public async Task AnUnnamedFileIsDeletedWhenItsDeviceGoes()
-    {
-        var hostRadio = this.network.CreateDevice();
-        var clientRadio = this.network.CreateDevice();
-        var (link, _) = await Host(hostRadio);
-        await Client(clientRadio, hostRadio.EndpointId);
-
-        var path = this.TempFile();
-        link.FileTransfer(clientRadio.EndpointId, 42, 1000, 1000, NearbyTransferStatus.Success, path);
-        await Task.Delay(50, TestContext.Current.CancellationToken);
-        Assert.True(File.Exists(path));
-
-        clientRadio.DropAll();
-        await WaitFor(() => !File.Exists(path));
     }
 
 
@@ -327,7 +214,6 @@ public class NearbyLinkFixesTests : IAsyncDisposable
     {
         readonly object gate = new();
         readonly List<byte[]> received = new();
-        readonly List<string> files = new();
         volatile bool closed;
 
         public bool IsClosed => this.closed;
@@ -341,14 +227,6 @@ public class NearbyLinkFixesTests : IAsyncDisposable
             }
         }
 
-        public IReadOnlyList<string> Files
-        {
-            get
-            {
-                lock (this.gate)
-                    return this.files.ToList();
-            }
-        }
 
         public void Received(ReadOnlyMemory<byte> message)
         {
@@ -356,34 +234,22 @@ public class NearbyLinkFixesTests : IAsyncDisposable
                 this.received.Add(message.ToArray());
         }
 
-        public void FileProgress(string name, double fraction) { }
-
-        public void FileReceived(string name, string? path, Exception? error)
-        {
-            lock (this.gate)
-                this.files.Add(name);
-        }
-
         public void Closed() => this.closed = true;
     }
 
 
     /// <summary>
-    /// A fake radio with hooks: a slow accept, a stop-advertising that blocks, files that never report back, and file
-    /// updates that arrive before SendFile returns
+    /// A fake radio with hooks: a slow accept and a stop-advertising that blocks
     /// </summary>
     sealed class ScriptedRadio(FakeNearbyRadio inner) : INearbyRadio, INearbyRadioListener
     {
         INearbyRadioListener listener = null!;
-        long nextSilent = 1_000_000;
         int results;
 
         public FakeNearbyRadio Inner => inner;
         public string EndpointId => inner.EndpointId;
         public Func<Task>? BeforeAccept { get; set; }
         public Action? OnStopAdvertising { get; set; }
-        public bool SilentFiles { get; set; }
-        public bool ReportBeforeReturning { get; set; }
         public int Results => Volatile.Read(ref this.results);
 
         public bool IsSupported => true;
@@ -416,22 +282,7 @@ public class NearbyLinkFixesTests : IAsyncDisposable
         public void RejectConnection(string endpointId) => inner.RejectConnection(endpointId);
         public void SendBytes(string endpointId, byte[] data) => inner.SendBytes(endpointId, data);
 
-        public long SendFile(string endpointId, string path)
-        {
-            if (this.SilentFiles)
-                return Interlocked.Increment(ref this.nextSilent);
 
-            if (!this.ReportBeforeReturning)
-                return inner.SendFile(endpointId, path);
-
-            // the update is out before the id is - and given time to be handled first, as a busy radio thread would
-            var id = Interlocked.Increment(ref this.nextSilent);
-            this.listener.FileTransfer(endpointId, id, 10, 10, NearbyTransferStatus.Success, null);
-            Thread.Sleep(100);
-            return id;
-        }
-
-        public void CancelFile(long payloadId) => inner.CancelFile(payloadId);
         public void Disconnect(string endpointId) => inner.Disconnect(endpointId);
 
         // what the fake network reports, passed on
@@ -448,7 +299,5 @@ public class NearbyLinkFixesTests : IAsyncDisposable
 
         public void Disconnected(string endpointId) => this.listener.Disconnected(endpointId);
         public void BytesReceived(string endpointId, byte[] data) => this.listener.BytesReceived(endpointId, data);
-        public void FileTransfer(string endpointId, long payloadId, long transferred, long total, NearbyTransferStatus status, string? receivedPath)
-            => this.listener.FileTransfer(endpointId, payloadId, transferred, total, status, receivedPath);
     }
 }

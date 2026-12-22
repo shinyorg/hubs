@@ -27,19 +27,14 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
     readonly object sendLock = new();
     readonly ConcurrentDictionary<uint, TaskCompletionSource<PeerMessage>> replies = new();
     readonly ConcurrentDictionary<uint, Channel<PeerMessage>> streams = new();
-    readonly ConcurrentDictionary<uint, TaskCompletionSource<PeerMessage>> fileDone = new();
-    readonly ConcurrentDictionary<uint, PendingDownload> downloads = new();
     // the host's calls this client is answering, by the host's id
     readonly ConcurrentDictionary<uint, CancellationTokenSource> hostCalls = new();
-    PeerMediaChannel? media;
     HubDisconnect? hostDisconnect;
     IPeerConnection connection = null!;
     Link? current;
     string? resumeToken;
     int resumeWindowSeconds;
     int nextId;
-    int mediaMaxPacketSize;
-    bool files;
     bool ping;
     // the hub's names as the host numbered them, from its handshake reply
     IReadOnlyList<string>? names;
@@ -155,9 +150,7 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
             cancellationToken
         ).ConfigureAwait(false)).Read(PeerJsonContext.Default.PeerHandshakeReply);
 
-        this.files = reply.Files;
         this.ping = reply.Ping == true;
-        this.mediaMaxPacketSize = reply.MediaMaxPacketSize ?? 0;
         this.HostId = reply.HostId;
         this.resumeToken = reply.ResumeToken;
         this.resumeWindowSeconds = reply.ResumeWindowSeconds ?? 0;
@@ -165,7 +158,7 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
         if (!reply.Accepted)
             this.Shutdown();
 
-        return new HandshakeAck(reply.Accepted, reply.Reason, reply.HostName, 0, false) { Serializer = reply.Serializer };
+        return new HandshakeAck(reply.Accepted, reply.Reason, reply.HostName) { Serializer = reply.Serializer };
     }
 
 
@@ -270,144 +263,6 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
             throw new HubProtocolException($"Unexpected {reply.Kind} reply to a ping", null);
 
         return DeviceClock.Read(reply.Payload.Span);
-    }
-
-
-    // ---- files ----
-
-    public bool CanTransferFiles => this.files && !this.closed && !this.resuming;
-
-
-    public async Task<HubFileTransferResult> Upload(Stream source, long length, string remoteFileName, IProgress<HubTransferProgress>? progress, CancellationToken cancellationToken)
-    {
-        if (!this.files)
-            throw new HubFileTransferNotSupportedException("The host does not serve file transfers");
-
-        var sw = Stopwatch.StartNew();
-        var temp = Path.Combine(Path.GetTempPath(), "shiny-peerlink-" + Guid.NewGuid().ToString("N"));
-        uint id = 0;
-        try
-        {
-            // a Multipeer resource is a file - stage the stream as one first
-            await using (var file = File.Create(temp))
-                await source.CopyToAsync(file, cancellationToken).ConfigureAwait(false);
-
-            var reply = await this.Request(
-                PeerMessageKind.FileRequest,
-                null,
-                x =>
-                {
-                    id = x;
-                    this.fileDone[x] = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                    return Record(PeerMessageKind.FileRequest, x, null, new PeerFileRequest(true, remoteFileName, length), PeerJsonContext.Default.PeerFileRequest);
-                },
-                cancellationToken
-            ).ConfigureAwait(false);
-            ThrowIfRefused(reply.Read(PeerJsonContext.Default.PeerFileReply), "Upload");
-
-            await this.connection.SendFile(
-                temp,
-                PeerProtocol.FileResourceName(id),
-                fraction => progress?.Report(Progress((long)(fraction * length), length, sw.Elapsed)),
-                cancellationToken
-            ).ConfigureAwait(false);
-
-            var done = (await this.fileDone[id].Task.WaitAsync(cancellationToken).ConfigureAwait(false)).Read(PeerJsonContext.Default.PeerFileDone);
-            if (!done.Succeeded)
-                throw new HubException($"Upload failed: {done.Message}");
-
-            progress?.Report(Progress(length, length, sw.Elapsed));
-            return new HubFileTransferResult(HubTransferDirection.Upload, remoteFileName, length, sw.Elapsed);
-        }
-        finally
-        {
-            this.fileDone.TryRemove(id, out _);
-            File.Delete(temp);
-        }
-    }
-
-
-    public async Task<HubFileTransferResult> Download(string remoteFileName, Stream destination, IProgress<HubTransferProgress>? progress, CancellationToken cancellationToken)
-    {
-        if (!this.files)
-            throw new HubFileTransferNotSupportedException("The host does not serve file transfers");
-
-        var sw = Stopwatch.StartNew();
-        uint id = 0;
-        PendingDownload? download = null;
-        try
-        {
-            var reply = (await this.Request(
-                PeerMessageKind.FileRequest,
-                null,
-                x =>
-                {
-                    // waiting before asking: the resource follows the reply straight away
-                    id = x;
-                    download = new PendingDownload(sw, progress);
-                    this.downloads[x] = download;
-                    return Record(PeerMessageKind.FileRequest, x, null, new PeerFileRequest(false, remoteFileName, null), PeerJsonContext.Default.PeerFileRequest);
-                },
-                cancellationToken
-            ).ConfigureAwait(false)).Read(PeerJsonContext.Default.PeerFileReply);
-            ThrowIfRefused(reply, "Download");
-            download!.Length = reply.Length;
-
-            var path = await download.Arrived.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
-            {
-                long copied;
-                await using (var file = File.OpenRead(path))
-                {
-                    await file.CopyToAsync(destination, cancellationToken).ConfigureAwait(false);
-                    copied = file.Length;
-                }
-                progress?.Report(Progress(copied, copied, sw.Elapsed));
-                return new HubFileTransferResult(HubTransferDirection.Download, remoteFileName, copied, sw.Elapsed);
-            }
-            finally
-            {
-                File.Delete(path);
-            }
-        }
-        finally
-        {
-            this.downloads.TryRemove(id, out _);
-        }
-    }
-
-
-    // ---- media ----
-
-    public bool CanOpenMediaChannel => this.mediaMaxPacketSize > 0 && !this.closed && !this.resuming;
-
-
-    public async Task<IHubMediaChannel> OpenMediaChannel(CancellationToken cancellationToken)
-    {
-        if (!this.CanOpenMediaChannel)
-            throw new NotSupportedException("The host has no media channels");
-
-        if (Volatile.Read(ref this.media) is { IsOpen: true } open)
-            return open;
-
-        var channel = new PeerMediaChannel((kind, packet) => this.Send(new PeerSend(kind, 0, null, packet.ToArray())), null, this.mediaMaxPacketSize);
-        Interlocked.Exchange(ref this.media, channel)?.Closed();
-        try
-        {
-            await this.Request(
-                PeerMessageKind.MediaOpen,
-                null,
-                id => new PeerSend(PeerMessageKind.MediaOpen, id, null, default),
-                cancellationToken
-            ).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            Interlocked.CompareExchange(ref this.media, null, channel);
-            channel.Closed();
-            throw new HubException($"Could not open a media channel: {ex.Message}", ex);
-        }
-        return channel;
     }
 
 
@@ -529,22 +384,9 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
                 this.ProveResume(message);
                 break;
 
-            case PeerMessageKind.FileDone:
-                if (this.fileDone.TryGetValue(message.Id, out var done))
-                    done.TrySetResult(message);
-                break;
-
             case PeerMessageKind.Disconnect:
                 this.hostDisconnect = ReadHangUp(message);
                 this.connection.Dispose();
-                break;
-
-            case PeerMessageKind.MediaPacket:
-                Volatile.Read(ref this.media)?.Deliver(message.Payload);
-                break;
-
-            case PeerMessageKind.MediaClose:
-                Interlocked.Exchange(ref this.media, null)?.Closed();
                 break;
 
             case PeerMessageKind.ClientCall:
@@ -557,7 +399,7 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
                 break;
 
             default:
-                // HandshakeReply, Completion, FileReply, MediaOpened, Pong
+                // HandshakeReply, Completion, Pong
                 if (this.replies.TryRemove(message.Id, out var reply))
                     reply.TrySetResult(message);
                 break;
@@ -577,29 +419,6 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
         {
             return new HubDisconnect(HubDisconnectReason.ServerDisconnect);
         }
-    }
-
-
-    public void FileProgress(string name, double fraction)
-    {
-        if (PeerProtocol.ReadFileResourceId(name) is { } id && this.downloads.TryGetValue(id, out var download) && download.Length is { } length)
-            download.Progress?.Report(Progress((long)(fraction * length), length, download.Elapsed.Elapsed));
-    }
-
-
-    public void FileReceived(string name, string? path, Exception? error)
-    {
-        if (PeerProtocol.ReadFileResourceId(name) is not { } id || !this.downloads.TryRemove(id, out var download))
-        {
-            if (path != null)
-                File.Delete(path);
-            return;
-        }
-
-        if (path == null)
-            download.Arrived.TrySetException(new HubException($"Download failed: {error?.Message ?? "the file did not arrive"}"));
-        else
-            download.Arrived.TrySetResult(path);
     }
 
 
@@ -738,11 +557,6 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
             reply.TrySetException(gone);
         foreach (var stream in this.streams.Values)
             stream.Writer.TryComplete(gone);
-        foreach (var done in this.fileDone.Values)
-            done.TrySetException(gone);
-        foreach (var download in this.downloads.Values)
-            download.Arrived.TrySetException(gone);
-        Interlocked.Exchange(ref this.media, null)?.Closed();
     }
 
 
@@ -788,10 +602,8 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
                 {
                     accepted = true;
                     this.resumeToken = reply.ResumeToken ?? this.resumeToken;
-                    this.files = reply.Files;
-                    this.ping = reply.Ping == true;
-                    this.mediaMaxPacketSize = reply.MediaMaxPacketSize ?? 0;
-                    this.resuming = false;
+                                this.ping = reply.Ping == true;
+                                this.resuming = false;
                     this.logger?.LogInformation("Resumed over {Transport}", this.Transport);
                     this.events.Reconnected();
                     return;
@@ -855,20 +667,6 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
         {
             if (this.IsCurrent)
                 owner.Received(message);
-        }
-
-        public void FileProgress(string name, double fraction)
-        {
-            if (this.IsCurrent)
-                owner.FileProgress(name, fraction);
-        }
-
-        public void FileReceived(string name, string? path, Exception? error)
-        {
-            if (this.IsCurrent)
-                owner.FileReceived(name, path, error);
-            else if (path != null)
-                File.Delete(path);
         }
 
         public void Closed() => owner.LinkClosed(this);
@@ -971,31 +769,5 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
     {
         var error = message.Read(PeerJsonContext.Default.PeerError);
         return new HubRemoteException(error.Type, error.Message);
-    }
-
-
-    // the same exceptions as the Wi-Fi transport for the same refusals
-    static void ThrowIfRefused(PeerFileReply reply, string what)
-    {
-        if (reply.Status == 200)
-            return;
-
-        var message = reply.Message ?? $"Status {reply.Status}";
-        throw reply.Status == 404 && message.Contains("does not serve files", StringComparison.Ordinal)
-            ? new HubFileTransferNotSupportedException(message)
-            : new HubException($"{what} failed ({reply.Status}): {message}");
-    }
-
-
-    static HubTransferProgress Progress(long transferred, long? total, TimeSpan elapsed)
-        => new(elapsed.TotalSeconds <= 0 ? 0 : (long)(transferred / elapsed.TotalSeconds), total, transferred);
-
-
-    sealed class PendingDownload(Stopwatch elapsed, IProgress<HubTransferProgress>? progress)
-    {
-        public Stopwatch Elapsed => elapsed;
-        public IProgress<HubTransferProgress>? Progress => progress;
-        public long? Length { get; set; }
-        public TaskCompletionSource<string> Arrived { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 }

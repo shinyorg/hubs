@@ -55,10 +55,6 @@ internal sealed class FramePipe : PeerConnectionBase
     }
 
 
-    public override Task SendFile(string path, string name, Action<double>? progress, CancellationToken cancellationToken)
-        => throw new NotSupportedException("Files go through the secure link");
-
-
     // GATT is slow and has its own queue: nothing more until this has gone
     public override async ValueTask WaitForRoom(CancellationToken cancellationToken)
     {

@@ -22,7 +22,7 @@ namespace Shiny.UniversalHubs;
 /// <code>
 /// [0]     frame kind (<see cref="NearbyFrameKind"/>), | 0x80 when the sender opened the channel
 /// [1..4]  channel id (little endian) - numbered by whoever opened it
-/// [5..]   a whole message, a piece of one, or a file name (8 byte payload id, then UTF-8)
+/// [5..]   a whole message or a piece of one
 /// </code>
 /// </para>
 /// </summary>
@@ -151,16 +151,6 @@ public static class NearbyProtocol
     }
 
 
-    internal static byte[] FileNameFrame(bool opener, uint channel, long payloadId, string name)
-    {
-        var nameBytes = Encoding.UTF8.GetBytes(name);
-        var body = new byte[8 + nameBytes.Length];
-        BinaryPrimitives.WriteInt64LittleEndian(body, payloadId);
-        nameBytes.CopyTo(body, 8);
-        return Frame(NearbyFrameKind.FileName, opener, channel, body);
-    }
-
-
     /// <summary>
     /// A message as the frames it travels in - one when it fits
     /// </summary>
@@ -220,7 +210,8 @@ public static class NearbyProtocol
 
 
 /// <summary>
-/// What a Nearby frame is. Values travel on the wire - never renumber.
+/// What a Nearby frame is. Values travel on the wire - never renumber. 0x20 named the old file transfers' payloads: never
+/// reuse it.
 /// </summary>
 public enum NearbyFrameKind : byte
 {
@@ -247,12 +238,7 @@ public enum NearbyFrameKind : byte
     /// <summary>
     /// Ends a channel
     /// </summary>
-    Close = 0x11,
-
-    /// <summary>
-    /// Names the file payload that goes (or went) with it: 8 byte payload id, then the name
-    /// </summary>
-    FileName = 0x20
+    Close = 0x11
 }
 
 

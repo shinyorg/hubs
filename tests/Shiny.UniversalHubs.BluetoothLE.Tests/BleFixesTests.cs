@@ -292,7 +292,6 @@ public class HubDeviceTests
     {
         public override string RemoteName => name;
         public override void Send(byte[] message) { }
-        public override Task SendFile(string path, string name, Action<double>? progress, CancellationToken cancellationToken) => Task.CompletedTask;
         public override void Dispose() { }
     }
 
