@@ -56,7 +56,9 @@ public class NearbyTests : IAsyncLifetime
         if (radio != null)
             builder.Services.AddSingleton(radio);
         builder.Services.AddSingleton<HubLog>();
+        builder.Services.AddSingleton<IHubKeyStore>(new MemoryKeys());
         builder.Services.AddUniversalServer(server => server
+            .Pairing(p => p.Confirm((_, _, _) => Task.FromResult(true)))   // for the clients that pair; nobody has to
             .Configure(o =>
             {
                 o.LocalName = "TestHost";
@@ -405,6 +407,34 @@ public class NearbyTests : IAsyncLifetime
         await Task.Delay(100, TestContext.Current.CancellationToken);
         Assert.Equal("Alice", await test.Hub.WhoAmI());
         Assert.Single(this.network.Connections);
+    }
+
+
+    // the chat doesn't pair and the game does: one phone, one Nearby connection, one device either way
+    [Fact]
+    public async Task AHubThatPairsAndOneThatDoesntAreOneDevice()
+    {
+        var services = new ServiceCollection()
+            .AddLogging()
+            .AddSingleton<INearbyRadio>(this.network.CreateDevice())
+            .AddSingleton<IHubKeyStore>(new MemoryKeys())
+            .AddUniversalHubClient<ITestHub>(CharacteristicUuid, o => o.UseBluetoothLE(HubProtocolOptions.DefaultServiceUuid, CharacteristicUuid).UseHttp(MdnsServiceType).UseNearby(ServiceId).Pairing(p => p.Confirm((_, _, _) => Task.FromResult(true))))
+            .AddUniversalHubClient<IOtherHub>(OtherCharacteristicUuid, o => o.UseBluetoothLE(HubProtocolOptions.DefaultServiceUuid, OtherCharacteristicUuid).UseHttp(MdnsServiceType).UseNearby(ServiceId))
+            .BuildServiceProvider();
+        this.clientContainers.Add(services);
+
+        var test = services.GetRequiredService<IUniversalHubClient<ITestHub>>();
+        await test.Connect(await Find(test), new HubConnectOptions("Alice").Only<NearbyClientTransport>(), TestContext.Current.CancellationToken);
+        var other = services.GetRequiredService<IUniversalHubClient<IOtherHub>>();
+        await other.Connect(await Find(other), new HubConnectOptions("Alice").Only<NearbyClientTransport>(), TestContext.Current.CancellationToken);
+
+        var paired = this.app.Services.GetRequiredService<IHubContext<TestHub>>().ConnectedClients.Single().Device!;
+        var plain = this.app.Services.GetRequiredService<IHubContext<OtherHub>>().ConnectedClients.Single().Device!;
+        Assert.True(paired.IsPaired);
+        Assert.False(plain.IsPaired);
+        Assert.StartsWith("nearby:", paired.RadioId);
+        Assert.Equal(paired.RadioId, plain.RadioId);
+        Assert.Equal([CharacteristicUuid, OtherCharacteristicUuid], this.host.ConnectionsOf(plain).Select(x => x.Hub).Order());
     }
 
 

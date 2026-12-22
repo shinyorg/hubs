@@ -415,6 +415,29 @@ public class PairingTests : IAsyncLifetime
     }
 
 
+    // this device's own question ran out of time: that is the reason, not a person saying no - nor the link the host closed
+    [Fact]
+    public async Task AQuestionNobodyAnsweredInTimeSaysSo()
+    {
+        await this.Host();
+        var client = this.Client(pairs: false, configure: o => o.Pairing(p => p
+            .Timeout(TimeSpan.FromSeconds(1))
+            .Confirm(async (_, _, ct) =>
+            {
+                await Task.Delay(Timeout.Infinite, ct);
+                return true;
+            })));
+        this.answer = async (_, ct) =>
+        {
+            await Task.Delay(Timeout.Infinite, ct);
+            return true;
+        };
+
+        var error = await Assert.ThrowsAsync<HubPairingException>(() => Connect(client));
+        Assert.Equal("Pairing took too long", error.Message);
+    }
+
+
     [Fact]
     public async Task OneQuestionAtATime()
     {

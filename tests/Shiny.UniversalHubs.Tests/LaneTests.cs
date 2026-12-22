@@ -572,6 +572,22 @@ public class LaneTests : IAsyncLifetime
     }
 
 
+    // no drop at all: the end of a file that changed meanwhile isn't sent as if it were the same one
+    [Fact]
+    public async Task AFileChangedWhileItIsSentFails()
+    {
+        var (state, client) = await this.Start();
+        state.Waits = true;
+        var path = this.Write("touched", Content(6_000_000));
+        var upload = client.Hub.Upload(HubFile.FromPath(path), "x");
+        await state.Events.Reader.ReadAsync(Token);
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(1));
+        state.Continue.SetResult();
+        var error = await Assert.ThrowsAnyAsync<HubException>(() => upload.WaitAsync(TimeSpan.FromSeconds(30), Token));
+        Assert.Contains("changed", error.Message);
+    }
+
+
     [Fact]
     public async Task AFileChangedDuringTheDropIsNotJoined()
     {

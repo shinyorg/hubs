@@ -219,9 +219,25 @@ internal sealed class SecureLink(IPeerConnection connection, HubPairingSide side
                 Confirmed(await verdict.ConfigureAwait(false));
 
             var agreed = await answer.WaitAsync(cancellationToken).ConfigureAwait(false);
-            this.Write(this.Sealed([agreed ? (byte)1 : (byte)0]));
-            if (!agreed)
+            // the question ended because nobody answered in time: that is what failed (Open says so), not this person
+            cancellationToken.ThrowIfCancellationRequested();
+            if (agreed)
+            {
+                this.Write(this.Sealed([1]));
+            }
+            else
+            {
+                // the other device may have gone already: this device's no is the reason either way
+                try
+                {
+                    this.Write(this.Sealed([0]));
+                }
+                catch (Exception ex)
+                {
+                    logger?.LogDebug(ex, "Could not tell {Peer} the code wasn't confirmed", connection.RemoteName);
+                }
                 throw new HubPairingException("The code wasn't confirmed on this device");
+            }
             Confirmed(await verdict.ConfigureAwait(false));
         }
         finally

@@ -336,6 +336,9 @@ public sealed class HubFile : IAsyncDisposable
                 var read = await reading.ReadAsync(buffer, wanted.Token).ConfigureAwait(false);
                 if (read > 0)
                 {
+                    // the receiver stops once it has the file's length: before that goes, this is still the file that started
+                    if (this.Length is { } size && position + read >= size)
+                        this.CheckUnchanged();
                     if (await outgoing.Send(buffer.AsMemory(0, read), turn, HubLaneClass.Bulk).ConfigureAwait(false))
                     {
                         position += read;
@@ -351,6 +354,7 @@ public sealed class HubFile : IAsyncDisposable
                 {
                     if (this.Length is { } length && position != length)
                         throw new HubException($"{this.Name} holds {position} bytes where {length} were expected");
+                    this.CheckUnchanged();
 
                     done = await outgoing.End(null, turn, HubLaneClass.Bulk).ConfigureAwait(false)
                         && await outgoing.WaitForStop(turn, this.disposing.Token).ConfigureAwait(false);

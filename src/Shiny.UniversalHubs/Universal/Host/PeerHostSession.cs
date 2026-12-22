@@ -612,7 +612,7 @@ internal sealed class PeerHostSession(
             rejection = $"Unsupported protocol version {handshake.Protocol}";
         else
         {
-            this.peer = transport.CreatePeer(connection);
+            this.peer = transport.CreatePeer(this.outer);   // its own link, not the secure one inside: the one it knows the device by
             this.Binding = hub;
             try
             {
@@ -719,7 +719,7 @@ internal sealed class PeerHostSession(
                         // under the hub's send lock: this session is the connection now, and its reply goes ahead of the replay
                         this.ConnectionId = connectionId;
                         this.Binding = hub;
-                        this.peer = transport.CreatePeer(connection);
+                        this.peer = transport.CreatePeer(this.outer);   // its own link, not the secure one inside: the one it knows the device by
                         this.Reply(message.Id, null, resume.Token, hub);
                         return Task.CompletedTask;
                     };
