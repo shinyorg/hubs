@@ -281,3 +281,31 @@ public class ClientCoreFixesTests
         }
     }
 }
+
+
+/// <summary>
+/// A GATT write's response can come after the host's reply - and after the Disconnect that cancels the write
+/// </summary>
+public class ReplyBeforeWriteResponseTests
+{
+    [Fact]
+    public async Task AReplyThatBeatItsWritesResponseCounts()
+    {
+        using var lifetime = new CancellationTokenSource();
+        HubClientProtocol protocol = null!;
+        protocol = new HubClientProtocol(new HubProtocolOptions(), async (frame, ct) =>
+        {
+            // the host has the whole call: it answers, then ends the session - all before the radio confirms the write
+            var id = FrameCodec.ReadHeader(frame).MessageId;
+            foreach (var reply in FrameCodec.Encode(FrameKind.Completion, id, null, "ok"u8, 180))
+                protocol.OnFrame(reply);
+            foreach (var bye in FrameCodec.Encode(FrameKind.Disconnect, 1, null, ProtocolSerializer.Serialize(DisconnectInfo.From(new HubDisconnect(HubDisconnectReason.ServerDisconnect, "bye"))), 180))
+                protocol.OnFrame(bye);
+            await Task.Delay(Timeout.Infinite, ct);
+        });
+        protocol.DisconnectRequested += _ => lifetime.Cancel();
+
+        var result = await protocol.Invoke("Kick", [], lifetime.Token).WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.Equal("ok", System.Text.Encoding.UTF8.GetString(result.Span));
+    }
+}

@@ -796,7 +796,12 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
             if (rejection == null)
                 rejection = this.Register(peer, client, hubOptions.MaxClients);
             if (rejection == null && signIn != null)
+            {
+                // it gets in, but nothing can show a later token is the same user's: say so now, not when it is dropped
+                if (UserIdOf(signIn.User) == null)
+                    this.logger?.LogWarning("{Client} signed in as a user with no name identifier, sub or name claim: it can't resume, and is let go when its token expires", client);
                 this.UseSignIn(peer, signIn);
+            }
             if (rejection == null)
                 rejection = await this.Connected(peer, client).ConfigureAwait(false);
             if (rejection == null)
@@ -1123,6 +1128,7 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
         Exception? error = null;
         var serializer = peer.Serializer ?? this.Serializer;
         var reader = new HubArgumentReader(serializer, arguments, peer.Lanes);
+        HubCallerContext? instanceContext = null;
         try
         {
             if (this.Instances?.Answer(peer, method) is { } answer)
@@ -1140,7 +1146,7 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
                 }
 
                 return this.Instances is { } instances
-                    ? instances.Invoke(peer, this.CreateContext(peer, client, Abort), hub => this.dispatcher.Invoke(hub, method, reader, serializer, cancellationToken))
+                    ? instances.Invoke(peer, instanceContext = this.CreateContext(peer, client, Abort), hub => this.dispatcher.Invoke(hub, method, reader, serializer, cancellationToken))
                     : this.dispatcher.Invoke(this.CreateHub(callServices, peer, client, Abort), method, reader, serializer, cancellationToken);
             }
 
@@ -1152,6 +1158,8 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
                     .Run(new HubFilterContext(this.registration.Name, method, false, client, callServices, cancellationToken), async () => result = await Call().ConfigureAwait(false))
                     .ConfigureAwait(false);
 
+            // taken: an abort from here on is too late to wait for the reply
+            instanceContext?.Answering?.Answered();
             return new HubInvocationResult(result, abortRequested, abortReason);
         }
         catch (Exception ex)
@@ -1167,6 +1175,7 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
         }
         finally
         {
+            instanceContext?.Answering?.Answered();
             reader.Release(error);
             measure.End(error);
         }

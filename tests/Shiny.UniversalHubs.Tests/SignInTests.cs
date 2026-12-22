@@ -300,6 +300,9 @@ public class SignInTests : IAsyncLifetime
 
         Assert.Equal(HubDisconnectReason.SignInExpired, (await ended.Task.WaitAsync(TimeSpan.FromSeconds(10), Token)).Reason);
         Assert.Contains("anon@2", this.tokens.Seen);
+
+        // the app heard why when it got in, not only when it was dropped
+        Assert.Single(this.log.Entries, x => x.Message.Contains("no name identifier, sub or name claim"));
     }
 
 

@@ -902,8 +902,9 @@ internal sealed class FrameHostLink
     {
         public FrameHostSession Session => session;
         public IHubTransport? Transport => session.Transport;
+        // a link the radio couldn't name is no device, not an error that every hub asking about devices would hit
         public object? GetFeature(Type type) => type == typeof(HubDevice)
-            ? HubDevice.FromRadio(BleHostTransport.DeviceKind, link.LinkId)
+            ? String.IsNullOrWhiteSpace(link.LinkId) ? null : HubDevice.FromRadio(BleHostTransport.DeviceKind, link.LinkId)
             : link.Native is { } native && type.IsInstanceOfType(native) ? native : null;
 
         public Task Push(string eventName, byte[] arguments, CancellationToken cancellationToken)

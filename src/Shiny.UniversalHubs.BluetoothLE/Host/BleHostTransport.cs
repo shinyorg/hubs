@@ -913,7 +913,7 @@ public sealed class BleHostTransport : IDynamicHubTransport, IPeerHostTransport,
         return new Guid(bytes).ToString();
     }
     object? IPeerHostTransport.GetFeature(object peer, Type type)
-        => type == typeof(HubDevice) && peer is LinkCentral central ? HubDevice.FromRadio(DeviceKind, central.Uuid) : null;
+        => type == typeof(HubDevice) && peer is LinkCentral central && !String.IsNullOrWhiteSpace(central.Uuid) ? HubDevice.FromRadio(DeviceKind, central.Uuid) : null;
 
     void IPeerHostTransport.Remove(PeerHostSession session) => this.linkSessions.TryRemove(session, out _);
 

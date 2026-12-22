@@ -400,7 +400,7 @@ public class PairingTests : IAsyncLifetime
     [Fact]
     public async Task NobodyAnswering()
     {
-        await this.Host();
+        var host = await this.Host();
         this.answer = async (_, ct) =>
         {
             await Task.Delay(Timeout.Infinite, ct);
@@ -408,9 +408,9 @@ public class PairingTests : IAsyncLifetime
         };
         await Assert.ThrowsAsync<HubPairingException>(() => Connect(this.Client()));
 
-        // the question is gone, so the next device can pair
+        // the question is gone, so the next device can pair - once the app has let it go, which can be a moment after
         this.answer = (_, _) => Task.FromResult(true);
-        await WaitFor(() => this.network.Sessions.Count == 1);
+        await WaitFor(() => this.network.Sessions.Count == 1 && host.GetRequiredService<HubPairingSettings>().Asking.CurrentCount == 1);
         await Connect(this.Client());
     }
 

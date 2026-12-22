@@ -625,8 +625,8 @@ public class UniversalHubTests : IAsyncLifetime
 
         await WaitFor(() => disconnect != null);
         Assert.Equal(new HubDisconnect(HubDisconnectReason.ServerDisconnect, "kicked"), disconnect);
-        await WaitFor(() => this.log.Entries.Contains("disconnected:Alice:kicked"));
-        Assert.Contains("reason:Alice:ServerDisconnect", this.log.Entries);
+        // OnDisconnectedAsync writes both, one after the other
+        await WaitFor(() => this.log.Entries.Contains("disconnected:Alice:kicked") && this.log.Entries.Contains("reason:Alice:ServerDisconnect"));
     }
 
 

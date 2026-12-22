@@ -176,6 +176,7 @@ public class ArenaGame(ArenaLog log) : HubGame<IArena, ArenaPlayer>, IAsyncDispo
     {
         await Task.Delay(50);
         this.EndMatch("Time is up");
+        log.Add("time up");
     }
 
     public Task Boom() => throw new InvalidOperationException("/secret");
@@ -505,6 +506,27 @@ public class GameTests : IAsyncLifetime
         await ann.Hub.Join("Ann");
         await ann.Hub.FinishSoon();
         // at once, not when somebody notices
+        Assert.Equal("Time is up", (await why.Task.WaitAsync(TimeSpan.FromSeconds(4), Token)).Message);
+    }
+
+
+    // the method has returned, but the runtime hasn't taken its result yet (a filter is still busy with it) when the match
+    // ends: the reply still goes, then the connection ends
+    [Fact]
+    public async Task AMatchThatEndsBeforeTheReplyIsTakenStillAnswers()
+    {
+        var (_, url) = await this.Host(game: x => x.Filter(async (context, next) =>
+        {
+            await next(context);
+            if (context.Method == nameof(IArena.FinishSoon))
+                await WaitFor(() => this.log.Lines.Contains("time up"));
+        }));
+        var ann = await this.Connect(url);
+        var why = new TaskCompletionSource<HubDisconnect>();
+        ann.Disconnected += (_, x) => why.TrySetResult(x);
+        await ann.Hub.Join("Ann");
+
+        await ann.Hub.FinishSoon();
         Assert.Equal("Time is up", (await why.Task.WaitAsync(TimeSpan.FromSeconds(4), Token)).Message);
     }
 

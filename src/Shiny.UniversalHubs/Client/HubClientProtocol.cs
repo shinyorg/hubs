@@ -297,7 +297,15 @@ internal sealed class HubClientProtocol(
         timeout.CancelAfter(options.RequestTimeout);
         try
         {
-            await this.WriteMessage(kind, id, name, payload, timeout.Token).ConfigureAwait(false);
+            try
+            {
+                await this.WriteMessage(kind, id, name, payload, timeout.Token).ConfigureAwait(false);
+            }
+            catch (Exception) when (channel.Reader.TryPeek(out _))
+            {
+                // the host had all of it and answered before the radio said it was written (a GATT write's response can
+                // come after the reply, and after a disconnect that cancelled the write): the answer counts
+            }
             return await Read(channel, timeout.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && timeout.IsCancellationRequested)

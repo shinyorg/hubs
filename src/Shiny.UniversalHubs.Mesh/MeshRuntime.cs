@@ -31,8 +31,11 @@ internal sealed partial class MeshRuntime : IMesh, IAsyncDisposable
     readonly ConcurrentDictionary<string, (bool Trusted, DateTimeOffset At)> trusted = new();
 
     readonly object gate = new();
+    readonly object linkStateGate = new();
     readonly Dictionary<string, MeshLink> links = new();
     readonly HashSet<string> dialing = new();
+    // neighbours whose link closed while this node was dialing them: their routes go only if that dial doesn't link them
+    readonly HashSet<string> forgetAfterDial = new();
     readonly Dictionary<string, (DateTimeOffset Until, int Failures)> backoff = new();
     // by the host's key (its HostId): discovery says nothing of node ids - a link proves one at Hello
     readonly Dictionary<string, HubHostInfo> sightings = new();
@@ -189,6 +192,7 @@ internal sealed partial class MeshRuntime : IMesh, IAsyncDisposable
             this.links.Clear();
             this.sightings.Clear();
             this.dialing.Clear();
+            this.forgetAfterDial.Clear();
         }
         if (cts is null)
             return;
@@ -294,12 +298,14 @@ internal sealed partial class MeshRuntime : IMesh, IAsyncDisposable
             failure = ex.Message;
         }
 
+        string? unlinked = null;
         if (failure is null)
         {
             lock (this.gate)
             {
                 this.backoff.Remove(hostKey);
                 this.dialing.Remove(hostKey);
+                unlinked = this.DialEnded(hostKey);
             }
         }
         else
@@ -311,10 +317,20 @@ internal sealed partial class MeshRuntime : IMesh, IAsyncDisposable
                 var wait = TimeSpan.FromSeconds(Math.Min(60, Math.Pow(2, failures)));
                 this.backoff[hostKey] = (this.Now + wait, failures);
                 this.dialing.Remove(hostKey);
+                unlinked = this.DialEnded(hostKey);
             }
             await Quietly(client.Disconnect()).ConfigureAwait(false);
         }
+        if (unlinked != null)
+            this.routes.Forget(unlinked);
     }
+
+
+    // under the gate: the neighbour whose routes waited for this dial, when it didn't link them again
+    string? DialEnded(string hostKey)
+        => this.nodeOfHost.TryGetValue(hostKey, out var nodeId) && this.forgetAfterDial.Remove(nodeId) && !this.links.ContainsKey(nodeId)
+            ? nodeId
+            : null;
 
 
     /// <summary>
@@ -477,17 +493,26 @@ internal sealed partial class MeshRuntime : IMesh, IAsyncDisposable
     void LinkClosed(MeshLink link)
     {
         bool removed;
+        var superseded = false;
         lock (this.gate)
         {
             removed = this.links.TryGetValue(link.NodeId, out var current) && current == link;
             if (removed)
+            {
                 this.links.Remove(link.NodeId);
+                // both dialed at once, and the other end kept this node's dial, which is still on its way here: the
+                // neighbour isn't gone, so neither are the routes through it - unless that dial fails
+                superseded = this.dialing.Any(x => this.nodeOfHost.TryGetValue(x, out var nodeId) && nodeId == link.NodeId);
+                if (superseded)
+                    this.forgetAfterDial.Add(link.NodeId);
+            }
         }
         link.StopPump();
         if (removed)
         {
             this.logger?.LogInformation("Link with {Node} closed", link.NodeId);
-            this.routes.Forget(link.NodeId);
+            if (!superseded)
+                this.routes.Forget(link.NodeId);
             this.LinksChanged();
         }
     }
@@ -495,14 +520,19 @@ internal sealed partial class MeshRuntime : IMesh, IAsyncDisposable
 
     void LinksChanged()
     {
-        List<MeshLink> all;
-        lock (this.gate)
-            all = this.links.Values.ToList();
+        // counted and queued in one go: two changes at once must not let the older count reach a neighbour last, where it
+        // would stay (nothing sends another until the links change again)
+        lock (this.linkStateGate)
+        {
+            List<MeshLink> all;
+            lock (this.gate)
+                all = this.links.Values.ToList();
 
-        var count = new byte[4];
-        BinaryPrimitives.WriteInt32BigEndian(count, all.Count);
-        foreach (var link in all)
-            link.Enqueue(this.HopLocal(MeshKind.LinkState, link.NodeId, count));
+            var count = new byte[4];
+            BinaryPrimitives.WriteInt32BigEndian(count, all.Count);
+            foreach (var link in all)
+                link.Enqueue(this.HopLocal(MeshKind.LinkState, link.NodeId, count));
+        }
 
         this.NeighborsChanged?.Invoke(this, EventArgs.Empty);
     }

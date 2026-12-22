@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Shiny.BluetoothLE.Hosting;
 using Shiny.UniversalHubs.Protocol;
 
 namespace Shiny.UniversalHubs.Tests;
@@ -244,6 +245,30 @@ public class HubDeviceTests
         Assert.Equal("6f1a0a39-7b1e-4f5e-9c4f-1f2d0c3b5a71", BleHostTransport.CentralId("6f1a0a39-7b1e-4f5e-9c4f-1f2d0c3b5a71"));
         Assert.Equal("GG:BB:CC:DD:EE:FF", BleHostTransport.CentralId("GG:BB:CC:DD:EE:FF"));
         Assert.Equal("", BleHostTransport.CentralId(""));
+    }
+
+
+    // Android's L2CAP server names a channel it can't trace to a device "": that is no device, never an error for every hub
+    [Fact]
+    public void ALinkTheRadioCouldntNameIsNoDevice()
+    {
+        using var services = new ServiceCollection()
+            .AddSingleton<IBleHostingManager>(new FakeHostingManager())
+            .AddUniversalServer(server => server.BluetoothLE(_ => { }).AllowDynamicHubs())
+            .BuildServiceProvider();
+        IPeerHostTransport transport = services.GetRequiredService<BleHostTransport>();
+
+        Assert.Null(transport.GetFeature(transport.CreatePeer(new Named("")), typeof(HubDevice)));
+        Assert.Equal(HubDevice.FromRadio("ble", "phone-1"), transport.GetFeature(transport.CreatePeer(new Named("phone-1")), typeof(HubDevice)));
+    }
+
+
+    sealed class Named(string name) : PeerConnectionBase
+    {
+        public override string RemoteName => name;
+        public override void Send(byte[] message) { }
+        public override Task SendFile(string path, string name, Action<double>? progress, CancellationToken cancellationToken) => Task.CompletedTask;
+        public override void Dispose() { }
     }
 
 

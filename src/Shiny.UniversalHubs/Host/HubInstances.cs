@@ -12,10 +12,38 @@ internal sealed class HubCall(HubRuntime runtime, HubCallerContext? context, Hub
     public HubScope? Scope => scope;
 
     /// <summary>
-    /// A call whose reply hasn't been made yet: ending its client's connection waits for that, through the context's Abort
+    /// A call whose result the runtime hasn't taken yet: ending its client's connection waits for the reply, through the
+    /// context's Abort
     /// </summary>
-    public bool IsAnswering { get => Volatile.Read(ref this.answering); set => Volatile.Write(ref this.answering, value); }
+    public bool IsAnswering { get => Volatile.Read(ref this.answering); init => this.answering = value; }
     bool answering;
+
+
+    /// <summary>
+    /// Ends the caller's connection once its reply has gone, if the runtime is still to take the result (it reads the abort
+    /// as it does): false when it has, and the reply is on its way
+    /// </summary>
+    public bool AbortAfterReply(string? reason)
+    {
+        lock (this)
+        {
+            if (!this.answering)
+                return false;
+
+            context!.Abort(reason);
+            return true;
+        }
+    }
+
+
+    /// <summary>
+    /// The runtime has the result: an abort from now on comes too late for the reply
+    /// </summary>
+    public void Answered()
+    {
+        lock (this)
+            this.answering = false;
+    }
 
     // made when they are asked for
     public object? Clients { get; set; }

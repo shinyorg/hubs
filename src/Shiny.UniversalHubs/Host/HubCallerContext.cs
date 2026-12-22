@@ -13,6 +13,12 @@ public sealed class HubCallerContext
 {
     readonly Action<string?> abort;
 
+    /// <summary>
+    /// The call of a hub that outlives calls (a game's), while the runtime is still to take its result
+    /// </summary>
+    internal HubCall? Answering { get; set; }
+
+
     internal HubCallerContext(HubConnectedClient client, Action<string?> abort, CancellationToken connectionAborted)
     {
         this.Client = client;

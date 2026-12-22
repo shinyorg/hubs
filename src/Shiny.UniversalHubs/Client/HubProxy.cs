@@ -340,14 +340,12 @@ public abstract class HubProxy : IHubConnection, IDisposable
         var latency = System.Diagnostics.Stopwatch.GetElapsedTime(started);
         HubDiagnostics.RoundTripped(latency);
 
-        // never once Disconnect() has returned: the answer can come in just as the connection ends, and Teardown waits here
-        lock (conn.LatencyGate)
+        // none starts once Disconnect() has begun: the answer can come in just as the connection ends. Nothing waits for
+        // the app's handler here, so one that waits on whoever calls Disconnect() can't hang the two of them
+        if (!conn.Lifetime.IsCancellationRequested)
         {
-            if (!conn.Lifetime.IsCancellationRequested)
-            {
-                conn.Latency = latency;
-                this.LatencyChanged?.Invoke(this, latency);
-            }
+            conn.Latency = latency;
+            this.LatencyChanged?.Invoke(this, latency);
         }
         return latency;
     }
@@ -789,10 +787,6 @@ public abstract class HubProxy : IHubConnection, IDisposable
             conn.Pushes.Writer.TryComplete();
             conn.FormatKnown.TrySetResult();
             conn.Lifetime.Cancel();
-            // a LatencyChanged being raised finishes first; none starts after this
-            lock (conn.LatencyGate)
-            {
-            }
             conn.Lanes.Close(new HubDisconnectedException("The connection to the host was closed", disconnect));
             await this.CloseMedia(conn).ConfigureAwait(false);
 
@@ -992,7 +986,6 @@ public abstract class HubProxy : IHubConnection, IDisposable
         public string? ClientName { get; set; }
         public IHubConnectionTransport? External { get; set; }
         public TimeSpan? Latency { get; set; }
-        public object LatencyGate { get; } = new();
 
         IHubMediaChannel? media;
         public IHubMediaChannel? Media

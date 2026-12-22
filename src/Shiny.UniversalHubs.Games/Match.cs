@@ -94,7 +94,12 @@ internal sealed class Match : HubScope
     /// <param name="answers">What it returns is the reply, so nothing may end the connection before that</param>
     public Task<T> Run<T>(HubCallerContext context, Func<object, Task<T>> call, bool answers = false)
     {
-        var item = new Call<T>(this, new HubCall(this.Runtime, context, this) { IsAnswering = answers }, call);
+        var caller = new HubCall(this.Runtime, context, this) { IsAnswering = answers };
+        // answering until the runtime takes the result (after the app's filters): an EndMatch on the loop in between ends
+        // the connection after the reply, never before it
+        if (answers)
+            context.Answering = caller;
+        var item = new Call<T>(this, caller, call);
         this.loop.Post(Call<T>.Execute, item);
         return item.Task;
     }
@@ -132,11 +137,7 @@ internal sealed class Match : HubScope
             }
         }
 
-        void Finish()
-        {
-            caller.IsAnswering = false;
-            this.TrySetFromTask(this.running!);
-        }
+        void Finish() => this.TrySetFromTask(this.running!);
     }
 
 
@@ -231,9 +232,9 @@ internal sealed class Match : HubScope
     /// </summary>
     public void Drop(string connectionId, string? reason, HubCall? call)
     {
-        var answers = call is { IsAnswering: true, Context: { } context } && String.Equals(context.ConnectionId, connectionId, StringComparison.OrdinalIgnoreCase);
-        if (answers)
-            call!.Context!.Abort(reason);
+        var answers = call is { Context: { } context }
+            && String.Equals(context.ConnectionId, connectionId, StringComparison.OrdinalIgnoreCase)
+            && call.AbortAfterReply(reason);
 
         _ = Task.Run(async () =>
         {
