@@ -188,6 +188,17 @@ public class UniversalHubClientOptions
     /// </summary>
     public bool AutomaticReconnect { get; set; } = true;
 
+    /// <summary>
+    /// Once connected, stay connected: when the connection is lost for good - the host restarted or stopped, a resume was
+    /// refused or ran out of time, the link died without one - connect to the same host again, as a new connection, until
+    /// it works. Waits a second before the first try and doubles that up to 30 seconds. A host that refuses it is tried
+    /// again too (its hub may be stopped for now, or full); a sign-in or pairing it turns down is not. Turning off the
+    /// transport in use goes on over the others. Stops when the app calls Disconnect or Connect, and never follows a host
+    /// that disconnected this client or a sign-in that expired. A new connection has none of the old one's groups or state: do in <see cref="IHubConnection.Connected"/>
+    /// whatever each connection needs (joining groups, asking for what it watches). Off by default.
+    /// </summary>
+    public bool KeepConnected { get; set; }
+
     Func<CancellationToken, Task<string?>>? accessToken;
     bool allowUnencryptedToken;
 

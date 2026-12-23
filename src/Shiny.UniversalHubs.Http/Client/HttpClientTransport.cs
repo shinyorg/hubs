@@ -76,6 +76,13 @@ public static class HttpHubClientExtensions
         );
 
 
+    // what a timer can wait for, with room for the host's heartbeat on top
+    static readonly TimeSpan MaxKeepAlive = TimeSpan.FromDays(24);
+
+    static bool IsKeepAlive(TimeSpan value)
+        => value == Timeout.InfiniteTimeSpan || (value > TimeSpan.Zero && value <= MaxKeepAlive);
+
+
     static HttpClientTransportOptions CreateOptions(string? mdnsServiceType, Action<HttpClientTransportOptions>? configure)
     {
         if (mdnsServiceType != null)
@@ -83,6 +90,10 @@ public static class HttpHubClientExtensions
 
         var http = new HttpClientTransportOptions { ServiceType = mdnsServiceType ?? UniversalHubProtocol.ServiceType };
         configure?.Invoke(http);
+        if (!IsKeepAlive(http.KeepAliveInterval))
+            throw new ArgumentException($"KeepAliveInterval must be positive and at most {MaxKeepAlive.TotalDays} days, or Timeout.InfiniteTimeSpan", nameof(configure));
+        if (!IsKeepAlive(http.KeepAliveTimeout))
+            throw new ArgumentException($"KeepAliveTimeout must be positive and at most {MaxKeepAlive.TotalDays} days, or Timeout.InfiniteTimeSpan", nameof(configure));
         return http;
     }
 }
@@ -138,6 +149,26 @@ public sealed class HttpClientTransportOptions
     /// hub client's sockets.
     /// </summary>
     public bool Http2 { get; set; }
+
+    /// <summary>
+    /// How long the link may be quiet before the client asks the host to answer - over a WebSocket or an event stream,
+    /// and in a browser too. A WebSocket is also pinged this often (not in a browser), so proxies keep it open. At most
+    /// 24 days; Timeout.InfiniteTimeSpan for neither (and then no <see cref="KeepAliveTimeout"/> either).
+    /// </summary>
+    public TimeSpan KeepAliveInterval { get; set; } = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// How long, once the client has asked, the host may stay silent before the link is given up for dead - a host that
+    /// lost power, or a network that went away without closing anything. The client then resumes, or reports
+    /// Disconnected, instead of looking connected until TCP gives up minutes later. Anything the host sends counts, so a
+    /// busy link is never given up for an answer stuck behind its data. At most 24 days; Timeout.InfiniteTimeSpan turns
+    /// it off.
+    /// </summary>
+    public TimeSpan KeepAliveTimeout { get; set; } = TimeSpan.FromSeconds(20);
+
+    internal PeerLiveness? Liveness => this.KeepAliveInterval == Timeout.InfiniteTimeSpan || this.KeepAliveTimeout == Timeout.InfiniteTimeSpan
+        ? null
+        : new PeerLiveness(this.KeepAliveInterval, this.KeepAliveTimeout);
 }
 
 
@@ -210,9 +241,11 @@ public sealed class HttpClientTransport : IHubClientTransport
     {
         var uri = ToWebSocket(hubUri);
         var socket = new ClientWebSocket();
-        // a browser's WebSocket (Blazor WebAssembly) has no keep-alive setting - it throws - and the browser pings itself
+        // a browser's WebSocket (Blazor WebAssembly) has no keep-alive setting - it throws. The pings keep proxies and NATs
+        // from closing an idle socket; whether the host is still there is the peer link's to tell (Liveness), since a pong
+        // can wait behind whatever the host is sending.
         if (!OperatingSystem.IsBrowser())
-            socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(15);
+            socket.Options.KeepAliveInterval = this.options.KeepAliveInterval;
 
         // the transport's HTTP stack when it has a custom one (tests); for HTTP/2, the one every hub client shares, so their
         // sockets share its connections; otherwise the WebSocket's own sockets, or the browser's
@@ -250,7 +283,7 @@ public sealed class HttpClientTransport : IHubClientTransport
             throw new HubException($"Could not connect to {uri}: {ex.Message}", ex);
         }
         // the shared invoker outlives the socket
-        return new WebSocketPeerConnection(uri.Authority, new ClientFrames(socket, owned, maxMessageSize, this.logger), this.logger, maxMessageSize: maxMessageSize, isEncrypted: HttpHubDialer.IsPrivate(uri), metrics: this.metrics);
+        return new WebSocketPeerConnection(uri.Authority, new ClientFrames(socket, owned, maxMessageSize, this.logger), this.logger, maxMessageSize: maxMessageSize, isEncrypted: HttpHubDialer.IsPrivate(uri), metrics: this.metrics, liveness: this.options.Liveness);
     }
 
 

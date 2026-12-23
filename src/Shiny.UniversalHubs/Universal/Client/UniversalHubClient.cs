@@ -106,10 +106,26 @@ internal static class UniversalHubClientErrors
     // the app disconnected (or disposed the client) while connecting - not a reason to try the next transport
     public static bool IsAppDisconnect(Exception ex)
         => ex is HubDisconnectedException { Disconnect.Reason: HubDisconnectReason.ClientDisconnect };
+
+    // the host turned the sign-in down (HubRuntime's two refusals, at a connect or a resume): trying again with the same
+    // token changes nothing
+    public static bool IsSignInRefusal(string? message)
+        => message != null
+           && (message.Contains(HubRuntime.NotSignedIn, StringComparison.Ordinal) || message.Contains(HubRuntime.SignInFirst, StringComparison.Ordinal));
 }
 
 
-internal sealed class UniversalHubClient<TContract> : IUniversalHubClient<TContract> where TContract : class
+/// <summary>
+/// The waits between KeepConnected's tries - the first, and the longest it doubles to (tests shorten them)
+/// </summary>
+internal static class KeepConnectedDelays
+{
+    public static TimeSpan First { get; set; } = TimeSpan.FromSeconds(1);
+    public static TimeSpan Max { get; set; } = TimeSpan.FromSeconds(30);
+}
+
+
+internal sealed class UniversalHubClient<TContract> : IUniversalHubClient<TContract>, IDisposable, IAsyncDisposable where TContract : class
 {
     readonly IHubProxy<TContract> inner;
     readonly HubProxy client;
@@ -118,7 +134,21 @@ internal sealed class UniversalHubClient<TContract> : IUniversalHubClient<TContr
     readonly ILogger? logger;
     readonly Func<string?> localHostId;
     readonly HashSet<Type> disabled = new();
+    readonly object reconnectGate = new();
     IHubClientTransport? connectedThrough;
+
+    // KeepConnected: what the live connection was made with (set once an app's Connect has connected), what the app's
+    // Connect under way asks for, and the loop getting back to keepTo, if one runs
+    KeepTarget? keepTo;
+    KeepTarget? pending;
+    CancellationTokenSource? reconnecting;
+    Task reconnectLoop = Task.CompletedTask;
+    volatile bool disposed;
+    // one app Connect at a time, so two at once can't each think the client is theirs to keep
+    readonly SemaphoreSlim appConnect = new(1, 1);
+
+    // a class, so an app's Connect knows its own among later ones
+    sealed record KeepTarget(HubHostInfo Host, HubConnectOptions? Options);
 
 
     /// <param name="transports">Creates the client's transports, in priority order</param>
@@ -139,6 +169,12 @@ internal sealed class UniversalHubClient<TContract> : IUniversalHubClient<TContr
         this.options = options;
         this.logger = loggerFactory?.CreateLogger<UniversalHubClient<TContract>>();
         this.client.LatencyInterval = options.LatencyInterval;
+        if (options.KeepConnected)
+        {
+            // before the app's own handlers: a connection is kept before anything it does can end it
+            this.inner.Connected += this.OnConnected;
+            this.inner.Disconnected += this.OnDisconnected;
+        }
     }
 
 
@@ -175,7 +211,12 @@ internal sealed class UniversalHubClient<TContract> : IUniversalHubClient<TContr
         this.EnabledChanged?.Invoke(this, EventArgs.Empty);
 
         if (!enabled && this.Transport?.GetType() == transport)
+        {
             await this.inner.Disconnect().ConfigureAwait(false);
+            // KeepConnected carries on over the transports left (or the one, once it is turned back on)
+            if (this.options.KeepConnected)
+                this.StartReconnecting(new HubDisconnect(HubDisconnectReason.ClientDisconnect, $"{transport.Name} was turned off"));
+        }
     }
 
 
@@ -307,6 +348,60 @@ internal sealed class UniversalHubClient<TContract> : IUniversalHubClient<TContr
     public async Task Connect(HubHostInfo host, HubConnectOptions? options = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(host);
+
+        if (!this.options.KeepConnected)
+        {
+            await this.ConnectCore(host, options, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        // a second Connect while one runs is refused, as it would be once the first had connected
+        ObjectDisposedException.ThrowIf(this.disposed, this);
+        if (!await this.appConnect.WaitAsync(0, cancellationToken).ConfigureAwait(false))
+            throw new InvalidOperationException("Client is already Connecting");
+        try
+        {
+            // the app's own connect ends whatever KeepConnected was getting back to: a try still under way is waited
+            // for, and a connection it made anyway is let go, so this connect finds the client Disconnected
+            var (stopped, wasTrying) = this.StopReconnecting();
+            await stopped.ConfigureAwait(false);
+            if (wasTrying && this.inner.Status != HubClientStatus.Disconnected)
+                await this.inner.Disconnect().ConfigureAwait(false);
+
+            // kept once it connects (OnConnected); a connect refused for being already connected changes nothing, and
+            // one that fails keeps nothing
+            var target = new KeepTarget(host, options);
+            lock (this.reconnectGate)
+            {
+                if (this.inner.Status == HubClientStatus.Disconnected)
+                {
+                    this.keepTo = null;
+                    this.pending = target;
+                }
+            }
+            try
+            {
+                await this.ConnectCore(host, options, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                lock (this.reconnectGate)
+                {
+                    if (ReferenceEquals(this.pending, target))
+                        this.pending = null;
+                }
+            }
+        }
+        finally
+        {
+            this.appConnect.Release();
+        }
+    }
+
+
+    async Task ConnectCore(HubHostInfo host, HubConnectOptions? options, CancellationToken cancellationToken)
+    {
+        ObjectDisposedException.ThrowIf(this.disposed, this);
         options ??= new HubConnectOptions();
 
         // already connected (or connecting) - say so, rather than trying every transport and failing each the same way
@@ -391,7 +486,176 @@ internal sealed class UniversalHubClient<TContract> : IUniversalHubClient<TContr
         remove => this.inner.HostRenamed -= value;
     }
 
-    public Task Disconnect() => this.inner.Disconnect();
+    public async Task Disconnect()
+    {
+        lock (this.reconnectGate)
+            this.keepTo = null;
+        var (stopped, _) = this.StopReconnecting();
+        await stopped.ConfigureAwait(false);
+        await this.inner.Disconnect().ConfigureAwait(false);
+    }
+
+
+    // the container is going: no more tries, and the connection goes with it
+    public void Dispose()
+    {
+        this.EndKeeping();
+        ((IDisposable)this.client).Dispose();
+    }
+
+
+    // as Dispose, once a try under way has seen it is over - so nothing of it outlives the container
+    public async ValueTask DisposeAsync()
+    {
+        var stopped = this.EndKeeping();
+        try
+        {
+            await stopped.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            this.logger?.LogDebug("A try to connect again was still running at dispose");
+        }
+        ((IDisposable)this.client).Dispose();
+    }
+
+
+    Task EndKeeping()
+    {
+        lock (this.reconnectGate)
+        {
+            this.disposed = true;
+            this.keepTo = null;
+            this.pending = null;
+        }
+        return this.StopReconnecting().Stopped;
+    }
+
+
+    // ---- KeepConnected ----
+
+    // the app's Connect has connected: this is what to get back to. The loop's own connections change nothing.
+    void OnConnected(object? sender, EventArgs e)
+    {
+        lock (this.reconnectGate)
+        {
+            if (this.pending != null)
+            {
+                this.keepTo = this.pending;
+                this.pending = null;
+            }
+        }
+    }
+
+
+    // a connection that was up has ended: get back to its host, unless it was let go on purpose. Not while the app's own
+    // Connect is under way (it may have started from this very connection's StatusChanged), nor once disposed.
+    void OnDisconnected(object? sender, HubDisconnect disconnect)
+    {
+        // a resume refused for the sign-in comes back as the drop it followed: its message says what it was
+        if (WorthReconnecting(disconnect.Reason) && !UniversalHubClientErrors.IsSignInRefusal(disconnect.Message))
+            this.StartReconnecting(disconnect);
+    }
+
+
+    void StartReconnecting(HubDisconnect lost)
+    {
+        CancellationTokenSource? previous;
+        lock (this.reconnectGate)
+        {
+            if (this.disposed || this.pending != null || this.keepTo is not { } keep)
+                return;
+
+            // the last loop has finished: this Disconnected is its own connection's
+            previous = this.reconnecting;
+            var cts = new CancellationTokenSource();
+            this.reconnecting = cts;
+            this.reconnectLoop = this.Reconnect(keep.Host, keep.Options, lost, cts);
+        }
+        // outside the gate: what a cancel runs inline may need HubProxy's own lock, which raises Connected under it
+        previous?.Cancel();
+    }
+
+
+    // the app left, the host let this client go, or its sign-in ran out: connecting again would only be refused or unwanted
+    static bool WorthReconnecting(HubDisconnectReason reason) => reason is
+        HubDisconnectReason.ClientTimeout
+        or HubDisconnectReason.ServerShutdown
+        or HubDisconnectReason.ConnectionFailed
+        or HubDisconnectReason.TooSlow;
+
+
+    // the loop that was running, to wait for, and whether there was one. Not under the gate: a cancel runs continuations
+    // inline, and those may need HubProxy's own lock, which raises Connected (and so takes this gate) under it.
+    (Task Stopped, bool WasRunning) StopReconnecting()
+    {
+        CancellationTokenSource? cts;
+        Task loop;
+        lock (this.reconnectGate)
+        {
+            cts = this.reconnecting;
+            this.reconnecting = null;
+            loop = this.reconnectLoop;
+        }
+        cts?.Cancel();
+        return (loop, cts != null);
+    }
+
+
+    async Task Reconnect(HubHostInfo host, HubConnectOptions? options, HubDisconnect lost, CancellationTokenSource cts)
+    {
+        // started under the gate: the rest runs outside it
+        await Task.Yield();
+        this.logger?.LogInformation("Lost {Host} ({Reason}) - connecting again", host.Name, lost);
+        var delay = KeepConnectedDelays.First;
+        var attempts = 0;
+        var done = false;
+        try
+        {
+            while (!done && !cts.IsCancellationRequested)
+            {
+                try
+                {
+                    await Task.Delay(delay, cts.Token).ConfigureAwait(false);
+                    attempts++;
+                    await this.ConnectCore(host, options, cts.Token).ConfigureAwait(false);
+                    this.logger?.LogInformation("Connected to {Host} again after {Attempts} tries", host.Name, attempts);
+                    done = true;
+                    // stopped just as it connected: the app's Disconnect or Connect lets the connection go (Connect
+                    // checks again once this has ended, for a stop that came later still)
+                    if (cts.IsCancellationRequested)
+                        await this.inner.Disconnect().ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cts.IsCancellationRequested)
+                {
+                    // the app disconnected or connected itself
+                    done = true;
+                }
+                catch (Exception ex) when (ex is HubPairingException || UniversalHubClientErrors.IsSignInRefusal(ex.Message) || UniversalHubClientErrors.IsAppDisconnect(ex) || this.inner.Status != HubClientStatus.Disconnected)
+                {
+                    // pairing or signing in needs a person, or the client is connecting / connected some other way (a
+                    // failed try leaves it Disconnected)
+                    this.logger?.LogWarning(ex, "Stopped connecting to {Host} again", host.Name);
+                    done = true;
+                }
+                catch (Exception ex)
+                {
+                    // a refusal too: a hub stopped for now, or full, takes the client once it is back
+                    this.logger?.LogInformation("Could not connect to {Host} again (try {Attempt}): {Error}", host.Name, attempts, ex.Message);
+                    delay = delay * 2 > KeepConnectedDelays.Max ? KeepConnectedDelays.Max : delay * 2;
+                }
+            }
+        }
+        finally
+        {
+            // not disposed: a stop may still cancel it, and without a timer it holds nothing
+            lock (this.reconnectGate)
+            {
+                if (ReferenceEquals(this.reconnecting, cts))
+                    this.reconnecting = null;
+            }
+        }
+    }
 
     public Task Rename(string? name, CancellationToken cancellationToken = default) => this.inner.Rename(name, cancellationToken);
 

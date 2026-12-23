@@ -5,7 +5,7 @@ using Shiny.UniversalHubs;
 namespace Shiny.UniversalHubs.Tests;
 
 /// <summary>
-/// AddUniversalServer / AddBleHubClient - what one call registers, and the mistakes it refuses
+/// AddUniversalServer / AddUniversalHubClient - what one call registers, and the mistakes it refuses
 /// </summary>
 public class RegistrationTests
 {

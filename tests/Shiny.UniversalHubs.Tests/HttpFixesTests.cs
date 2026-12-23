@@ -33,6 +33,88 @@ public class HttpFixesTests
     }
 
 
+    // ---- liveness ----
+
+    static readonly PeerLiveness Quick = new(TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(150));
+
+    static (WebSocketPeerConnection Connection, FakeFrames Frames, RecordingHandler Handler) Watched()
+    {
+        var frames = new FakeFrames();
+        var connection = new WebSocketPeerConnection("peer", frames, null, liveness: Quick);
+        var handler = new RecordingHandler();
+        connection.Start(handler);
+        return (connection, frames, handler);
+    }
+
+
+    [Fact]
+    public async Task AQuietLinkAsksForAnAnswerAndStaysOpenWhileItGetsOne()
+    {
+        var (connection, frames, handler) = Watched();
+        frames.Answers = true;
+
+        await WaitFor(() => frames.Sent.Count(x => x is [KindBatch | AsksForAnswer]) >= 3);
+        Assert.False(handler.IsClosed);
+        connection.Dispose();
+    }
+
+
+    [Fact]
+    public async Task ALinkWithNoAnswerIsGivenUp()
+    {
+        var (connection, frames, handler) = Watched();
+
+        await WaitFor(() => handler.IsClosed);
+        Assert.Contains(frames.Sent, x => x is [KindBatch | AsksForAnswer]);
+        await connection.Completion.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+    }
+
+
+    // a probe that can't go out (the send is stuck, as on a dead socket) still ends the link, with the interval on top
+    [Fact]
+    public async Task AProbeStuckBehindABlockedSendStillGivesTheLinkUp()
+    {
+        var frames = new FakeFrames { SendGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
+        var connection = new WebSocketPeerConnection("peer", frames, null, liveness: Quick);
+        var handler = new RecordingHandler();
+        connection.Start(handler);
+
+        await WaitFor(() => frames.Waiting > 0);
+        await WaitFor(() => handler.IsClosed);
+        frames.SendGate.SetResult();
+        await connection.Completion.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+    }
+
+
+    // a busy host proves it is there with what it sends: an answer stuck behind its data doesn't end the link
+    [Fact]
+    public async Task ALinkThatKeepsBringingDataStaysOpenWithoutAnswers()
+    {
+        var (connection, frames, handler) = Watched();
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (sw.Elapsed < TimeSpan.FromSeconds(1))
+        {
+            frames.Deliver([KindMessage, 1]);
+            await Task.Delay(40, TestContext.Current.CancellationToken);
+        }
+
+        Assert.False(handler.IsClosed);
+        Assert.DoesNotContain(frames.Sent, x => x is [KindBatch | AsksForAnswer]);
+        connection.Dispose();
+    }
+
+
+    [Fact]
+    public async Task WithoutLivenessAQuietLinkSendsNothing()
+    {
+        var (connection, frames, handler) = Open();
+        await Task.Delay(400, TestContext.Current.CancellationToken);
+        Assert.Empty(frames.Sent);
+        Assert.False(handler.IsClosed);
+        connection.Dispose();
+    }
+
+
     // an older peer may still send the retired file frames (kinds 2 to 5): they are passed over, not taken for an attack
     [Fact]
     public async Task RetiredFileFramesAreIgnored()

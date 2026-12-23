@@ -689,7 +689,32 @@ A client whose link drops comes back as the same connection on every transport: 
 (30 seconds; it comes back with a signature, not just a token, except in a browser) and keeps up to `ResumeBufferSize` (128) pushes for it; the client reconnects by itself and its status is
 `Reconnecting` until it is back. `OnDisconnectedAsync` runs (`ClientTimeout`) only if the window runs out. Calls in flight
 fail (`HubDisconnectedException`), and `HubMedia` and client streams close; a `HubFile` and its call carry on. A client resumes on the transport it
-dropped from.
+dropped from. A client the host disconnected while it was away is told so when it comes back: its `Disconnected` says
+`ServerDisconnect` (or `SignInExpired`), not `ClientTimeout`.
+
+Over HTTP (WebSocket or event stream, in a browser too) anything the host sends shows it is there. After
+`KeepAliveInterval` (15 seconds) of quiet the client asks the host to answer, and gives the link up when nothing comes
+within `KeepAliveTimeout` (20 seconds). So a host that lost power, or a network gone without closing anything, shows as
+`Reconnecting` in about half a minute instead of looking connected until TCP gives up, and a busy link is never given
+up for an answer stuck behind its data. Set them with `o.UseHttp(type, h => h.KeepAliveTimeout = ...)`;
+`Timeout.InfiniteTimeSpan` turns the check off.
+
+When a resume can't happen - the host restarted, the window ran out, the host stopped - the client is `Disconnected`.
+To get back without app code, set `o.KeepConnected = true` at registration: the client connects to the same host
+again, as a new connection, waiting a second and doubling up to 30 seconds between tries, through refusals too (a hub
+stopped for now, or full). It stops when the app calls `Disconnect` or `Connect`, or when the host turns its sign-in
+or pairing down, and never follows a host that disconnected it (`ServerDisconnect`) or an expired sign-in. Turning off
+the transport in use (`Disable<T>()`) goes on over the others. A new connection has no groups or
+state: rejoin and re-subscribe in `Connected`.
+
+```csharp
+services.AddUniversalHubClient<IScoreHub>("scores", o =>
+{
+    o.KeepConnected = true;
+    o.UseHttp();
+});
+client.Connected += async (_, _) => await client.Hub.WatchBoards(boards);
+```
 
 ## Disconnect reasons
 

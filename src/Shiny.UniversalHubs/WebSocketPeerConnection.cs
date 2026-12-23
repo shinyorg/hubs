@@ -27,6 +27,14 @@ internal interface IWebSocketFrames
 
 
 /// <summary>
+/// How a client tells a link that died without a word from a quiet one: anything the other side sends shows it is there;
+/// after <paramref name="Interval"/> with nothing, the link sends a frame that asks for an answer, and with nothing by
+/// <paramref name="Timeout"/> after that it is given up
+/// </summary>
+internal readonly record struct PeerLiveness(TimeSpan Interval, TimeSpan Timeout);
+
+
+/// <summary>
 /// The peer link over one WebSocket: the same hub session as Multipeer and Nearby (<see cref="PeerHostSession"/> on the
 /// host, PeerHubTransport on the client).
 /// <code>
@@ -96,6 +104,11 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase, IHoldsSends
     readonly MemoryStream?[] arriving = new MemoryStream?[(int)PeerSendQueue.Lane.Live + 1];
     volatile bool answer;
     volatile bool abandoned;
+    // liveness: when anything last arrived, and whether the watch wants a frame out that asks for an answer
+    long lastHeard = Stopwatch.GetTimestamp();
+    volatile bool probeWanted;
+    // when the probe the watch asked for went out - 0 until the send loop has sent it
+    long probeSentAt;
     // sending and receiving stop separately: a closing connection sends what it has queued and its close frame before it
     // stops reading - cancelling a ClientWebSocket's receive aborts the socket
     readonly CancellationTokenSource sending = new();
@@ -111,6 +124,7 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase, IHoldsSends
     /// <param name="maxMessageSize">The largest message taken in, once its parts are put together</param>
     /// <param name="maxQueuedBytes">How much may wait to be sent before <see cref="Send(byte[])"/> refuses more</param>
     /// <param name="metrics">Where its queue is measured - the shared instruments when null</param>
+    /// <param name="liveness">Gives the link up when the other side goes silent - null to rely on the socket alone</param>
     public WebSocketPeerConnection(
         string remoteName,
         IWebSocketFrames socket,
@@ -118,7 +132,8 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase, IHoldsSends
         int maxMessageSize = DefaultMaxMessageSize,
         long maxQueuedBytes = PeerSendQueue.DefaultMaxQueuedBytes,
         bool isEncrypted = false,
-        HubMetrics? metrics = null
+        HubMetrics? metrics = null,
+        PeerLiveness? liveness = null
     )
     {
         this.Metrics = metrics ??= HubMetrics.Shared;
@@ -131,6 +146,8 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase, IHoldsSends
         this.logger = logger;
         metrics.Track(this);
         this.Completion = Task.WhenAll(Task.Run(this.SendLoop), Task.Run(this.ReceiveLoop), this.shutDown.Task);
+        if (liveness is { } watch)
+            _ = Task.Run(() => this.Watch(watch));
     }
 
 
@@ -358,7 +375,14 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase, IHoldsSends
         }
 
         var flight = this.outgoing.Flight;
-        var probe = !added && flight.NeedsProbe;
+        // the liveness watch asks for an answer - on its own frame when there is nothing else to send
+        var wanted = this.probeWanted;
+        if (wanted)
+        {
+            this.probeWanted = false;
+            Volatile.Write(ref this.probeSentAt, Stopwatch.GetTimestamp());
+        }
+        var probe = !added && (flight.NeedsProbe || wanted);
         if (count == 0 && !probe)
         {
             frame = default;
@@ -369,7 +393,7 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase, IHoldsSends
         }
 
         var start = count == 1 ? firstAt : 0;
-        if (flight.Sending(this.frame.Length - start, hasState, probe, Stopwatch.GetTimestamp()))
+        if (flight.Sending(this.frame.Length - start, hasState, probe || wanted, Stopwatch.GetTimestamp()))
             this.frame.Written[start] |= AsksForAnswer;
         frame = this.frame.WrittenMemory[start..];
         return true;
@@ -483,6 +507,8 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase, IHoldsSends
             while (open && !this.receiving.IsCancellationRequested)
             {
                 var frame = await this.socket.Receive(this.receiving.Token).ConfigureAwait(false);
+                // any frame shows the other side is there - a busy link needs no answer to prove it
+                Volatile.Write(ref this.lastHeard, Stopwatch.GetTimestamp());
                 open = frame is { Length: > 0 } && this.Read(frame);
             }
         }
@@ -585,6 +611,65 @@ internal sealed class WebSocketPeerConnection : PeerConnectionBase, IHoldsSends
         this.logger?.LogWarning("Closing the WebSocket from {Peer}: a frame of kind {Kind} {Problem}", this.RemoteName, kind, problem);
         return false;
     }
+
+
+    /// <summary>
+    /// Asks for an answer once the link has been quiet for the interval, and gives it up when nothing at all has come by
+    /// the timeout after the ask went out. The deadline runs from the probe, not from the last arrival, so a tick that
+    /// comes late (a throttled browser tab, a suspended app) only sends the probe sooner rather than giving up a link it
+    /// never asked. A probe that can't go out (a send stuck on a dead socket) gets the interval on top.
+    /// </summary>
+    async Task Watch(PeerLiveness liveness)
+    {
+        var quiet = ToStopwatch(liveness.Interval);
+        var timeout = ToStopwatch(liveness.Timeout);
+        var tick = TimeSpan.FromTicks(Math.Max(TimeSpan.FromMilliseconds(20).Ticks, Math.Min(liveness.Interval.Ticks, liveness.Timeout.Ticks) / 4));
+        // the arrival a probe went out after (one probe per quiet spell), and when it was asked for
+        var probedAfter = -1L;
+        var askedAt = 0L;
+        try
+        {
+            using var timer = new PeriodicTimer(tick);
+            var watching = true;
+            while (watching && await timer.WaitForNextTickAsync(this.receiving.Token).ConfigureAwait(false))
+            {
+                var heard = Volatile.Read(ref this.lastHeard);
+                var now = Stopwatch.GetTimestamp();
+                watching = !this.IsClosed;
+                if (watching && probedAfter == heard)
+                {
+                    // asked, and nothing since
+                    var sentAt = Volatile.Read(ref this.probeSentAt);
+                    var overdue = sentAt != 0 ? now - sentAt >= timeout : now - askedAt >= quiet + timeout;
+                    if (overdue)
+                    {
+                        this.logger?.LogInformation("No answer from {Peer} in {Seconds:0.#} seconds - giving the link up", this.RemoteName, Stopwatch.GetElapsedTime(heard).TotalSeconds);
+                        watching = false;
+                        this.Dispose();
+                    }
+                }
+                else if (watching && now - heard >= quiet)
+                {
+                    probedAfter = heard;
+                    askedAt = now;
+                    Volatile.Write(ref this.probeSentAt, 0);
+                    this.probeWanted = true;
+                    this.outgoing.Wake();
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // the link is closed
+        }
+        catch (Exception ex)
+        {
+            this.logger?.LogDebug(ex, "Watching {Peer} stopped", this.RemoteName);
+        }
+    }
+
+
+    static long ToStopwatch(TimeSpan span) => (long)(span.TotalSeconds * Stopwatch.Frequency);
 
 
     public override void Dispose()

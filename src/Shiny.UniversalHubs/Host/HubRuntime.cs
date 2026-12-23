@@ -18,6 +18,12 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
 {
     // by connection id: clients with a live link - the ones a transport can reach right now
     readonly ConcurrentDictionary<string, HostPeer> peers = new(StringComparer.OrdinalIgnoreCase);
+
+    // connections the host let go on purpose, by a hash of their resume token, until their resume window is up: a client
+    // that missed the hang-up (its link was down) is told so when it comes back, rather than refused as if the host had
+    // restarted - which it would take as a reason to connect again
+    readonly ConcurrentDictionary<string, (long Until, HubDisconnectReason Reason)> endedOnPurpose = new(StringComparer.Ordinal);
+    const int MaxEndedOnPurpose = 10_000;
     // by connection id: every admitted client, including one held for resume (it has no link until it comes back)
     readonly ConcurrentDictionary<string, HostPeer> connections = new(StringComparer.OrdinalIgnoreCase);
     // group name -> connection id -> the peer that joined: a client leaving takes out only its own entries, never a later
@@ -559,6 +565,8 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
         if (this.Find(connectionId) is not { } peer)
             return;
 
+        this.RememberEnded(peer, disconnect);
+
         // a held client has no link to be told on
         if (peer.IsHeld)
         {
@@ -658,6 +666,40 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
 
 
     const string NotResumable = "The connection can't be resumed - connect again";
+
+    /// <summary>
+    /// A resume refused because the host ended the connection on purpose while the client was away
+    /// </summary>
+    internal const string EndedByHost = "The host ended this connection";
+
+
+    void RememberEnded(HostPeer peer, HubDisconnect disconnect)
+    {
+        if (peer.ResumeToken is not { } token || this.ResumeWindow <= TimeSpan.Zero || disconnect.Reason is not (HubDisconnectReason.ServerDisconnect or HubDisconnectReason.SignInExpired))
+            return;
+
+        var now = Environment.TickCount64;
+        foreach (var stale in this.endedOnPurpose.Where(x => x.Value.Until <= now).ToList())
+            this.endedOnPurpose.TryRemove(stale);
+
+        // bounded: past the limit a client that missed its hang-up is refused as any unknown one is
+        if (this.endedOnPurpose.Count < MaxEndedOnPurpose)
+            this.endedOnPurpose[TokenKey(token)] = (now + (long)this.ResumeWindow.TotalMilliseconds, disconnect.Reason);
+    }
+
+
+    // what a resume for a connection that isn't here is told
+    string RefusedResume(string? token)
+    {
+        if (String.IsNullOrEmpty(token) || !this.endedOnPurpose.TryGetValue(TokenKey(token), out var ended) || ended.Until <= Environment.TickCount64)
+            return NotResumable;
+
+        return ended.Reason == HubDisconnectReason.SignInExpired ? NotSignedIn : EndedByHost;
+    }
+
+
+    // the token itself is never kept once its connection is gone
+    static string TokenKey(string token) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
 
 
     HostPeer? FindResumable(string? token, Func<HostPeer, bool> transport)
@@ -1413,7 +1455,7 @@ internal sealed partial class HubRuntime : IGroupManager, IHubEndpoint
             && x.Id.StartsWith(connectionIdPrefix, StringComparison.Ordinal)
             && (ownChannel == null || ownChannel(x.Channel)));
         if (peer == null)
-            return NotResumable;
+            return this.RefusedResume(request.Token);
 
         // before anything about the connection changes: its own client may still be on it
         if (peer.ResumeKey is { } key && request.Proof?.IsBy(key, request.Token) != true)

@@ -13,8 +13,9 @@ sealed class DroppingRelay : IDisposable
     readonly List<(TcpClient Near, TcpClient Far)> pairs = new();
     readonly HashSet<TcpClient> keptOpen = new();
     readonly CancellationTokenSource lifetime = new();
-    readonly int target;
+    int target;
     int accepted;
+    volatile bool stalled;
 
 
     public DroppingRelay(Uri host)
@@ -27,6 +28,23 @@ sealed class DroppingRelay : IDisposable
 
     public Uri Url => new($"http://127.0.0.1:{((IPEndPoint)this.listener.LocalEndpoint).Port}/");
     public int Accepted => Volatile.Read(ref this.accepted);
+
+
+    /// <summary>
+    /// What goes either way from now on is swallowed, and every connection stays open - a network gone without a word
+    /// </summary>
+    public void Stall() => this.stalled = true;
+
+    /// <summary>
+    /// Lets traffic through again - connections made while stalled were swallowed, later ones go through
+    /// </summary>
+    public void Unstall() => this.stalled = false;
+
+
+    /// <summary>
+    /// Connections from now on reach <paramref name="host"/> - a host that came back on another port
+    /// </summary>
+    public void Retarget(Uri host) => Volatile.Write(ref this.target, host.Port);
 
 
     /// <summary>
@@ -75,7 +93,7 @@ sealed class DroppingRelay : IDisposable
                 var near = await this.listener.AcceptTcpClientAsync(this.lifetime.Token);
                 var far = new TcpClient { NoDelay = true };
                 near.NoDelay = true;
-                await far.ConnectAsync(IPAddress.Loopback, this.target, this.lifetime.Token);
+                await far.ConnectAsync(IPAddress.Loopback, Volatile.Read(ref this.target), this.lifetime.Token);
                 lock (this.open)
                 {
                     this.open.AddRange([near, far]);
@@ -96,7 +114,13 @@ sealed class DroppingRelay : IDisposable
     {
         try
         {
-            await from.GetStream().CopyToAsync(to.GetStream());
+            var buffer = new byte[16 * 1024];
+            int read;
+            while ((read = await from.GetStream().ReadAsync(buffer)) > 0)
+            {
+                if (!this.stalled)
+                    await to.GetStream().WriteAsync(buffer.AsMemory(0, read));
+            }
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException)
         {

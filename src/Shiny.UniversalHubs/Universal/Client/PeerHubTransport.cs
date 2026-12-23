@@ -658,7 +658,7 @@ internal sealed class PeerHubTransport : IHubConnectionTransport
         if (!this.leaving)
         {
             this.logger?.LogInformation("Could not resume over {Transport}: {Reason}", this.Transport, refusal ?? "the resume window ran out");
-            this.events.Closed(new HubDisconnect(drop.Reason, refusal ?? drop.Message ?? "Could not get back to the host in time"));
+            this.events.Closed(new HubDisconnect(HubResumeRefusal.ReasonFor(drop.Reason, refusal), refusal ?? drop.Message ?? "Could not get back to the host in time"));
         }
     }
 

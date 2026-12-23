@@ -266,7 +266,7 @@ internal sealed class FrameClientTransport : IHubConnectionTransport, IFrameRece
         if (!this.IsClosed)
         {
             this.logger?.LogInformation("Could not resume: {Reason}", refusal ?? "the resume window ran out");
-            await this.End(new HubDisconnect(drop.Reason, refusal ?? drop.Message ?? "Could not get back to the host in time"), true).ConfigureAwait(false);
+            await this.End(new HubDisconnect(HubResumeRefusal.ReasonFor(drop.Reason, refusal), refusal ?? drop.Message ?? "Could not get back to the host in time"), true).ConfigureAwait(false);
         }
     }
 

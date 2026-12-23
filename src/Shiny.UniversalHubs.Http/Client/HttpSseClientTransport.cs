@@ -41,7 +41,8 @@ public sealed class HttpSseClientTransport : IHubClientTransport
     {
         var uri = new Uri(hubUri.ToString().TrimEnd('/') + "/sse");
         var frames = await SseClientFrames.Open(uri, this.options.MessageHandlerFactory, maxMessageSize, this.logger, cancellationToken).ConfigureAwait(false);
-        return new WebSocketPeerConnection(uri.Authority, frames, this.logger, maxMessageSize: maxMessageSize, isEncrypted: HttpHubDialer.IsPrivate(uri), metrics: this.metrics);
+        // the host's heartbeat comments keep proxies from closing the stream; whether it is still there is the peer link's to tell
+        return new WebSocketPeerConnection(uri.Authority, frames, this.logger, maxMessageSize: maxMessageSize, isEncrypted: HttpHubDialer.IsPrivate(uri), metrics: this.metrics, liveness: this.options.Liveness);
     }
 }
 

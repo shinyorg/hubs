@@ -239,7 +239,60 @@ static class HubChecks
         });
 
         await host.GetRequiredService<IUniversalHubHost>().Stop();
+        failed += await Check("Keep connected", KeepConnected);
         return failed;
+    }
+
+
+    // a hub that stops and starts again: the client connects again as a new connection, with keep-alive timeouts set
+    static async Task KeepConnected()
+    {
+        int port;
+        using (var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0))
+        {
+            probe.Start();
+            port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        }
+        await using var host = new ServiceCollection()
+            .AddLogging()
+            .AddSingleton<NoteStore>()
+            .AddUniversalServer(server => server
+                .Authorize(_ => new AnnMayClear())
+                .Http(o => o.Advertise = false)
+                .HttpServer(http =>
+                {
+                    http.Options.Address = IPAddress.Loopback;
+                    http.Options.Port = port;
+                })
+                .AddHub<NoteHub>("notes", h => h.UseHttp()))
+            .BuildServiceProvider();
+        var hubs = host.GetRequiredService<IUniversalHubHost>();
+        await hubs.Start();
+
+        await using var services = new ServiceCollection()
+            .AddLogging()
+            .AddUniversalHubClient<INoteHub>("notes", o =>
+            {
+                o.KeepConnected = true;
+                o.UseHttp(configure: h =>
+                {
+                    h.KeepAliveInterval = TimeSpan.FromSeconds(1);
+                    h.KeepAliveTimeout = TimeSpan.FromSeconds(1);
+                });
+            })
+            .BuildServiceProvider();
+        var client = services.GetRequiredService<IUniversalHubClient<INoteHub>>();
+        await client.Connect(HttpHubHost.FromUrl(new Uri($"http://127.0.0.1:{port}/")), new HubConnectOptions("Kept"));
+        var connected = 0;
+        client.Connected += (_, _) => Interlocked.Increment(ref connected);
+
+        await hubs.Stop();
+        await Until(() => client.Status == HubClientStatus.Disconnected);
+        await hubs.Start();
+        await Until(() => Volatile.Read(ref connected) == 1 && client.Status == HubClientStatus.Connected);
+        Require((await client.Hub.Save(new Note("back", 1))).Count == 1, "the call after reconnecting failed");
+        await client.Disconnect();
+        await hubs.Stop();
     }
 
 

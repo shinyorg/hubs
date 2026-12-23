@@ -511,8 +511,9 @@ public class MultipeerTests : IAsyncLifetime
 
         this.network.Partitioned = false;
         var disconnect = await disconnected.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
-        Assert.Equal(HubDisconnectReason.ClientTimeout, disconnect.Reason);
-        Assert.Contains("can't be resumed", disconnect.Message);
+        // told why: the host let it go, rather than a refusal it would take for a host that restarted
+        Assert.Equal(HubDisconnectReason.ServerDisconnect, disconnect.Reason);
+        Assert.Equal(HubRuntime.EndedByHost, disconnect.Message);
         Assert.Equal(HubClientStatus.Disconnected, client.Status);
     }
 
