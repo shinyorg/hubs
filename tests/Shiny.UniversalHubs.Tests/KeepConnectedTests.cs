@@ -263,17 +263,16 @@ public class KeepConnectedTests : IAsyncLifetime
     }
 
 
-    // two Connects at once: one is refused, and the one that connected is still what KeepConnected gets back to
+    // two Connects at once to the same host: one connection, both see it, and it is what KeepConnected gets back to
     [Fact]
-    public async Task OfTwoConnectsAtOnceTheOneThatConnectedIsKept()
+    public async Task TwoConnectsAtOnceToTheSameHostMakeOneConnection()
     {
         var (host, log, url) = await this.Host(FreePort());
         var client = this.Client(keepConnected: true);
         var address = HttpHubHost.FromUrl(url);
-        var both = new[] { client.Connect(address, new HubConnectOptions("Tester"), Token), client.Connect(address, new HubConnectOptions("Tester"), Token) };
-        var refused = await Assert.ThrowsAsync<InvalidOperationException>(async () => await Task.WhenAll(both));
-        Assert.Single(both, x => x.IsCompletedSuccessfully);
+        await Task.WhenAll(client.Connect(address, new HubConnectOptions("Tester"), Token), client.Connect(address, new HubConnectOptions("Tester"), Token));
         Assert.Equal(HubClientStatus.Connected, client.Status);
+        Assert.Single(log.Entries, x => x == "connected:Tester");
 
         var hubs = host.GetRequiredService<IUniversalHubHost>();
         await hubs.Stop();
@@ -281,6 +280,137 @@ public class KeepConnectedTests : IAsyncLifetime
         await hubs.Start(Token);
         await WaitFor(() => client.Status == HubClientStatus.Connected);
         Assert.Equal(2, log.Entries.Count(x => x == "connected:Tester"));
+    }
+
+
+    // ---- KeepTrying, joining, replacing ----
+
+    // the page loaded before the host was up: the connect waits for it rather than failing
+    [Fact]
+    public async Task KeepTryingConnectsOnceTheHostIsUp()
+    {
+        var port = FreePort();
+        var client = this.Client();
+        var connecting = client.Connect(HttpHubHost.FromUrl(new Uri($"http://127.0.0.1:{port}/")), new HubConnectOptions("Tester") { KeepTrying = true }, Token);
+        await WaitFor(() => this.lines.Count("127.0.0.1 (try 2)") > 0);
+        Assert.False(connecting.IsCompleted);
+
+        var (_, log, _) = await this.Host(port);
+        await connecting;
+        Assert.Equal(HubClientStatus.Connected, client.Status);
+        Assert.Contains("connected:Tester", log.Entries);
+    }
+
+
+    [Fact]
+    public async Task WithoutKeepTryingAnUnreachableHostThrows()
+    {
+        var client = this.Client();
+        await Assert.ThrowsAnyAsync<Exception>(() => client.Connect(HttpHubHost.FromUrl(new Uri($"http://127.0.0.1:{FreePort()}/")), new HubConnectOptions("Tester"), Token));
+        Assert.Equal(0, this.lines.Count("127.0.0.1 (try"));
+        Assert.Equal(HubClientStatus.Disconnected, client.Status);
+    }
+
+
+    [Fact]
+    public async Task DisconnectStopsAConnectThatKeepsTrying()
+    {
+        var client = this.Client();
+        var connecting = client.Connect(HttpHubHost.FromUrl(new Uri($"http://127.0.0.1:{FreePort()}/")), new HubConnectOptions("Tester") { KeepTrying = true }, Token);
+        await WaitFor(() => this.lines.Count("127.0.0.1 (try 1)") > 0);
+
+        await client.Disconnect();
+        var why = await Assert.ThrowsAsync<HubDisconnectedException>(() => connecting);
+        Assert.Equal(HubDisconnectReason.ClientDisconnect, why.Disconnect?.Reason);
+        var tries = this.lines.Count("127.0.0.1 (try");
+        await Task.Delay(600, Token);
+        Assert.Equal(tries, this.lines.Count("127.0.0.1 (try"));
+    }
+
+
+    [Fact]
+    public async Task ItsTokenStopsAConnectThatKeepsTrying()
+    {
+        var client = this.Client();
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var connecting = client.Connect(HttpHubHost.FromUrl(new Uri($"http://127.0.0.1:{FreePort()}/")), new HubConnectOptions("Tester") { KeepTrying = true }, cts.Token);
+        await WaitFor(() => this.lines.Count("127.0.0.1 (try 1)") > 0);
+
+        await cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => connecting);
+        Assert.Equal(HubClientStatus.Disconnected, client.Status);
+    }
+
+
+    // a host was picked, then another before the first answered: the first connect gives way
+    [Fact]
+    public async Task AConnectToAnotherHostReplacesOneUnderWay()
+    {
+        var client = this.Client();
+        var first = client.Connect(HttpHubHost.FromUrl(new Uri($"http://127.0.0.1:{FreePort()}/")), new HubConnectOptions("Tester") { KeepTrying = true }, Token);
+        await WaitFor(() => this.lines.Count("127.0.0.1 (try 1)") > 0);
+
+        var (_, log, url) = await this.Host();
+        await client.Connect(HttpHubHost.FromUrl(url), new HubConnectOptions("Tester"), Token);
+        await Assert.ThrowsAsync<OperationCanceledException>(() => first);
+        Assert.Equal(HubClientStatus.Connected, client.Status);
+        Assert.Contains("connected:Tester", log.Entries);
+    }
+
+
+    // KeepConnected is getting back to the host: a Connect to it waits for that, rather than starting over or failing
+    [Fact]
+    public async Task AConnectToTheHostKeepConnectedIsTryingWaitsForIt()
+    {
+        var (host, log, url) = await this.Host(FreePort());
+        var client = await this.Connect(url, keepConnected: true);
+        var hubs = host.GetRequiredService<IUniversalHubHost>();
+        await hubs.Stop();
+        await WaitFor(() => this.lines.Count("again (try 1)") > 0);
+
+        var connecting = client.Connect(HttpHubHost.FromUrl(url), new HubConnectOptions("Tester"), Token);
+        await Task.Delay(200, Token);
+        Assert.False(connecting.IsCompleted);
+
+        await hubs.Start(Token);
+        await connecting;
+        Assert.Equal(HubClientStatus.Connected, client.Status);
+        Assert.Equal(2, log.Entries.Count(x => x == "connected:Tester"));
+    }
+
+
+    [Fact]
+    public async Task WaitForConnectedWaitsThroughKeepConnectedsTries()
+    {
+        var (host, _, url) = await this.Host(FreePort());
+        var client = await this.Connect(url, keepConnected: true);
+        await client.WaitForConnected(Token);
+
+        var hubs = host.GetRequiredService<IUniversalHubHost>();
+        await hubs.Stop();
+        await WaitFor(() => this.lines.Count("again (try 1)") > 0);
+        var waiting = client.WaitForConnected(Token);
+        await Task.Delay(200, Token);
+        Assert.False(waiting.IsCompleted);
+
+        await hubs.Start(Token);
+        await waiting;
+        Assert.Equal(HubClientStatus.Connected, client.Status);
+    }
+
+
+    [Fact]
+    public async Task WaitForConnectedThrowsWhenNothingIsTrying()
+    {
+        var client = this.Client();
+        await Assert.ThrowsAsync<HubDisconnectedException>(() => client.WaitForConnected(Token));
+
+        // and when what it waited on gives up: a host that lets this client go isn't connected again
+        var (_, _, url) = await this.Host();
+        await client.Connect(HttpHubHost.FromUrl(url), new HubConnectOptions("Tester"), Token);
+        await client.Hub.Kick("out");
+        await WaitFor(() => client.Status == HubClientStatus.Disconnected);
+        await Assert.ThrowsAsync<HubDisconnectedException>(() => client.WaitForConnected(Token));
     }
 
 

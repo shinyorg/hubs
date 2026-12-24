@@ -158,9 +158,9 @@ public class ClientFixesTests : IDisposable
         Assert.Same(wired, client.Transport);
         Assert.Same(wired, seenOnConnected);
 
-        // a second connect fails without trying anything, and without touching the live connection
+        // a second connect to the same host is already done: nothing is tried, and the live connection is left alone
         attempts.Clear();
-        await Assert.ThrowsAsync<InvalidOperationException>(() => client.Connect(host, new HubConnectOptions().Prefer<Broken>(), TestContext.Current.CancellationToken));
+        await client.Connect(host, new HubConnectOptions().Prefer<Broken>(), TestContext.Current.CancellationToken);
         Assert.Empty(attempts);
         Assert.Equal(HubClientStatus.Connected, client.Status);
         Assert.Same(wired, client.Transport);

@@ -111,6 +111,15 @@ public sealed record HubConnectOptions(
     public IReadOnlySet<Type>? Allowed { get; init; }
 
     /// <summary>
+    /// Connect keeps trying until the host answers - waiting a second, then doubling up to 30 seconds between tries, as
+    /// UniversalHubClientOptions.KeepConnected does - instead of throwing when it can't reach it. For a host that may not
+    /// be up yet: a screen on a wall, an app opened before the host. A refusal is tried again too (a hub stopped for now,
+    /// or full); pairing or a sign-in turned down still throws. Stops with the cancellation token, Disconnect, or a
+    /// Connect to another host.
+    /// </summary>
+    public bool KeepTrying { get; init; }
+
+    /// <summary>
     /// Tries <typeparamref name="TTransport"/> before the others (after any preferred already)
     /// </summary>
     public HubConnectOptions Prefer<TTransport>() where TTransport : IHubClientTransport => this.Prefer(typeof(TTransport));

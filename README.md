@@ -702,7 +702,7 @@ up for an answer stuck behind its data. Set them with `o.UseHttp(type, h => h.Ke
 When a resume can't happen - the host restarted, the window ran out, the host stopped - the client is `Disconnected`.
 To get back without app code, set `o.KeepConnected = true` at registration: the client connects to the same host
 again, as a new connection, waiting a second and doubling up to 30 seconds between tries, through refusals too (a hub
-stopped for now, or full). It stops when the app calls `Disconnect` or `Connect`, or when the host turns its sign-in
+stopped for now, or full). It stops when the app calls `Disconnect` or `Connect`s to another host, or when the host turns its sign-in
 or pairing down, and never follows a host that disconnected it (`ServerDisconnect`) or an expired sign-in. Turning off
 the transport in use (`Disable<T>()`) goes on over the others. A new connection has no groups or
 state: rejoin and re-subscribe in `Connected`.
@@ -714,6 +714,25 @@ services.AddUniversalHubClient<IScoreHub>("scores", o =>
     o.UseHttp();
 });
 client.Connected += async (_, _) => await client.Hub.WatchBoards(boards);
+```
+
+`Connect` can be called from anywhere, as often as you like:
+
+- **The same host joins.** Connected to the host (same `HubHostInfo.Key`) or on the way there - another `Connect`, a
+  resume, KeepConnected's tries - `Connect` waits for that and returns once connected, rather than connecting twice.
+- **Another host replaces.** A `Connect` to another host stops one still under way, which throws
+  `OperationCanceledException`. A connection already made to another host is never dropped for it
+  (`InvalidOperationException`: disconnect first).
+- **`Disconnect` wins.** Once it is called, no `Connect` from before it succeeds, even one that had just connected.
+- **`KeepTrying`** (`new HubConnectOptions("Board") { KeepTrying = true }`) keeps a first connect going until the host
+  answers, with KeepConnected's waits, instead of throwing - for a screen on a wall, or an app opened before its host.
+  Pairing or a sign-in turned down still throws; the token, `Disconnect` or a `Connect` to another host stop it.
+- **`WaitForConnected(ct)`** returns once the client is connected, waiting through a connect, a resume or
+  KeepConnected's tries, and throws `HubDisconnectedException` when nothing is trying.
+
+```csharp
+// every page of a browser app, on every visit: one connection, made once the host is up, kept after that
+await client.Connect(HttpHubHost.FromUrl(baseAddress), new HubConnectOptions("Board") { KeepTrying = true });
 ```
 
 ## Disconnect reasons
