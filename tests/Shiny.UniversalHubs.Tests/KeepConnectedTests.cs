@@ -342,6 +342,25 @@ public class KeepConnectedTests : IAsyncLifetime
     }
 
 
+    // seen on a slow release runner: the token ended a try still dialing, and the transport's "Could not connect" came out
+    [Fact]
+    public async Task ItsTokenStopsATryUnderWayAsACancel()
+    {
+        // takes the connection and never answers, so the try is dialing when the token goes
+        using var silent = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        silent.Start();
+        var accepting = silent.AcceptTcpClientAsync(Token).AsTask();
+        var client = this.Client();
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var connecting = client.Connect(HttpHubHost.FromUrl(new Uri($"http://127.0.0.1:{((System.Net.IPEndPoint)silent.LocalEndpoint).Port}/")), new HubConnectOptions("Tester") { KeepTrying = true }, cts.Token);
+        using var accepted = await accepting.WaitAsync(TimeSpan.FromSeconds(10), Token);
+
+        await cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => connecting);
+        Assert.Equal(HubClientStatus.Disconnected, client.Status);
+    }
+
+
     // a host was picked, then another before the first answered: the first connect gives way
     [Fact]
     public async Task AConnectToAnotherHostReplacesOneUnderWay()

@@ -595,6 +595,12 @@ internal sealed class UniversalHubClient<TContract> : IUniversalHubClient<TContr
                 await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
                 delay = delay * 2 > KeepConnectedDelays.Max ? KeepConnectedDelays.Max : delay * 2;
             }
+            catch (Exception ex) when (cancellationToken.IsCancellationRequested && ex is not OperationCanceledException)
+            {
+                // stopped in the middle of a try: a transport may wrap the cancel in its own error ("Could not connect"),
+                // but a canceled connect says so - whether it was stopped between tries or during one
+                throw new OperationCanceledException("The connect was canceled", ex, cancellationToken);
+            }
         }
     }
 
