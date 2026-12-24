@@ -107,6 +107,27 @@ public class ScenarioTests
     }
 
 
+    // seen in a release run (AllInOrderBetweenPairedDevices, now and then): a paired client over GATT that left and came
+    // straight back could open its new pipe while the old one was still closing. The host knows a link by the central alone,
+    // so the new pairing could reach the old link, and the client waited out the step ("Pairing took too long"). Its next
+    // pipe now waits for the last one to unsubscribe. The race needs the full run's traffic to show; this keeps the
+    // leave-and-return path itself honest on a slow radio.
+    [Fact]
+    public async Task APairedGattClientThatLeavesComesStraightBack()
+    {
+        await using var fixture = await ScenarioTransportFixture.Create(ScenarioTransportFixture.BluetoothGatt, paired: true);
+        // a busy radio: the goodbye and the close are still going out when the client comes back
+        fixture.BleDevice!.WriteDelay = TimeSpan.FromMilliseconds(40);
+        var scenarios = Enumerable.Repeat(ScenarioCatalog.Filter("Disconnect.ClientLeaves").Single(), 5);
+
+        var results = await ScenarioRunner.Run(fixture.CreateContext, scenarios, cancellationToken: TestContext.Current.CancellationToken);
+
+        var failed = results.Where(x => x.Outcome != ScenarioOutcome.Passed).Select(x => $"{x.Name}: {x.Message}").ToList();
+        Assert.True(failed.Count == 0, String.Join('\n', failed));
+        Assert.Single(fixture.Codes.Distinct());   // paired once, recognized on every return
+    }
+
+
     public static TheoryData<string> Transports() => new(ScenarioTransportFixture.Transports);
 
 
@@ -163,6 +184,11 @@ sealed class ScenarioTransportFixture : IAsyncDisposable
     HubHostInfo? knownSideHost;
     FakeBleManager? bleManager;
     FakeBlePeripheral? bleDevice;
+
+    /// <summary>
+    /// The scenario host's Bluetooth device, as the client sees it - null off Bluetooth
+    /// </summary>
+    public FakeBlePeripheral? BleDevice => this.bleDevice;
 
 
     public static async Task<ScenarioTransportFixture> Create(string transport, IHubSerializer? hostSerializer = null, IHubSerializer? clientSerializer = null, bool paired = false)

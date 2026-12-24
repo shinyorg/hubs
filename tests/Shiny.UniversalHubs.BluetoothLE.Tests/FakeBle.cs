@@ -206,6 +206,9 @@ public class FakeBlePeripheral : IPeripheral, ICanL2Cap
     /// <summary>When set, opening an L2CAP channel fails like a device without L2CAP</summary>
     public bool FailL2Cap { get; set; }
 
+    /// <summary>How long each GATT write takes - a slow radio, or a busy one</summary>
+    public TimeSpan WriteDelay { get; set; }
+
     public IReadOnlyList<FakeL2CapLink> Links
     {
         get
@@ -277,6 +280,8 @@ public class FakeBlePeripheral : IPeripheral, ICanL2Cap
 
     public IObservable<BleCharacteristicResult> WriteCharacteristic(string serviceUuid, string characteristicUuid, byte[] data, bool withResponse = true) => Observable.FromAsync(async () =>
     {
+        if (this.WriteDelay > TimeSpan.Zero)
+            await Task.Delay(this.WriteDelay);
         await this.Require(serviceUuid, characteristicUuid).Write(this.central, data);
         return new BleCharacteristicResult(this.Info(serviceUuid, characteristicUuid), BleCharacteristicEvent.Write, data);
     });

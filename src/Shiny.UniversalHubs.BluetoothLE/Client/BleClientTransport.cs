@@ -250,11 +250,35 @@ public sealed class BleClientTransport : IHubClientTransport
     }
 
 
-    Task<IPeerConnection> OpenPipe(IPeripheral peripheral, HubClientContext client, CancellationToken cancellationToken)
+    // This hub client's last pipe to each host. The host knows a link by the central alone, so a pipe opened while the last
+    // one is still closing - a client that leaves and comes straight back - writes to the old link there (the new pairing
+    // goes unanswered), and the old one's unsubscribe then ends the new link. GATT keeps one central's operations in order:
+    // once the last pipe has unsubscribed, the host has let its link go before this pipe's first write.
+    readonly System.Collections.Concurrent.ConcurrentDictionary<string, Task> lastPipes = new(StringComparer.OrdinalIgnoreCase);
+
+    internal static readonly TimeSpan PipeCloseWait = TimeSpan.FromSeconds(10);
+
+
+    async Task<IPeerConnection> OpenPipe(IPeripheral peripheral, HubClientContext client, CancellationToken cancellationToken)
     {
+        if (this.lastPipes.TryGetValue(peripheral.Uuid, out var last) && !last.IsCompleted)
+        {
+            client.Logger?.LogDebug("Waiting for the last link to {Peripheral} to close", peripheral.Uuid);
+            try
+            {
+                await last.WaitAsync(PipeCloseWait, cancellationToken).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                client.Logger?.LogDebug("The last link to {Peripheral} did not close in time", peripheral.Uuid);
+            }
+        }
+
         this.connections.Acquire(peripheral.Uuid);
         var link = new BleFrameLink(peripheral, this.serviceUuid, this.characteristicUuid, this.connections, client.Logger);
-        return FramePipe.Open(link, peripheral.Name ?? peripheral.Uuid, client.Client.Services.Options, client.Logger, cancellationToken);
+        var pipe = await FramePipe.Open(link, peripheral.Name ?? peripheral.Uuid, client.Client.Services.Options, client.Logger, cancellationToken).ConfigureAwait(false);
+        this.lastPipes[peripheral.Uuid] = pipe.Finished;
+        return pipe;
     }
 
 

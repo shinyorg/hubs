@@ -20,6 +20,7 @@ internal sealed class FramePipe : PeerConnectionBase
     readonly ILogger? logger;
     readonly Channel<byte[]> outgoing = Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions { SingleReader = true });
     readonly CancellationTokenSource lifetime = new();
+    readonly TaskCompletionSource finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
     readonly object gate = new();
     TaskCompletionSource? idle;
     int waiting;
@@ -39,6 +40,11 @@ internal sealed class FramePipe : PeerConnectionBase
 
 
     public override string RemoteName { get; }
+
+    /// <summary>
+    /// Done once the pipe has closed and let its link go (on the client: unsubscribed)
+    /// </summary>
+    public Task Finished => this.finished.Task;
 
     public void Deliver(ReadOnlyMemory<byte> message) => this.RaiseReceived(message);
 
@@ -119,6 +125,7 @@ internal sealed class FramePipe : PeerConnectionBase
         {
             this.logger?.LogDebug(ex, "The link to {Peer} did not close cleanly", this.RemoteName);
         }
+        this.finished.TrySetResult();
     }
 
 
@@ -146,7 +153,7 @@ internal sealed class FramePipe : PeerConnectionBase
     /// <summary>
     /// The client's end, on a link it opens
     /// </summary>
-    public static async Task<IPeerConnection> Open(FrameLink link, string remoteName, HubProtocolOptions options, ILogger? logger, CancellationToken cancellationToken)
+    public static async Task<FramePipe> Open(FrameLink link, string remoteName, HubProtocolOptions options, ILogger? logger, CancellationToken cancellationToken)
     {
         var receiver = new Receiver(options, logger);
         var mtu = 0;
